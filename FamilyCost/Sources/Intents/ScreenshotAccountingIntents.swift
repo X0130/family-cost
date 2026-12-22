@@ -161,7 +161,7 @@ struct BillSnippetView: View {
                             (isFamily ? Color.green : Color.gray).opacity(0.14),
                             in: RoundedRectangle(cornerRadius: 6)
                         )
-                        .foregroundStyle(isFamily ? .green : .secondary)
+                        .foregroundStyle(isFamily ? Color.green : Color.secondary)
 
                     Spacer()
 

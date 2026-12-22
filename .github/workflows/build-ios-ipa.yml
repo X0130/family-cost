@@ -34,7 +34,7 @@ jobs:
           xcodebuild \
             -project FamilyCost.xcodeproj \
             -scheme FamilyCostVerify \
-            -configuration Release \
+            -configuration Debug \
             -sdk iphoneos \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
@@ -46,7 +46,7 @@ jobs:
         working-directory: FamilyCost
         run: |
           mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/FamilyCost.app Payload/
+          cp -R build/Build/Products/Debug-iphoneos/FamilyCost.app Payload/
           zip -r FamilyCostVerify.ipa Payload
 
       - name: Upload IPA Artifact

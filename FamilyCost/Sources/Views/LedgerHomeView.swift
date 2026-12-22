@@ -7,54 +7,9 @@ struct LedgerHomeView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("账本视图", selection: $viewModel.scope) {
-                    ForEach(ViewScope.allCases) { scope in
-                        Text(scope.rawValue).tag(scope)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
-                .padding(.vertical, 10)
-                .onChange(of: viewModel.scope) { _, _ in
-                    viewModel.reload()
-                }
-
+                scopePicker
                 summaryHeader
-
-                List {
-                    if viewModel.transactions.isEmpty {
-                        ContentUnavailableView(
-                            "本月暂无账单",
-                            systemImage: "doc.text",
-                            description: Text("双击手机背面截屏或点右上角手动记一笔")
-                        )
-                    } else {
-                        ForEach(groupedByDay, id: \.0) { dayTitle, items in
-                            Section(dayTitle) {
-                                ForEach(items) { tx in
-                                    TransactionRow(tx: tx)
-                                        .swipeActions(edge: .leading) {
-                                            Button {
-                                                viewModel.toggleLedger(for: tx)
-                                            } label: {
-                                                let isFamily = tx.ledgerId == DatabaseManager.familyLedgerID
-                                                Label(isFamily ? "转个人" : "转家庭", systemImage: "arrow.left.arrow.right")
-                                            }
-                                            .tint(.teal)
-                                        }
-                                        .swipeActions(edge: .trailing, role: .destructive) {
-                                            Button(role: .destructive) {
-                                                viewModel.deleteTransaction(tx)
-                                            } label: {
-                                                Label("删除", systemImage: "trash")
-                                            }
-                                        }
-                                }
-                            }
-                        }
-                    }
-                }
-                .listStyle(.insetGrouped)
+                transactionList
             }
             .navigationTitle("家账")
             .navigationBarTitleDisplayMode(.inline)
@@ -71,6 +26,61 @@ struct LedgerHomeView: View {
                 AddTransactionSheet()
             }
         }
+    }
+
+    private var scopePicker: some View {
+        Picker("账本视图", selection: $viewModel.scope) {
+            ForEach(ViewScope.allCases) { scope in
+                Text(scope.rawValue).tag(scope)
+            }
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal)
+        .padding(.vertical, 10)
+        .onChange(of: viewModel.scope) { _, _ in
+            viewModel.reload()
+        }
+    }
+
+    private var transactionList: some View {
+        List {
+            if viewModel.transactions.isEmpty {
+                ContentUnavailableView(
+                    "本月暂无账单",
+                    systemImage: "doc.text",
+                    description: Text("双击手机背面截屏或点右上角手动记一笔")
+                )
+            } else {
+                ForEach(groupedByDay, id: \.0) { dayTitle, items in
+                    Section(dayTitle) {
+                        ForEach(items) { tx in
+                            transactionItemRow(tx)
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+    }
+
+    private func transactionItemRow(_ tx: TransactionRecord) -> some View {
+        let isFamily = tx.ledgerId == DatabaseManager.familyLedgerID
+        return TransactionRow(tx: tx)
+            .swipeActions(edge: .leading) {
+                Button {
+                    viewModel.toggleLedger(for: tx)
+                } label: {
+                    Label(isFamily ? "转个人" : "转家庭", systemImage: "arrow.left.arrow.right")
+                }
+                .tint(.teal)
+            }
+            .swipeActions(edge: .trailing, role: .destructive) {
+                Button(role: .destructive) {
+                    viewModel.deleteTransaction(tx)
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
+            }
     }
 
     private var summaryHeader: some View {
@@ -107,10 +117,10 @@ struct LedgerHomeView: View {
                         Spacer()
                         Text("已用 \(Int(budgetProgress * 100))%")
                             .font(.caption2.monospacedDigit())
-                            .foregroundStyle(budgetProgress > 0.85 ? .red : .secondary)
+                            .foregroundStyle(budgetProgress > 0.85 ? Color.red : Color.secondary)
                     }
                     ProgressView(value: budgetProgress)
-                        .tint(budgetProgress > 0.85 ? .red : .teal)
+                        .tint(budgetProgress > 0.85 ? Color.red : Color.teal)
                 }
             }
         }
@@ -169,7 +179,7 @@ private struct TransactionRow: View {
 
             Text(tx.type == .expense ? "-\(tx.formattedAmount)" : "+\(tx.formattedAmount)")
                 .font(.subheadline.weight(.semibold).monospacedDigit())
-                .foregroundStyle(tx.type == .expense ? .primary : .green)
+                .foregroundStyle(tx.type == .expense ? Color.primary : Color.green)
         }
         .padding(.vertical, 2)
     }
