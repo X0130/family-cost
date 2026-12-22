@@ -1,0 +1,484 @@
+import Foundation
+import GRDB
+
+final class DatabaseManager {
+    static let shared = DatabaseManager()
+    static let appGroupID = "group.com.familycost.shared"
+    static let familyLedgerID = "ledger_family_default"
+    static let personalLedgerID = "ledger_personal_default"
+
+    let dbPool: DatabasePool
+
+    var currentMemberId: String {
+        let defaults = UserDefaults(suiteName: Self.appGroupID) ?? .standard
+        if let existing = defaults.string(forKey: "member_id") {
+            return existing
+        }
+        let generated = UUID().uuidString
+        defaults.set(generated, forKey: "member_id")
+        return generated
+    }
+
+    var currentMemberName: String {
+        get {
+            let defaults = UserDefaults(suiteName: Self.appGroupID) ?? .standard
+            return defaults.string(forKey: "member_name") ?? "我"
+        }
+        set {
+            let defaults = UserDefaults(suiteName: Self.appGroupID) ?? .standard
+            defaults.set(newValue, forKey: "member_name")
+        }
+    }
+
+    private init() {
+        let url = Self.resolveDatabaseURL()
+        var config = Configuration()
+        config.prepareDatabase { db in
+            try db.execute(sql: "PRAGMA journal_mode = WAL")
+            try db.execute(sql: "PRAGMA foreign_keys = ON")
+        }
+        do {
+            dbPool = try DatabasePool(path: url.path, configuration: config)
+            try migrator.migrate(dbPool)
+            try seedIfNeeded()
+        } catch {
+            fatalError("Failed to initialize SQLite database: \(error)")
+        }
+    }
+
+    private static func resolveDatabaseURL() -> URL {
+        let baseDir: URL
+        if let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) {
+            baseDir = container
+        } else {
+            baseDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        }
+        let dir = baseDir.appendingPathComponent("FamilyCost", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("familycost.sqlite")
+    }
+
+    private var migrator: DatabaseMigrator {
+        var migrator = DatabaseMigrator()
+        migrator.registerMigration("v1_initial_schema") { db in
+            try db.create(table: "ledgers") { t in
+                t.column("id", .text).primaryKey()
+                t.column("name", .text).notNull()
+                t.column("kind", .text).notNull()
+                t.column("ck_zone_name", .text)
+                t.column("monthly_budget_cents", .integer).notNull().defaults(to: 800_000)
+                t.column("updated_at", .integer).notNull()
+            }
+
+            try db.create(table: "accounts") { t in
+                t.column("id", .text).primaryKey()
+                t.column("ledger_id", .text).notNull().references("ledgers", onDelete: .cascade)
+                t.column("name", .text).notNull()
+                t.column("scope", .text).notNull()
+                t.column("type", .text).notNull()
+                t.column("match_keywords", .text).notNull().defaults(to: "[]")
+                t.column("initial_balance_cents", .integer).notNull().defaults(to: 0)
+                t.column("anchor_at", .integer).notNull()
+                t.column("is_deleted", .boolean).notNull().defaults(to: false)
+                t.column("updated_at", .integer).notNull()
+            }
+
+            try db.create(table: "transactions") { t in
+                t.column("id", .text).primaryKey()
+                t.column("ledger_id", .text).notNull().references("ledgers", onDelete: .cascade)
+                t.column("account_id", .text)
+                t.column("target_account_id", .text)
+                t.column("type", .text).notNull()
+                t.column("amount_cents", .integer).notNull()
+                t.column("category_id", .text).notNull()
+                t.column("merchant", .text).notNull()
+                t.column("note", .text).notNull().defaults(to: "")
+                t.column("occurred_at", .integer).notNull()
+                t.column("paid_by_member_id", .text).notNull()
+                t.column("paid_by_name", .text).notNull()
+                t.column("payment_label", .text).notNull()
+                t.column("fingerprint", .text).notNull()
+                t.column("is_deleted", .boolean).notNull().defaults(to: false)
+                t.column("updated_at", .integer).notNull()
+            }
+
+            try db.create(index: "idx_tx_ledger_time", on: "transactions", columns: ["ledger_id", "occurred_at"])
+            try db.create(index: "idx_tx_fingerprint", on: "transactions", columns: ["fingerprint"])
+
+            try db.create(table: "merchant_rules") { t in
+                t.column("merchant_key", .text).primaryKey()
+                t.column("category_id", .text).notNull()
+                t.column("default_ledger_id", .text).notNull()
+                t.column("hit_count", .integer).notNull().defaults(to: 1)
+                t.column("updated_at", .integer).notNull()
+            }
+        }
+        return migrator
+    }
+
+    private func seedIfNeeded() throws {
+        let now = Int64(Date().timeIntervalSince1970)
+        try dbPool.write { db in
+            let ledgerCount = try Ledger.fetchCount(db)
+            guard ledgerCount == 0 else { return }
+
+            let family = Ledger(
+                id: Self.familyLedgerID,
+                name: "家庭共同账本",
+                kind: .family,
+                ckZoneName: CloudKitSyncManager.familyZoneName,
+                monthlyBudgetCents: 800_000,
+                updatedAt: now
+            )
+            let personal = Ledger(
+                id: Self.personalLedgerID,
+                name: "我的个人账本",
+                kind: .personal,
+                ckZoneName: nil,
+                monthlyBudgetCents: 300_000,
+                updatedAt: now
+            )
+            try family.insert(db)
+            try personal.insert(db)
+
+            let starterAccounts: [Account] = [
+                Account(
+                    id: "acc_shared_pot",
+                    ledgerId: Self.familyLedgerID,
+                    name: "支付宝小荷包",
+                    scope: .shared,
+                    type: .sharedPot,
+                    matchKeywordsJSON: #"["小荷包","家庭基金"]"#,
+                    initialBalanceCents: 1_500_000,
+                    anchorAt: now,
+                    isDeleted: false,
+                    updatedAt: now
+                ),
+                Account(
+                    id: "acc_shared_debit",
+                    ledgerId: Self.familyLedgerID,
+                    name: "家庭储蓄卡(6019)",
+                    scope: .shared,
+                    type: .debit,
+                    matchKeywordsJSON: #"["6019","家庭卡"]"#,
+                    initialBalanceCents: 4_200_000,
+                    anchorAt: now,
+                    isDeleted: false,
+                    updatedAt: now
+                ),
+                Account(
+                    id: "acc_shared_kin",
+                    ledgerId: Self.familyLedgerID,
+                    name: "微信亲属卡",
+                    scope: .shared,
+                    type: .sharedPot,
+                    matchKeywordsJSON: #"["亲属卡","亲情卡"]"#,
+                    initialBalanceCents: 300_000,
+                    anchorAt: now,
+                    isDeleted: false,
+                    updatedAt: now
+                ),
+                Account(
+                    id: "acc_private_cmb",
+                    ledgerId: Self.personalLedgerID,
+                    name: "招行信用卡(8821)",
+                    scope: .private,
+                    type: .credit,
+                    matchKeywordsJSON: #"["8821","招商银行","招行"]"#,
+                    initialBalanceCents: 0,
+                    anchorAt: now,
+                    isDeleted: false,
+                    updatedAt: now
+                ),
+                Account(
+                    id: "acc_private_wechat",
+                    ledgerId: Self.personalLedgerID,
+                    name: "微信零钱",
+                    scope: .private,
+                    type: .wallet,
+                    matchKeywordsJSON: #"["零钱","零钱通"]"#,
+                    initialBalanceCents: 245_000,
+                    anchorAt: now,
+                    isDeleted: false,
+                    updatedAt: now
+                )
+            ]
+            for account in starterAccounts {
+                try account.insert(db)
+            }
+        }
+    }
+
+    // MARK: - Queries
+
+    func fetchLedgers() throws -> [Ledger] {
+        try dbPool.read { db in
+            try Ledger.fetchAll(db)
+        }
+    }
+
+    func fetchActiveAccounts() throws -> [Account] {
+        try dbPool.read { db in
+            try Account
+                .filter(Column("is_deleted") == false)
+                .order(Column("scope").desc, Column("name").asc)
+                .fetchAll(db)
+        }
+    }
+
+    func fetchTransactions(scope: ViewScope, month: Date) throws -> [TransactionRecord] {
+        let calendar = Calendar.current
+        guard let interval = calendar.dateInterval(of: .month, for: month) else { return [] }
+        let start = Int64(interval.start.timeIntervalSince1970)
+        let end = Int64(interval.end.timeIntervalSince1970)
+
+        return try dbPool.read { db in
+            var request = TransactionRecord
+                .filter(Column("is_deleted") == false)
+                .filter(Column("occurred_at") >= start && Column("occurred_at") < end)
+                .order(Column("occurred_at").desc)
+
+            switch scope {
+            case .family:
+                request = request.filter(Column("ledger_id") == Self.familyLedgerID)
+            case .personal:
+                request = request.filter(Column("ledger_id") == Self.personalLedgerID)
+            case .all:
+                break
+            }
+            return try request.fetchAll(db)
+        }
+    }
+
+    /// Event-sourced derived balance: initial_balance + inflows - outflows.
+    /// Guarantees concurrent edits from two phones never overwrite each other's balance.
+    func fetchAccountBalanceSummaries() throws -> [AccountBalanceSummary] {
+        try dbPool.read { db in
+            let accounts = try Account
+                .filter(Column("is_deleted") == false)
+                .order(Column("scope").desc, Column("name").asc)
+                .fetchAll(db)
+
+            let transactions = try TransactionRecord
+                .filter(Column("is_deleted") == false)
+                .fetchAll(db)
+
+            var deltas: [String: Int] = [:]
+            for tx in transactions {
+                if let src = tx.accountId {
+                    switch tx.type {
+                    case .expense, .transfer:
+                        deltas[src, default: 0] -= tx.amountCents
+                    case .income, .refund:
+                        deltas[src, default: 0] += tx.amountCents
+                    }
+                }
+                if tx.type == .transfer, let dst = tx.targetAccountId {
+                    deltas[dst, default: 0] += tx.amountCents
+                }
+            }
+
+            return accounts.map { acc in
+                let balance = acc.initialBalanceCents + (deltas[acc.id] ?? 0)
+                return AccountBalanceSummary(account: acc, currentBalanceCents: balance)
+            }
+        }
+    }
+
+    func fetchMerchantRule(for merchantKey: String) throws -> MerchantRule? {
+        try dbPool.read { db in
+            try MerchantRule.fetchOne(db, key: merchantKey)
+        }
+    }
+
+    func fetchAllMerchantRules() throws -> [MerchantRule] {
+        try dbPool.read { db in
+            try MerchantRule.order(Column("hit_count").desc).fetchAll(db)
+        }
+    }
+
+    // MARK: - Mutations
+
+    /// Inserts a transaction with 3-minute fingerprint deduplication.
+    func insertTransaction(_ tx: TransactionRecord) throws -> (record: TransactionRecord, isDuplicate: Bool) {
+        try dbPool.write { db in
+            let windowStart = tx.occurredAt - 180
+            let windowEnd = tx.occurredAt + 180
+            if let existing = try TransactionRecord
+                .filter(Column("is_deleted") == false)
+                .filter(Column("amount_cents") == tx.amountCents)
+                .filter(Column("occurred_at") >= windowStart && Column("occurred_at") <= windowEnd)
+                .filter(Column("merchant") == tx.merchant || Column("fingerprint") == tx.fingerprint)
+                .fetchOne(db) {
+                return (existing, true)
+            }
+            try tx.insert(db)
+            return (tx, false)
+        }
+    }
+
+    func toggleTransactionLedger(id: String) throws -> TransactionRecord? {
+        let now = Int64(Date().timeIntervalSince1970)
+        return try dbPool.write { db in
+            guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
+            tx.ledgerId = (tx.ledgerId == Self.familyLedgerID) ? Self.personalLedgerID : Self.familyLedgerID
+            tx.updatedAt = now
+            try tx.update(db)
+
+            let key = BillResolver.normalizeMerchantKey(tx.merchant)
+            if !key.isEmpty {
+                try upsertMerchantRule(db: db, key: key, categoryId: tx.categoryId, ledgerId: tx.ledgerId, now: now)
+            }
+            return tx
+        }
+    }
+
+    func updateTransactionCategory(id: String, categoryId: String) throws -> TransactionRecord? {
+        let now = Int64(Date().timeIntervalSince1970)
+        return try dbPool.write { db in
+            guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
+            tx.categoryId = categoryId
+            tx.updatedAt = now
+            try tx.update(db)
+
+            let key = BillResolver.normalizeMerchantKey(tx.merchant)
+            if !key.isEmpty {
+                try upsertMerchantRule(db: db, key: key, categoryId: categoryId, ledgerId: tx.ledgerId, now: now)
+            }
+            return tx
+        }
+    }
+
+    func softDeleteTransaction(id: String) throws -> TransactionRecord? {
+        let now = Int64(Date().timeIntervalSince1970)
+        return try dbPool.write { db in
+            guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
+            tx.isDeleted = true
+            tx.updatedAt = now
+            try tx.update(db)
+            return tx
+        }
+    }
+
+    func saveAccount(_ account: Account) throws {
+        try dbPool.write { db in
+            try account.save(db)
+        }
+    }
+
+    func updateFamilyBudget(cents: Int) throws {
+        let now = Int64(Date().timeIntervalSince1970)
+        try dbPool.write { db in
+            guard var ledger = try Ledger.fetchOne(db, key: Self.familyLedgerID) else { return }
+            ledger.monthlyBudgetCents = cents
+            ledger.updatedAt = now
+            try ledger.update(db)
+        }
+    }
+
+    func upsertRemoteRecord(_ tx: TransactionRecord) throws {
+        try dbPool.write { db in
+            if let local = try TransactionRecord.fetchOne(db, key: tx.id),
+               local.updatedAt > tx.updatedAt {
+                return
+            }
+            try tx.save(db)
+        }
+    }
+
+    func fetchAllFamilyTransactions() throws -> [TransactionRecord] {
+        try dbPool.read { db in
+            try TransactionRecord
+                .filter(Column("ledger_id") == Self.familyLedgerID)
+                .fetchAll(db)
+        }
+    }
+
+    /// Builds a privacy-sanitized snapshot for peer-to-peer sync.
+    /// Any family bill paid via a private card strips accountId and masks paymentLabel.
+    func makeSanitizedFamilySyncPacket() throws -> FamilySyncPacket {
+        try dbPool.read { db in
+            let allAccounts = try Account.fetchAll(db)
+            let accountMap = Dictionary(uniqueKeysWithValues: allAccounts.map { ($0.id, $0) })
+            let sharedAccounts = allAccounts.filter { $0.scope == .shared }
+            let familyTxs = try TransactionRecord
+                .filter(Column("ledger_id") == Self.familyLedgerID)
+                .fetchAll(db)
+                .map { tx -> TransactionRecord in
+                    guard let accId = tx.accountId,
+                          let acc = accountMap[accId],
+                          acc.scope == .private else {
+                        return tx
+                    }
+                    var sanitized = tx
+                    sanitized.accountId = nil
+                    sanitized.paymentLabel = "\(tx.paidByName)个人支付"
+                    return sanitized
+                }
+            let budget = (try Ledger.fetchOne(db, key: Self.familyLedgerID))?.monthlyBudgetCents ?? 800_000
+            return FamilySyncPacket(
+                senderMemberId: currentMemberId,
+                senderName: currentMemberName,
+                sharedAccounts: sharedAccounts,
+                familyTransactions: familyTxs,
+                familyBudgetCents: budget
+            )
+        }
+    }
+
+    func applyFamilySyncPacket(_ packet: FamilySyncPacket) throws -> Int {
+        var merged = 0
+        try dbPool.write { db in
+            for acc in packet.sharedAccounts where acc.scope == .shared {
+                if let local = try Account.fetchOne(db, key: acc.id), local.updatedAt >= acc.updatedAt {
+                    continue
+                }
+                try acc.save(db)
+                merged += 1
+            }
+
+            for tx in packet.familyTransactions where tx.ledgerId == Self.familyLedgerID {
+                if let local = try TransactionRecord.fetchOne(db, key: tx.id) {
+                    // Preserve local private accountId if this phone originally created the transaction
+                    if local.updatedAt >= tx.updatedAt { continue }
+                    var updated = tx
+                    if local.paidByMemberId == currentMemberId {
+                        updated.accountId = local.accountId
+                        updated.paymentLabel = local.paymentLabel
+                    }
+                    try updated.save(db)
+                    merged += 1
+                } else {
+                    try tx.save(db)
+                    merged += 1
+                }
+            }
+
+            if var family = try Ledger.fetchOne(db, key: Self.familyLedgerID),
+               family.monthlyBudgetCents != packet.familyBudgetCents {
+                family.monthlyBudgetCents = packet.familyBudgetCents
+                try family.update(db)
+            }
+        }
+        return merged
+    }
+
+    private func upsertMerchantRule(db: Database, key: String, categoryId: String, ledgerId: String, now: Int64) throws {
+        if var rule = try MerchantRule.fetchOne(db, key: key) {
+            rule.categoryId = categoryId
+            rule.defaultLedgerId = ledgerId
+            rule.hitCount += 1
+            rule.updatedAt = now
+            try rule.update(db)
+        } else {
+            let rule = MerchantRule(
+                merchantKey: key,
+                categoryId: categoryId,
+                defaultLedgerId: ledgerId,
+                hitCount: 1,
+                updatedAt: now
+            )
+            try rule.insert(db)
+        }
+    }
+}

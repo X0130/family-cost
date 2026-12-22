@@ -1,0 +1,44 @@
+name: FamilyCost
+options:
+  bundleIdPrefix: com.familycost
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "15.4"
+packages:
+  GRDB:
+    url: https://github.com/groue/GRDB.swift.git
+    from: "6.29.0"
+targets:
+  FamilyCostVerify:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.familycost.verify
+        INFOPLIST_FILE: Sources/Resources/Info.plist
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1"
+        PRODUCT_NAME: FamilyCost
+    dependencies:
+      - package: GRDB
+        product: GRDB
+
+  FamilyCostCloud:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.familycost.app
+        INFOPLIST_FILE: Sources/Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Sources/Resources/FamilyCost.entitlements
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1"
+        PRODUCT_NAME: FamilyCost
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) ENABLE_CLOUDKIT"
+    dependencies:
+      - package: GRDB
+        product: GRDB

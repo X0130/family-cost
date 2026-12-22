@@ -1,0 +1,1870 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>家账 FamilyCost — 交互原型</title>
+<style>
+  :root {
+    --bg-canvas: #eef1f4;
+    --bg-surface: #ffffff;
+    --bg-subtle: #f6f7f9;
+    --border: #e3e7ec;
+    --border-strong: #cfd6de;
+    --text-primary: #14171f;
+    --text-secondary: #5f6876;
+    --text-muted: #8b95a5;
+    --accent: #0d736d;
+    --accent-soft: #e6f4f2;
+    --expense: #d63b3e;
+    --income: #15803d;
+    --income-soft: #eaf7ef;
+    --warn: #b45309;
+    --warn-soft: #fef3c7;
+    --radius: 8px;
+    --radius-sm: 6px;
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    font-family: var(--font);
+    background: var(--bg-canvas);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .workspace {
+    max-width: 1220px;
+    margin: 0 auto;
+    padding: 20px 20px 36px;
+    display: grid;
+    grid-template-columns: 400px minmax(0, 1fr);
+    gap: 24px;
+    align-items: start;
+  }
+
+  .top-strip {
+    max-width: 1220px;
+    margin: 0 auto;
+    padding: 16px 20px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .brand-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .brand-mark {
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    background: var(--accent);
+    color: #fff;
+    display: grid;
+    place-items: center;
+    font-weight: 700;
+    font-size: 15px;
+  }
+
+  .brand-name {
+    font-size: 16px;
+    font-weight: 700;
+  }
+
+  .sync-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    padding: 5px 10px;
+    border-radius: var(--radius-sm);
+  }
+
+  .sync-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--income);
+    transition: transform 0.25s ease;
+  }
+
+  .sync-dot.pulsing {
+    transform: scale(1.45);
+    background: var(--accent);
+  }
+
+  .perspective-bar {
+    display: inline-flex;
+    align-items: center;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 3px;
+    gap: 3px;
+  }
+
+  .perspective-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 6px 12px;
+    border-radius: 6px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .perspective-btn.active {
+    background: var(--accent);
+    color: #fff;
+  }
+
+  .phone-shell {
+    width: 390px;
+    height: 780px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-strong);
+    border-radius: 30px;
+    box-shadow: 0 14px 36px rgba(20, 23, 31, 0.08);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+
+  .status-bar {
+    height: 36px;
+    background: var(--bg-surface);
+    padding: 0 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+    flex-shrink: 0;
+  }
+
+  .app-header {
+    background: var(--bg-surface);
+    border-bottom: 1px solid var(--border);
+    padding: 4px 16px 12px;
+    flex-shrink: 0;
+  }
+
+  .header-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+
+  .header-title {
+    font-size: 17px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .member-chip {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .icon-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+  }
+
+  .icon-btn:hover { background: var(--bg-subtle); }
+
+  .segmented {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 2px;
+  }
+
+  .seg-btn {
+    border: none;
+    background: transparent;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    padding: 6px 0;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .seg-btn.active {
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+  }
+
+  .app-body {
+    flex: 1;
+    overflow-y: auto;
+    padding-bottom: 16px;
+  }
+
+  .summary-band {
+    background: var(--bg-surface);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 16px 14px;
+  }
+
+  .summary-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+
+  .metric-label {
+    font-size: 11px;
+    color: var(--text-secondary);
+    margin-bottom: 2px;
+  }
+
+  .metric-val {
+    font-size: 22px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .metric-val.income {
+    font-size: 17px;
+    color: var(--income);
+  }
+
+  .budget-row {
+    margin-top: 12px;
+  }
+
+  .budget-meta {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--text-secondary);
+    margin-bottom: 5px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .progress-track {
+    height: 6px;
+    background: #e6eaef;
+    border-radius: 3px;
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.25s ease;
+  }
+
+  .progress-fill.over { background: var(--expense); }
+
+  .day-section {
+    margin-top: 12px;
+  }
+
+  .day-header {
+    padding: 0 16px 6px;
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tx-list {
+    background: var(--bg-surface);
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .tx-row {
+    padding: 11px 16px;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+  }
+
+  .tx-row:last-child { border-bottom: none; }
+  .tx-row:hover { background: #fafbfc; }
+
+  .cat-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    display: grid;
+    place-items: center;
+    color: var(--text-primary);
+    flex-shrink: 0;
+  }
+
+  .tx-main {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .tx-title-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .tx-merchant {
+    font-size: 14px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .payer-tag {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    flex-shrink: 0;
+  }
+
+  .payer-tag.spouse {
+    background: #e7effb;
+    color: #1d4ed8;
+  }
+
+  .tx-sub {
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .tx-amount {
+    font-size: 14px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+
+  .tx-amount.expense { color: var(--text-primary); }
+  .tx-amount.income { color: var(--income); }
+
+  .section-label {
+    padding: 14px 16px 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .acc-row {
+    padding: 12px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .acc-row:last-child { border-bottom: none; }
+
+  .acc-name {
+    font-size: 14px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .acc-keywords {
+    margin-top: 3px;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .acc-balance {
+    font-size: 15px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .stat-row {
+    padding: 11px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .stat-row:last-child { border-bottom: none; }
+
+  .stat-top {
+    display: flex;
+    justify-content: space-between;
+    font-size: 13px;
+    margin-bottom: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tab-bar {
+    height: 60px;
+    background: var(--bg-surface);
+    border-top: 1px solid var(--border);
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    flex-shrink: 0;
+  }
+
+  .tab-btn {
+    border: none;
+    background: transparent;
+    font-family: inherit;
+    color: var(--text-muted);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .tab-btn.active { color: var(--accent); }
+
+  .snippet-overlay {
+    position: absolute;
+    top: 42px;
+    left: 12px;
+    right: 12px;
+    background: #ffffff;
+    border: 1px solid var(--border-strong);
+    border-radius: 14px;
+    box-shadow: 0 12px 32px rgba(20, 23, 31, 0.18);
+    padding: 12px;
+    z-index: 30;
+    transform: translateY(-135%);
+    opacity: 0;
+    transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.22s ease;
+    pointer-events: none;
+  }
+
+  .snippet-overlay.visible {
+    transform: translateY(0);
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .snippet-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .snippet-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .pill {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 5px;
+  }
+
+  .pill-teal { background: var(--accent-soft); color: var(--accent); }
+  .pill-green { background: var(--income-soft); color: var(--income); }
+  .pill-gray { background: #edf0f3; color: var(--text-secondary); }
+  .pill-warn { background: var(--warn-soft); color: var(--warn); }
+
+  .snippet-amount {
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--expense);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .snippet-mid {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+
+  .snippet-merchant {
+    font-size: 15px;
+    font-weight: 700;
+  }
+
+  .snippet-pay {
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .snippet-reason {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-bottom: 10px;
+  }
+
+  .snippet-actions {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    gap: 8px;
+  }
+
+  .workbench {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .panel {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px 18px;
+  }
+
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+    gap: 10px;
+  }
+
+  .panel-title {
+    font-size: 15px;
+    font-weight: 700;
+    margin: 0;
+  }
+
+  .preset-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .preset-btn {
+    text-align: left;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 10px 12px;
+    cursor: pointer;
+    font-family: inherit;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+
+  .preset-btn:hover {
+    border-color: var(--accent);
+    background: #ffffff;
+  }
+
+  .preset-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 4px;
+  }
+
+  .preset-merchant {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-primary);
+  }
+
+  .preset-amt {
+    font-size: 13px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--expense);
+  }
+
+  .preset-meta {
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .ocr-split {
+    display: grid;
+    grid-template-columns: 230px minmax(0, 1fr);
+    gap: 16px;
+    align-items: stretch;
+  }
+
+  .mock-screen {
+    background: #f9fafb;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    height: 290px;
+    position: relative;
+    overflow: hidden;
+    font-size: 12px;
+  }
+
+  .mock-screen-bar {
+    height: 28px;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 600;
+    border-bottom: 1px solid var(--border);
+    background: #fff;
+  }
+
+  .ocr-box {
+    position: absolute;
+    border: 1.5px solid #0d736d;
+    background: rgba(13, 115, 109, 0.08);
+    border-radius: 3px;
+    padding: 1px 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+  }
+
+  .ocr-box.amount {
+    border-color: var(--expense);
+    background: rgba(214, 59, 62, 0.08);
+    font-size: 18px;
+    font-weight: 700;
+  }
+
+  .ocr-box.ignored {
+    border-color: #94a3b8;
+    background: rgba(148, 163, 184, 0.12);
+    color: #475569;
+  }
+
+  .trace-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  .trace-item {
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+  }
+
+  .trace-k {
+    font-size: 11px;
+    color: var(--text-secondary);
+    margin-bottom: 2px;
+  }
+
+  .trace-v {
+    font-weight: 600;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .form-row {
+    display: grid;
+    grid-template-columns: 1.2fr 0.8fr 1.1fr auto;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .input {
+    width: 100%;
+    height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    font-family: inherit;
+    font-size: 13px;
+    color: var(--text-primary);
+    background: #fff;
+  }
+
+  .btn {
+    height: 34px;
+    padding: 0 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .btn:hover { background: var(--bg-subtle); }
+
+  .btn-primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+
+  .btn-primary:hover { background: #0a5e59; }
+
+  .btn-danger {
+    color: var(--expense);
+    border-color: #f3c4c5;
+    background: #fff5f5;
+  }
+
+  .sheet-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(20, 23, 31, 0.36);
+    z-index: 40;
+    display: none;
+    align-items: flex-end;
+  }
+
+  .sheet-backdrop.open { display: flex; }
+
+  .sheet {
+    width: 100%;
+    background: #fff;
+    border-top-left-radius: 16px;
+    border-top-right-radius: 16px;
+    padding: 16px;
+    max-height: 78%;
+    overflow-y: auto;
+  }
+
+  .sheet-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 14px;
+  }
+
+  .sheet-title {
+    font-size: 15px;
+    font-weight: 700;
+  }
+
+  .field {
+    margin-bottom: 11px;
+  }
+
+  .field label {
+    display: block;
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-bottom: 4px;
+  }
+
+  .cat-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .cat-chip {
+    padding: 5px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+  }
+
+  .cat-chip.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+
+  .empty-state {
+    padding: 36px 20px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+
+  @media (max-width: 960px) {
+    .workspace {
+      grid-template-columns: 1fr;
+      justify-items: center;
+    }
+    .workbench { width: 100%; }
+    .ocr-split { grid-template-columns: 1fr; }
+    .form-row { grid-template-columns: 1fr 1fr; }
+  }
+</style>
+</head>
+<body>
+  <div class="top-strip">
+    <div class="brand-row">
+      <div class="brand-mark">家</div>
+      <div class="brand-name">家账 FamilyCost</div>
+      <div class="sync-pill">
+        <span class="sync-dot" id="syncDot"></span>
+        <span id="syncStatus">iCloud 家庭库已同步</span>
+      </div>
+    </div>
+    <div class="perspective-bar" role="group" aria-label="视角切换">
+      <button class="perspective-btn active" id="viewMeBtn" onclick="setPerspective('me')">我的手机（陈默）</button>
+      <button class="perspective-btn" id="viewSpouseBtn" onclick="setPerspective('spouse')">配偶手机（林夏）</button>
+    </div>
+  </div>
+
+  <div class="workspace">
+    <div class="phone-shell">
+      <div class="status-bar">
+        <span>09:41</span>
+        <span>5G · iCloud</span>
+      </div>
+
+      <div class="snippet-overlay" id="snippetBanner"></div>
+
+      <div class="app-header">
+        <div class="header-top">
+          <div class="header-title">
+            <span id="navTitle">账单</span>
+            <span class="member-chip" id="memberChip">陈默</span>
+          </div>
+          <button class="icon-btn" id="headerAddBtn" title="新增" onclick="openPrimaryAdd()">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+        <div class="segmented" id="scopeBar">
+          <button class="seg-btn active" data-scope="family" onclick="setScope('family')">家庭</button>
+          <button class="seg-btn" data-scope="personal" onclick="setScope('personal')">我的</button>
+          <button class="seg-btn" data-scope="all" onclick="setScope('all')">全部</button>
+        </div>
+      </div>
+
+      <div class="app-body" id="appBody"></div>
+
+      <div class="tab-bar">
+        <button class="tab-btn active" data-tab="bills" onclick="setTab('bills')">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6"/></svg>
+          <span>账单</span>
+        </button>
+        <button class="tab-btn" data-tab="accounts" onclick="setTab('accounts')">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>
+          <span>账户</span>
+        </button>
+        <button class="tab-btn" data-tab="stats" onclick="setTab('stats')">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
+          <span>统计</span>
+        </button>
+        <button class="tab-btn" data-tab="auto" onclick="setTab('auto')">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+          <span>自动</span>
+        </button>
+      </div>
+
+      <div class="sheet-backdrop" id="sheetBackdrop" onclick="if(event.target===this) closeSheet()">
+        <div class="sheet" id="sheetContent"></div>
+      </div>
+    </div>
+
+    <div class="workbench">
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">双击背面截屏模拟</h2>
+          <span class="pill pill-teal">本地 Vision OCR + 规则引擎</span>
+        </div>
+        <div class="preset-grid" id="presetGrid"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">自定义支付截屏测试</h2>
+          <span class="pill pill-gray">支持 3 分钟指纹去重</span>
+        </div>
+        <div class="form-row">
+          <input class="input" id="customMerchant" placeholder="商户名，如：叮咚买菜" value="叮咚买菜" />
+          <input class="input" id="customAmount" type="number" step="0.01" placeholder="金额" value="68.50" />
+          <input class="input" id="customPay" placeholder="付款方式，如：6019 / 小荷包 / 8821" value="家庭储蓄卡(6019)" />
+          <button class="btn btn-primary" onclick="triggerCustomScreenshot()">触发截屏</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">识别框选与路由结果</h2>
+          <span class="pill pill-gray" id="parseLatency">待触发</span>
+        </div>
+        <div class="ocr-split">
+          <div class="mock-screen" id="mockScreen">
+            <div class="mock-screen-bar">
+              <span>支付结果页</span>
+              <span>OCR</span>
+            </div>
+            <div class="empty-state" style="padding-top:95px">点击上方预设触发截屏识别</div>
+          </div>
+          <div class="trace-list" id="traceList">
+            <div class="trace-item">
+              <div class="trace-k">识别通道</div>
+              <div class="trace-v">尚未触发</div>
+            </div>
+            <div class="trace-item">
+              <div class="trace-k">账本与账户路由</div>
+              <div class="trace-v">—</div>
+            </div>
+            <div class="trace-item">
+              <div class="trace-k">CloudKit 隐私脱敏</div>
+              <div class="trace-v">—</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+const CATEGORIES = [
+  { id: 'groceries', name: '买菜日用', icon: 'basket' },
+  { id: 'dining', name: '餐饮', icon: 'utensils' },
+  { id: 'utilities', name: '水电物业', icon: 'zap' },
+  { id: 'transport', name: '交通出行', icon: 'car' },
+  { id: 'shopping', name: '购物服饰', icon: 'bag' },
+  { id: 'housing', name: '房贷房租', icon: 'home' },
+  { id: 'medical', name: '医疗健康', icon: 'heart' },
+  { id: 'telecom', name: '通讯订阅', icon: 'wifi' },
+  { id: 'other_expense', name: '其他支出', icon: 'dot' },
+  { id: 'salary', name: '工资收入', icon: 'coin' }
+];
+
+const MEMBERS = {
+  me: { id: 'm_me', name: '陈默' },
+  spouse: { id: 'm_spouse', name: '林夏' }
+};
+
+const FAMILY_HEURISTICS = ['山姆', '盒马', '叮咚', '买菜', '永辉', '超市', '国家电网', '电费', '水费', '燃气', '物业', '宽带', '房贷', '宜家', '药房'];
+
+const CATEGORY_KEYWORDS = [
+  ['groceries', ['山姆', '盒马', '叮咚', '买菜', '永辉', '超市', '生鲜', '水果']],
+  ['dining', ['瑞幸', '星巴克', '霸王茶姬', '喜茶', '麦当劳', '外卖', '咖啡', '火锅', '面馆']],
+  ['utilities', ['国家电网', '电费', '水费', '燃气', '物业']],
+  ['transport', ['滴滴', '地铁', '12306', '中石化', '加油', '充电', '停车']],
+  ['housing', ['房贷', '房租']],
+  ['medical', ['医院', '药房', '体检']],
+  ['telecom', ['移动', '联通', '电信', '宽带', '话费', 'iCloud']],
+  ['shopping', ['淘宝', '京东', '拼多多', '宜家', '优衣库']]
+];
+
+const state = {
+  perspective: 'me',
+  scope: 'family',
+  tab: 'bills',
+  familyBudgetCents: 800000,
+  accounts: [
+    { id: 'acc_shared_pot', owner: 'shared', scope: 'shared', name: '支付宝小荷包', type: '家庭共同账户', keywords: ['小荷包', '家庭基金'], initialCents: 1500000 },
+    { id: 'acc_shared_debit', owner: 'shared', scope: 'shared', name: '家庭储蓄卡(6019)', type: '储蓄卡', keywords: ['6019', '家庭卡'], initialCents: 4200000 },
+    { id: 'acc_shared_kin', owner: 'shared', scope: 'shared', name: '微信亲属卡', type: '家庭共同账户', keywords: ['亲属卡', '亲情卡'], initialCents: 300000 },
+    { id: 'acc_me_cmb', owner: 'me', scope: 'private', name: '招行信用卡(8821)', type: '信用卡', keywords: ['8821', '招行', '招商银行'], initialCents: 0 },
+    { id: 'acc_me_wx', owner: 'me', scope: 'private', name: '微信零钱', type: '电子钱包', keywords: ['零钱', '零钱通'], initialCents: 245000 },
+    { id: 'acc_sp_icbc', owner: 'spouse', scope: 'private', name: '工行储蓄卡(3104)', type: '储蓄卡', keywords: ['3104', '工行'], initialCents: 1860000 },
+    { id: 'acc_sp_hb', owner: 'spouse', scope: 'private', name: '花呗', type: '信用账户', keywords: ['花呗'], initialCents: 0 }
+  ],
+  transactions: [
+    {
+      id: 'tx_1', ledger: 'family', accountId: 'acc_shared_pot', type: 'expense', amountCents: 18640,
+      categoryId: 'groceries', merchant: '盒马鲜生', occurredAt: Date.now() - 3600 * 1000 * 2,
+      paidBy: 'spouse', paymentLabel: '支付宝小荷包', fingerprint: 'seed_1', isDeleted: false
+    },
+    {
+      id: 'tx_2', ledger: 'family', accountId: 'acc_shared_debit', type: 'expense', amountCents: 350000,
+      categoryId: 'housing', merchant: '公积金房贷扣款', occurredAt: Date.now() - 3600 * 1000 * 26,
+      paidBy: 'me', paymentLabel: '家庭储蓄卡(6019)', fingerprint: 'seed_2', isDeleted: false
+    },
+    {
+      id: 'tx_3', ledger: 'family', accountId: 'acc_sp_icbc', type: 'expense', amountCents: 9800,
+      categoryId: 'utilities', merchant: '燃气费缴纳', occurredAt: Date.now() - 3600 * 1000 * 29,
+      paidBy: 'spouse', paymentLabel: '工行储蓄卡(3104)', fingerprint: 'seed_3', isDeleted: false
+    },
+    {
+      id: 'tx_4', ledger: 'personal', owner: 'me', accountId: 'acc_me_cmb', type: 'expense', amountCents: 3200,
+      categoryId: 'dining', merchant: '公司楼下牛肉面', occurredAt: Date.now() - 3600 * 1000 * 5,
+      paidBy: 'me', paymentLabel: '招行信用卡(8821)', fingerprint: 'seed_4', isDeleted: false
+    },
+    {
+      id: 'tx_5', ledger: 'personal', owner: 'spouse', accountId: 'acc_sp_hb', type: 'expense', amountCents: 12900,
+      categoryId: 'shopping', merchant: '优衣库官方旗舰店', occurredAt: Date.now() - 3600 * 1000 * 6,
+      paidBy: 'spouse', paymentLabel: '花呗', fingerprint: 'seed_5', isDeleted: false
+    },
+    {
+      id: 'tx_6', ledger: 'family', accountId: 'acc_shared_debit', type: 'income', amountCents: 1200000,
+      categoryId: 'salary', merchant: '家庭月度存款转入', occurredAt: Date.now() - 3600 * 1000 * 72,
+      paidBy: 'me', paymentLabel: '家庭储蓄卡(6019)', fingerprint: 'seed_6', isDeleted: false
+    }
+  ],
+  merchantRules: [
+    { key: '盒马鲜生', categoryId: 'groceries', ledger: 'family', hits: 4 },
+    { key: '瑞幸咖啡', categoryId: 'dining', ledger: 'personal', hits: 3 }
+  ],
+  snippetTimer: null
+};
+
+const PRESETS = [
+  {
+    id: 'p1', channel: '微信支付', merchant: '山姆会员商店', amount: 328.50, payMethod: '微信亲属卡',
+    tag: '共享账户直入家庭', isPayment: true,
+    lines: [
+      { text: '支付成功', x: 34, y: 15, w: 32, h: 9 },
+      { text: '山姆会员商店', x: 24, y: 27, w: 52, h: 9 },
+      { text: '¥328.50', x: 22, y: 39, w: 56, h: 15, isAmount: true },
+      { text: '支付方式', x: 8, y: 66, w: 28, h: 8 },
+      { text: '微信亲属卡', x: 56, y: 66, w: 36, h: 8 }
+    ]
+  },
+  {
+    id: 'p2', channel: '支付宝', merchant: '国家电网电费', amount: 216.40, payMethod: '招商银行信用卡(8821)',
+    tag: '个人卡代付家庭（对配偶脱敏）', isPayment: true,
+    lines: [
+      { text: '付款成功', x: 34, y: 15, w: 32, h: 9 },
+      { text: '国家电网电费', x: 24, y: 27, w: 52, h: 9 },
+      { text: '￥216.40', x: 22, y: 39, w: 56, h: 15, isAmount: true },
+      { text: '付款方式', x: 8, y: 66, w: 28, h: 8 },
+      { text: '招商银行信用卡(8821)', x: 40, y: 66, w: 53, h: 8 }
+    ]
+  },
+  {
+    id: 'p3', channel: '微信支付', merchant: '瑞幸咖啡', amount: 19.90, payMethod: '零钱',
+    tag: '仅入个人账本（配偶不可见）', isPayment: true,
+    lines: [
+      { text: '支付成功', x: 34, y: 15, w: 32, h: 9 },
+      { text: '瑞幸咖啡', x: 32, y: 27, w: 36, h: 9 },
+      { text: '¥19.90', x: 27, y: 39, w: 46, h: 15, isAmount: true },
+      { text: '支付方式', x: 8, y: 66, w: 28, h: 8 },
+      { text: '零钱', x: 74, y: 66, w: 18, h: 8 }
+    ]
+  },
+  {
+    id: 'p4', channel: '支付宝', merchant: '永辉超市', amount: 142.80, payMethod: '支付宝小荷包',
+    tag: '实时扣减共同小荷包', isPayment: true,
+    lines: [
+      { text: '账单详情', x: 34, y: 15, w: 32, h: 9 },
+      { text: '永辉超市', x: 32, y: 27, w: 36, h: 9 },
+      { text: '-142.80', x: 26, y: 39, w: 48, h: 15, isAmount: true },
+      { text: '付款方式', x: 8, y: 66, w: 28, h: 8 },
+      { text: '支付宝小荷包', x: 52, y: 66, w: 40, h: 8 }
+    ]
+  },
+  {
+    id: 'p5', channel: '非支付页', merchant: '微信聊天误触截屏', amount: 0, payMethod: '',
+    tag: '防误触过滤，静默丢弃', isPayment: false,
+    lines: [
+      { text: '家庭群 (3)', x: 32, y: 15, w: 36, h: 9 },
+      { text: '晚上回家吃什么？', x: 10, y: 34, w: 58, h: 9 },
+      { text: '买点排骨炖汤吧', x: 34, y: 50, w: 56, h: 9 }
+    ]
+  }
+];
+
+function fmtMoney(cents, signed = false) {
+  const val = (Math.abs(cents) / 100).toFixed(2);
+  if (cents < 0) return `-¥${val}`;
+  return signed && cents > 0 ? `+¥${val}` : `¥${val}`;
+}
+
+function getCat(id) {
+  return CATEGORIES.find(c => c.id === id) || CATEGORIES[8];
+}
+
+function catSvg(icon) {
+  const map = {
+    basket: '<path d="M5 11l4-7M19 11l-4-7M2 11h20l-2 9H4l-2-9z"/>',
+    utensils: '<path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2M7 2v20M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3v7"/>',
+    zap: '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>',
+    car: '<path d="M5 17h14M6 17l1-5h10l1 5M7 12l2-4h6l2 4"/>',
+    bag: '<path d="M6 7h12l1 13H5L6 7zM9 7V5a3 3 0 0 1 6 0v2"/>',
+    home: '<path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9.5z"/>',
+    heart: '<path d="M12 20s-7-4.5-9-9a5 5 0 0 1 9-3 5 5 0 0 1 9 3c-2 4.5-9 9-9 9z"/>',
+    wifi: '<path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 19.5h.01"/>',
+    coin: '<circle cx="12" cy="12" r="8"/><path d="M12 8v8M9.5 10.5h5"/>',
+    dot: '<circle cx="12" cy="12" r="3"/>'
+  };
+  return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">${map[icon] || map.dot}</svg>`;
+}
+
+function visibleAccounts() {
+  return state.accounts.filter(a => a.scope === 'shared' || a.owner === state.perspective);
+}
+
+function computeDerivedBalance(account) {
+  let delta = 0;
+  for (const tx of state.transactions) {
+    if (tx.isDeleted) continue;
+    if (tx.accountId !== account.id) continue;
+    delta += tx.type === 'expense' ? -tx.amountCents : tx.amountCents;
+  }
+  return account.initialCents + delta;
+}
+
+function visibleTransactions() {
+  return state.transactions
+    .filter(tx => !tx.isDeleted)
+    .filter(tx => {
+      const isMyPersonal = tx.ledger === 'personal' && tx.paidBy === state.perspective;
+      if (state.scope === 'family') return tx.ledger === 'family';
+      if (state.scope === 'personal') return isMyPersonal;
+      return tx.ledger === 'family' || isMyPersonal;
+    })
+    .sort((a, b) => b.occurredAt - a.occurredAt);
+}
+
+function displayPaymentLabel(tx) {
+  const acc = state.accounts.find(a => a.id === tx.accountId);
+  if (acc && acc.scope === 'private' && tx.paidBy !== state.perspective) {
+    return `${MEMBERS[tx.paidBy].name}个人支付`;
+  }
+  return tx.paymentLabel;
+}
+
+function pulseSync(message) {
+  const dot = document.getElementById('syncDot');
+  const status = document.getElementById('syncStatus');
+  dot.classList.add('pulsing');
+  status.textContent = message;
+  setTimeout(() => {
+    dot.classList.remove('pulsing');
+    status.textContent = 'iCloud 家庭库已同步';
+  }, 1500);
+}
+
+function setPerspective(who) {
+  state.perspective = who;
+  document.getElementById('viewMeBtn').classList.toggle('active', who === 'me');
+  document.getElementById('viewSpouseBtn').classList.toggle('active', who === 'spouse');
+  document.getElementById('memberChip').textContent = MEMBERS[who].name;
+  render();
+}
+
+function setScope(scope) {
+  state.scope = scope;
+  document.querySelectorAll('#scopeBar .seg-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.scope === scope);
+  });
+  render();
+}
+
+function setTab(tab) {
+  state.tab = tab;
+  const titles = { bills: '账单', accounts: '账户', stats: '统计', auto: '自动记账' };
+  document.getElementById('navTitle').textContent = titles[tab];
+  document.getElementById('scopeBar').style.display = (tab === 'bills' || tab === 'stats') ? 'grid' : 'none';
+  document.getElementById('headerAddBtn').style.visibility = (tab === 'bills' || tab === 'accounts') ? 'visible' : 'hidden';
+  document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.tab === tab);
+  });
+  render();
+}
+
+function render() {
+  const body = document.getElementById('appBody');
+  if (state.tab === 'bills') body.innerHTML = renderBills();
+  else if (state.tab === 'accounts') body.innerHTML = renderAccounts();
+  else if (state.tab === 'stats') body.innerHTML = renderStats();
+  else body.innerHTML = renderAuto();
+}
+
+function renderBills() {
+  const list = visibleTransactions();
+  const expense = list.filter(t => t.type === 'expense').reduce((s, t) => s + t.amountCents, 0);
+  const income = list.filter(t => t.type === 'income').reduce((s, t) => s + t.amountCents, 0);
+  const ratio = state.familyBudgetCents > 0 ? Math.min(expense / state.familyBudgetCents, 1) : 0;
+  const pct = Math.round(ratio * 100);
+
+  let html = `
+    <div class="summary-band">
+      <div class="summary-grid">
+        <div>
+          <div class="metric-label">本月支出</div>
+          <div class="metric-val">${fmtMoney(expense)}</div>
+        </div>
+        <div style="text-align:right">
+          <div class="metric-label">本月收入</div>
+          <div class="metric-val income">${fmtMoney(income)}</div>
+        </div>
+      </div>
+      ${state.scope === 'family' ? `
+        <div class="budget-row">
+          <div class="budget-meta">
+            <span>家庭月预算 ${fmtMoney(state.familyBudgetCents)}</span>
+            <span>已用 ${pct}%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill ${pct >= 85 ? 'over' : ''}" style="width:${pct}%"></div>
+          </div>
+        </div>
+      ` : ''}
+    </div>
+  `;
+
+  if (!list.length) {
+    return html + `<div class="empty-state">当前视图暂无账单</div>`;
+  }
+
+  const groups = new Map();
+  for (const tx of list) {
+    const d = new Date(tx.occurredAt);
+    const key = `${d.getMonth() + 1}月${d.getDate()}日`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(tx);
+  }
+
+  for (const [day, items] of groups.entries()) {
+    const dayExp = items.filter(t => t.type === 'expense').reduce((s, t) => s + t.amountCents, 0);
+    html += `
+      <div class="day-section">
+        <div class="day-header">
+          <span>${day}</span>
+          <span>支出 ${fmtMoney(dayExp)}</span>
+        </div>
+        <div class="tx-list">
+          ${items.map(tx => {
+            const cat = getCat(tx.categoryId);
+            const payerTag = tx.ledger === 'family'
+              ? `<span class="payer-tag ${tx.paidBy !== state.perspective ? 'spouse' : ''}">${tx.paidBy === state.perspective ? '我' : MEMBERS[tx.paidBy].name}</span>`
+              : '';
+            const ledgerNote = state.scope === 'all' ? (tx.ledger === 'family' ? '家庭 · ' : '个人 · ') : '';
+            return `
+              <div class="tx-row" onclick="openEditTx('${tx.id}')">
+                <div class="cat-icon">${catSvg(cat.icon)}</div>
+                <div class="tx-main">
+                  <div class="tx-title-row">
+                    <span class="tx-merchant">${tx.merchant}</span>
+                    ${payerTag}
+                  </div>
+                  <div class="tx-sub">${ledgerNote}${cat.name} · ${displayPaymentLabel(tx)}</div>
+                </div>
+                <div class="tx-amount ${tx.type}">
+                  ${tx.type === 'expense' ? '-' : '+'}${fmtMoney(tx.amountCents)}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+  return html;
+}
+
+function renderAccounts() {
+  const accs = visibleAccounts();
+  const shared = accs.filter(a => a.scope === 'shared');
+  const priv = accs.filter(a => a.scope === 'private');
+  const sharedTotal = shared.reduce((s, a) => s + computeDerivedBalance(a), 0);
+  const privTotal = priv.reduce((s, a) => s + computeDerivedBalance(a), 0);
+
+  return `
+    <div class="summary-band">
+      <div class="summary-grid">
+        <div>
+          <div class="metric-label">家庭共享资产</div>
+          <div class="metric-val" style="color:var(--accent)">${fmtMoney(sharedTotal)}</div>
+        </div>
+        <div style="text-align:right">
+          <div class="metric-label">我的私密资产</div>
+          <div class="metric-val" style="font-size:17px">${fmtMoney(privTotal)}</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section-label">
+      <span>家庭共享账户（双方实时一致）</span>
+      <span class="pill pill-teal">CKShare</span>
+    </div>
+    <div class="tx-list">
+      ${shared.map(a => `
+        <div class="acc-row">
+          <div>
+            <div class="acc-name">${a.name}</div>
+            <div class="acc-keywords">识别词：${a.keywords.join('、') || '未配置'}</div>
+          </div>
+          <div class="acc-balance">${fmtMoney(computeDerivedBalance(a))}</div>
+        </div>
+      `).join('')}
+    </div>
+
+    <div class="section-label">
+      <span>${MEMBERS[state.perspective].name}的私密账户（仅自己可见）</span>
+      <span class="pill pill-gray">本地私有</span>
+    </div>
+    <div class="tx-list">
+      ${priv.map(a => `
+        <div class="acc-row">
+          <div>
+            <div class="acc-name">${a.name}</div>
+            <div class="acc-keywords">识别词：${a.keywords.join('、') || '未配置'}</div>
+          </div>
+          <div class="acc-balance">${fmtMoney(computeDerivedBalance(a))}</div>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function renderStats() {
+  const expenses = visibleTransactions().filter(t => t.type === 'expense');
+  const total = Math.max(expenses.reduce((s, t) => s + t.amountCents, 0), 1);
+
+  const byCat = new Map();
+  const byMember = new Map();
+  for (const tx of expenses) {
+    byCat.set(tx.categoryId, (byCat.get(tx.categoryId) || 0) + tx.amountCents);
+    const mName = MEMBERS[tx.paidBy].name;
+    byMember.set(mName, (byMember.get(mName) || 0) + tx.amountCents);
+  }
+  const catRows = [...byCat.entries()].sort((a, b) => b[1] - a[1]);
+  const memberRows = [...byMember.entries()].sort((a, b) => b[1] - a[1]);
+
+  return `
+    <div class="section-label"><span>分类支出占比</span><span>共 ${fmtMoney(expenses.reduce((s, t) => s + t.amountCents, 0))}</span></div>
+    <div class="tx-list">
+      ${catRows.length ? catRows.map(([cid, sum]) => {
+        const cat = getCat(cid);
+        const pct = Math.round((sum / total) * 100);
+        return `
+          <div class="stat-row">
+            <div class="stat-top">
+              <span>${cat.name} (${pct}%)</span>
+              <strong>${fmtMoney(sum)}</strong>
+            </div>
+            <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+          </div>
+        `;
+      }).join('') : '<div class="empty-state">暂无支出数据</div>'}
+    </div>
+
+    <div class="section-label"><span>家庭成员经手统计</span></div>
+    <div class="tx-list">
+      ${memberRows.length ? memberRows.map(([name, sum]) => `
+        <div class="acc-row">
+          <span style="font-size:13px;font-weight:600">${name}</span>
+          <span class="acc-balance">${fmtMoney(sum)}</span>
+        </div>
+      `).join('') : '<div class="empty-state">暂无数据</div>'}
+    </div>
+
+    <div class="section-label"><span>家庭月预算设定</span></div>
+    <div class="tx-list">
+      <div class="acc-row">
+        <input class="input" style="max-width:170px" type="number" id="budgetInput" value="${state.familyBudgetCents / 100}" />
+        <button class="btn btn-primary" onclick="saveBudget()">更新预算</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderAuto() {
+  return `
+    <div class="section-label"><span>快捷指令触发入口</span></div>
+    <div class="tx-list">
+      <div class="acc-row">
+        <div>
+          <div class="acc-name">轻点背面两下</div>
+          <div class="acc-keywords">截屏 -> 家账 · 截屏自动记账</div>
+        </div>
+        <span class="pill pill-green">已绑定</span>
+      </div>
+      <div class="acc-row">
+        <div>
+          <div class="acc-name">操作按钮 / 控制中心</div>
+          <div class="acc-keywords">共用同一截屏快捷指令</div>
+        </div>
+        <span class="pill pill-teal">可选</span>
+      </div>
+    </div>
+
+    <div class="section-label"><span>已记住的本地商户规则</span><span>${state.merchantRules.length} 条</span></div>
+    <div class="tx-list">
+      ${state.merchantRules.map(r => `
+        <div class="acc-row">
+          <div>
+            <div class="acc-name">${r.key}</div>
+            <div class="acc-keywords">命中 ${r.hits} 次 · ${getCat(r.categoryId).name}</div>
+          </div>
+          <span class="pill ${r.ledger === 'family' ? 'pill-teal' : 'pill-gray'}">${r.ledger === 'family' ? '家庭' : '个人'}</span>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function runScreenshotPipeline(preset) {
+  const t0 = performance.now();
+  renderMockScreen(preset);
+
+  if (!preset.isPayment) {
+    const ms = Math.max(12, Math.round(performance.now() - t0 + 18));
+    document.getElementById('parseLatency').textContent = `耗时 ${ms}ms · 已过滤`;
+    document.getElementById('traceList').innerHTML = `
+      <div class="trace-item"><div class="trace-k">误触判别</div><div class="trace-v">未检测到支付页锚点词，静默忽略</div></div>
+      <div class="trace-item"><div class="trace-k">入库与同步</div><div class="trace-v">未写入本地库，不弹窗打扰</div></div>
+    `;
+    showSnippetIgnored();
+    return;
+  }
+
+  const amountCents = Math.round(preset.amount * 100);
+  const merchantKey = preset.merchant.replace(/\s+/g, '').toLowerCase();
+  const accs = visibleAccounts();
+
+  const ordered = [...accs].sort((a, b) => (a.scope === 'shared' ? 0 : 1) - (b.scope === 'shared' ? 0 : 1));
+  let matchedAcc = null;
+  for (const acc of ordered) {
+    if (acc.keywords.some(k => preset.payMethod.toLowerCase().includes(k.toLowerCase()))) {
+      matchedAcc = acc;
+      break;
+    }
+  }
+
+  const rule = state.merchantRules.find(r => merchantKey.includes(r.key.toLowerCase()));
+
+  let ledger = 'personal';
+  let reason = '默认归入个人账本';
+  if (matchedAcc && matchedAcc.scope === 'shared') {
+    ledger = 'family';
+    reason = `命中家庭共享账户「${matchedAcc.name}」`;
+  } else if (rule) {
+    ledger = rule.ledger;
+    reason = '命中本地历史商户记忆';
+  } else if (FAMILY_HEURISTICS.some(k => preset.merchant.includes(k))) {
+    ledger = 'family';
+    reason = '本地识别为家庭共同开支';
+  }
+
+  let categoryId = 'other_expense';
+  if (rule) {
+    categoryId = rule.categoryId;
+  } else {
+    for (const [cid, kws] of CATEGORY_KEYWORDS) {
+      if (kws.some(k => preset.merchant.includes(k))) {
+        categoryId = cid;
+        break;
+      }
+    }
+  }
+
+  const now = Date.now();
+  const dup = state.transactions.find(tx =>
+    !tx.isDeleted &&
+    tx.amountCents === amountCents &&
+    tx.merchant === preset.merchant &&
+    Math.abs(now - tx.occurredAt) < 180000
+  );
+
+  let savedTx = dup;
+  const isDup = Boolean(dup);
+  if (!dup) {
+    savedTx = {
+      id: 'tx_' + Math.random().toString(36).slice(2, 9),
+      ledger,
+      owner: state.perspective,
+      accountId: matchedAcc ? matchedAcc.id : null,
+      type: 'expense',
+      amountCents,
+      categoryId,
+      merchant: preset.merchant,
+      occurredAt: now,
+      paidBy: state.perspective,
+      paymentLabel: matchedAcc ? matchedAcc.name : (preset.payMethod || preset.channel),
+      fingerprint: `${Math.floor(now / 60000)}_${amountCents}_${merchantKey}`,
+      isDeleted: false
+    };
+    state.transactions.unshift(savedTx);
+    if (ledger === 'family') {
+      pulseSync('家庭账单已推送至对方设备');
+    }
+  }
+
+  const isPrivatePaidFamily = ledger === 'family' && matchedAcc && matchedAcc.scope === 'private';
+  const privacyText = ledger !== 'family'
+    ? '仅保存在本地私有库，不上传共享区'
+    : isPrivatePaidFamily
+      ? `本人扣减「${matchedAcc.name}」，对方仅见「${MEMBERS[state.perspective].name}个人支付」`
+      : `共享账户「${savedTx.paymentLabel}」余额双端实时同步`;
+
+  const ms = Math.max(48, Math.round(performance.now() - t0 + 54));
+  document.getElementById('parseLatency').textContent = `耗时 ${ms}ms · ${isDup ? '已去重' : '已入账'}`;
+  document.getElementById('traceList').innerHTML = `
+    <div class="trace-item"><div class="trace-k">通道与金额提取</div><div class="trace-v">${preset.channel} · ${preset.merchant} · ${fmtMoney(amountCents)}</div></div>
+    <div class="trace-item"><div class="trace-k">账本与分类路由</div><div class="trace-v">${ledger === 'family' ? '家庭共同账本' : '个人账本'} · ${getCat(categoryId).name}（${isDup ? '3 分钟内重复截屏已去重' : reason}）</div></div>
+    <div class="trace-item"><div class="trace-k">CloudKit 隐私脱敏</div><div class="trace-v">${privacyText}</div></div>
+  `;
+
+  render();
+  showSnippetTx(savedTx, isDup ? '检测到重复截屏，已自动去重' : reason);
+}
+
+function renderMockScreen(preset) {
+  const container = document.getElementById('mockScreen');
+  container.innerHTML = `
+    <div class="mock-screen-bar">
+      <span>${preset.channel}</span>
+      <span>Vision OCR</span>
+    </div>
+    ${preset.lines.map(l => `
+      <div class="ocr-box ${l.isAmount ? 'amount' : ''} ${!preset.isPayment ? 'ignored' : ''}"
+           style="left:${l.x}%; top:${l.y}%; width:${l.w}%; height:${l.h}%">
+        ${l.text}
+      </div>
+    `).join('')}
+  `;
+}
+
+function showSnippetIgnored() {
+  const el = document.getElementById('snippetBanner');
+  el.innerHTML = `<div style="font-size:13px;color:var(--text-secondary);text-align:center;padding:4px 0">未识别到支付页面，已静默忽略</div>`;
+  el.classList.add('visible');
+  clearTimeout(state.snippetTimer);
+  state.snippetTimer = setTimeout(() => el.classList.remove('visible'), 2200);
+}
+
+function showSnippetTx(tx, reason) {
+  const el = document.getElementById('snippetBanner');
+  const isFam = tx.ledger === 'family';
+  const cat = getCat(tx.categoryId);
+  el.innerHTML = `
+    <div class="snippet-top">
+      <div class="snippet-badges">
+        <span class="pill pill-teal">${cat.name}</span>
+        <span class="pill ${isFam ? 'pill-green' : 'pill-gray'}">${isFam ? '家庭账本' : '个人账本'}</span>
+      </div>
+      <div class="snippet-amount">-${fmtMoney(tx.amountCents)}</div>
+    </div>
+    <div class="snippet-mid">
+      <div class="snippet-merchant">${tx.merchant}</div>
+      <div class="snippet-pay">${tx.paymentLabel}</div>
+    </div>
+    <div class="snippet-reason">${reason}</div>
+    <div class="snippet-actions">
+      <button class="btn" onclick="snippetToggleLedger('${tx.id}')">${isFam ? '切至个人' : '转入家庭'}</button>
+      <button class="btn btn-danger" onclick="snippetUndo('${tx.id}')">撤销</button>
+      <button class="btn" onclick="hideSnippet()">完成</button>
+    </div>
+  `;
+  el.classList.add('visible');
+  clearTimeout(state.snippetTimer);
+  state.snippetTimer = setTimeout(() => el.classList.remove('visible'), 6500);
+}
+
+function hideSnippet() {
+  document.getElementById('snippetBanner').classList.remove('visible');
+}
+
+function learnMerchantRule(merchant, categoryId, ledger) {
+  const key = merchant.trim();
+  if (!key) return;
+  const existing = state.merchantRules.find(r => r.key === key);
+  if (existing) {
+    existing.categoryId = categoryId;
+    existing.ledger = ledger;
+    existing.hits += 1;
+  } else {
+    state.merchantRules.unshift({ key, categoryId, ledger, hits: 1 });
+  }
+}
+
+function snippetToggleLedger(txId) {
+  const tx = state.transactions.find(t => t.id === txId);
+  if (!tx) return;
+  tx.ledger = tx.ledger === 'family' ? 'personal' : 'family';
+  learnMerchantRule(tx.merchant, tx.categoryId, tx.ledger);
+  pulseSync(tx.ledger === 'family' ? '已转入家庭账本并同步' : '已移出家庭共享区');
+  render();
+  showSnippetTx(tx, tx.ledger === 'family' ? '已记住偏好：下次默认入家庭账本' : '已记住偏好：下次默认入个人账本');
+}
+
+function snippetUndo(txId) {
+  const tx = state.transactions.find(t => t.id === txId);
+  if (!tx) return;
+  tx.isDeleted = true;
+  if (tx.ledger === 'family') pulseSync('已同步撤销该笔家庭账单');
+  render();
+  const el = document.getElementById('snippetBanner');
+  el.innerHTML = `<div style="font-size:13px;font-weight:600;color:var(--warn);text-align:center;padding:4px 0">已撤销该笔自动记账</div>`;
+  clearTimeout(state.snippetTimer);
+  state.snippetTimer = setTimeout(() => el.classList.remove('visible'), 1800);
+}
+
+function triggerCustomScreenshot() {
+  const merchant = document.getElementById('customMerchant').value.trim() || '测试商户';
+  const amount = parseFloat(document.getElementById('customAmount').value) || 0;
+  const payMethod = document.getElementById('customPay').value.trim() || '零钱';
+  if (amount <= 0) return;
+  runScreenshotPipeline({
+    channel: payMethod.includes('支付宝') || payMethod.includes('小荷包') ? '支付宝' : '微信支付',
+    merchant,
+    amount,
+    payMethod,
+    isPayment: true,
+    lines: [
+      { text: '支付成功', x: 34, y: 15, w: 32, h: 9 },
+      { text: merchant, x: 24, y: 27, w: 52, h: 9 },
+      { text: `¥${amount.toFixed(2)}`, x: 22, y: 39, w: 56, h: 15, isAmount: true },
+      { text: '付款方式', x: 8, y: 66, w: 28, h: 8 },
+      { text: payMethod, x: 46, y: 66, w: 46, h: 8 }
+    ]
+  });
+}
+
+function openSheet(html) {
+  document.getElementById('sheetContent').innerHTML = html;
+  document.getElementById('sheetBackdrop').classList.add('open');
+}
+
+function closeSheet() {
+  document.getElementById('sheetBackdrop').classList.remove('open');
+}
+
+function openPrimaryAdd() {
+  if (state.tab === 'accounts') openAddAccountSheet();
+  else openAddTxSheet();
+}
+
+function openEditTx(txId) {
+  const tx = state.transactions.find(t => t.id === txId);
+  if (!tx) return;
+  openSheet(`
+    <div class="sheet-head">
+      <div class="sheet-title">${tx.merchant} · ${fmtMoney(tx.amountCents)}</div>
+      <button class="btn" onclick="closeSheet()">关闭</button>
+    </div>
+    <div class="field">
+      <label>归属账本</label>
+      <div style="display:flex;gap:8px">
+        <button class="btn ${tx.ledger === 'family' ? 'btn-primary' : ''}" style="flex:1" onclick="editTxLedger('${tx.id}','family')">家庭共同账本</button>
+        <button class="btn ${tx.ledger === 'personal' ? 'btn-primary' : ''}" style="flex:1" onclick="editTxLedger('${tx.id}','personal')">个人私密账本</button>
+      </div>
+    </div>
+    <div class="field">
+      <label>修改分类（修改后自动记住该商户）</label>
+      <div class="cat-chips">
+        ${CATEGORIES.filter(c => c.id !== 'salary').map(c => `
+          <button class="cat-chip ${tx.categoryId === c.id ? 'active' : ''}" onclick="editTxCat('${tx.id}','${c.id}')">${c.name}</button>
+        `).join('')}
+      </div>
+    </div>
+    <div style="margin-top:14px;display:flex;justify-content:flex-end">
+      <button class="btn btn-danger" onclick="deleteTx('${tx.id}')">删除账单</button>
+    </div>
+  `);
+}
+
+function editTxLedger(txId, ledger) {
+  const tx = state.transactions.find(t => t.id === txId);
+  if (!tx) return;
+  tx.ledger = ledger;
+  learnMerchantRule(tx.merchant, tx.categoryId, ledger);
+  pulseSync('账本归属已同步更新');
+  render();
+  openEditTx(txId);
+}
+
+function editTxCat(txId, catId) {
+  const tx = state.transactions.find(t => t.id === txId);
+  if (!tx) return;
+  tx.categoryId = catId;
+  learnMerchantRule(tx.merchant, catId, tx.ledger);
+  if (tx.ledger === 'family') pulseSync('分类变更已同步给配偶');
+  render();
+  openEditTx(txId);
+}
+
+function deleteTx(txId) {
+  const tx = state.transactions.find(t => t.id === txId);
+  if (!tx) return;
+  tx.isDeleted = true;
+  if (tx.ledger === 'family') pulseSync('已同步删除该笔家庭账单');
+  closeSheet();
+  render();
+}
+
+function openAddTxSheet() {
+  const accs = visibleAccounts();
+  openSheet(`
+    <div class="sheet-head">
+      <div class="sheet-title">手动记一笔</div>
+      <button class="btn" onclick="closeSheet()">取消</button>
+    </div>
+    <div class="field"><label>商户或说明</label><input class="input" id="mMerchant" placeholder="如：菜市场买菜" /></div>
+    <div class="field"><label>金额（元）</label><input class="input" id="mAmount" type="number" step="0.01" placeholder="0.00" /></div>
+    <div class="field">
+      <label>归属账本</label>
+      <select class="input" id="mLedger">
+        <option value="family">家庭共同账本</option>
+        <option value="personal">我的个人账本</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>分类</label>
+      <select class="input" id="mCat">
+        ${CATEGORIES.map(c => `<option value="${c.id}">${c.name}</option>`).join('')}
+      </select>
+    </div>
+    <div class="field">
+      <label>账户</label>
+      <select class="input" id="mAcc">
+        ${accs.map(a => `<option value="${a.id}">${a.name}（${a.scope === 'shared' ? '共享' : '私密'}）</option>`).join('')}
+      </select>
+    </div>
+    <button class="btn btn-primary" style="width:100%" onclick="saveManualTx()">保存</button>
+  `);
+}
+
+function saveManualTx() {
+  const merchant = document.getElementById('mMerchant').value.trim() || '日常消费';
+  const amount = parseFloat(document.getElementById('mAmount').value) || 0;
+  if (amount <= 0) return;
+  const ledger = document.getElementById('mLedger').value;
+  const categoryId = document.getElementById('mCat').value;
+  const accId = document.getElementById('mAcc').value;
+  const acc = state.accounts.find(a => a.id === accId);
+  state.transactions.unshift({
+    id: 'tx_' + Math.random().toString(36).slice(2, 9),
+    ledger,
+    owner: state.perspective,
+    accountId: accId,
+    type: categoryId === 'salary' ? 'income' : 'expense',
+    amountCents: Math.round(amount * 100),
+    categoryId,
+    merchant,
+    occurredAt: Date.now(),
+    paidBy: state.perspective,
+    paymentLabel: acc ? acc.name : '手动记账',
+    fingerprint: 'manual_' + Date.now(),
+    isDeleted: false
+  });
+  if (ledger === 'family') pulseSync('新家庭账单已同步至配偶设备');
+  closeSheet();
+  render();
+}
+
+function openAddAccountSheet() {
+  openSheet(`
+    <div class="sheet-head">
+      <div class="sheet-title">新增账户</div>
+      <button class="btn" onclick="closeSheet()">取消</button>
+    </div>
+    <div class="field"><label>账户名称</label><input class="input" id="aName" placeholder="如：家庭建行卡(5512)" /></div>
+    <div class="field">
+      <label>可见范围</label>
+      <select class="input" id="aScope">
+        <option value="shared">双方共享（家庭同步可见）</option>
+        <option value="private">仅自己可见（私密账户）</option>
+      </select>
+    </div>
+    <div class="field"><label>期初余额（元）</label><input class="input" id="aBal" type="number" step="0.01" value="0" /></div>
+    <div class="field"><label>截屏识别关键词（逗号分隔）</label><input class="input" id="aKws" placeholder="如：5512,建行" /></div>
+    <button class="btn btn-primary" style="width:100%" onclick="saveNewAccount()">保存账户</button>
+  `);
+}
+
+function saveNewAccount() {
+  const name = document.getElementById('aName').value.trim();
+  if (!name) return;
+  const scope = document.getElementById('aScope').value;
+  const bal = parseFloat(document.getElementById('aBal').value) || 0;
+  const keywords = document.getElementById('aKws').value.split(/[,，\s]+/).filter(Boolean);
+  state.accounts.push({
+    id: 'acc_' + Math.random().toString(36).slice(2, 8),
+    owner: scope === 'shared' ? 'shared' : state.perspective,
+    scope,
+    name,
+    type: scope === 'shared' ? '共享账户' : '个人账户',
+    keywords,
+    initialCents: Math.round(bal * 100)
+  });
+  if (scope === 'shared') pulseSync('新共享账户已同步给配偶');
+  closeSheet();
+  render();
+}
+
+function saveBudget() {
+  const val = parseFloat(document.getElementById('budgetInput').value) || 0;
+  if (val > 0) {
+    state.familyBudgetCents = Math.round(val * 100);
+    pulseSync('家庭月预算已同步');
+    render();
+  }
+}
+
+function initPresets() {
+  const grid = document.getElementById('presetGrid');
+  grid.innerHTML = PRESETS.map(p => `
+    <button class="preset-btn" onclick="triggerPreset('${p.id}')">
+      <div class="preset-top">
+        <span class="preset-merchant">${p.merchant}</span>
+        <span class="preset-amt">${p.isPayment ? `¥${p.amount.toFixed(2)}` : '忽略'}</span>
+      </div>
+      <div class="preset-meta">${p.channel} · ${p.tag}</div>
+    </button>
+  `).join('');
+}
+
+function triggerPreset(id) {
+  const preset = PRESETS.find(p => p.id === id);
+  if (preset) runScreenshotPipeline(preset);
+}
+
+initPresets();
+render();
+</script>
+</body>
+</html>
