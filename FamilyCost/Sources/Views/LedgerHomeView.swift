@@ -74,7 +74,7 @@ struct LedgerHomeView: View {
                 }
                 .tint(.teal)
             }
-            .swipeActions(edge: .trailing, role: .destructive) {
+            .swipeActions(edge: .trailing) {
                 Button(role: .destructive) {
                     viewModel.deleteTransaction(tx)
                 } label: {
