@@ -16,7 +16,13 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o /tmp/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+          XCG_BIN=$(find /tmp/xcodegen -name xcodegen -type f | head -n 1)
+          chmod +x "$XCG_BIN"
+          sudo ln -sf "$XCG_BIN" /usr/local/bin/xcodegen
+          xcodegen --version
 
       - name: Generate Xcode project
         working-directory: FamilyCost
