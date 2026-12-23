@@ -1,0 +1,227 @@
+import CryptoKit
+import Foundation
+
+enum RemoteSyncProvider: String, CaseIterable, Identifiable {
+    case customHTTP = "自建 NAS / 自定义 HTTPS"
+    case supabase = "Supabase 免费云"
+
+    var id: String { rawValue }
+}
+
+struct RemoteSyncConfig {
+    var provider: RemoteSyncProvider
+    var endpointURL: String
+    var apiKey: String
+    var familyCode: String
+
+    var isConfigured: Bool {
+        let urlOK = !endpointURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let codeOK = !familyCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if provider == .supabase {
+            return urlOK && codeOK && !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return urlOK && codeOK
+    }
+}
+
+/// Cellular-friendly (4G/5G/Wi-Fi) HTTPS sync manager for two-phone family accounting.
+/// Works with free Apple ID signing (no paid iCloud/CloudKit entitlement required) and runs inside AppIntents.
+actor RemoteCloudSyncManager {
+    static let shared = RemoteCloudSyncManager()
+
+    private static let kProvider = "remote_sync_provider"
+    private static let kEndpoint = "remote_sync_endpoint"
+    private static let kApiKey = "remote_sync_api_key"
+    private static let kFamilyCode = "remote_sync_family_code"
+
+    private let defaults: UserDefaults
+    private let session: URLSession
+    private var isSyncing = false
+
+    private(set) var lastStatusText: String = "未配置云同步地址（配置后支持双方 4G/5G 实时同步）"
+    private(set) var isConnected: Bool = false
+
+    private init() {
+        self.defaults = UserDefaults(suiteName: DatabaseManager.appGroupID) ?? .standard
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 12
+        cfg.timeoutIntervalForResource = 20
+        cfg.allowsCellularAccess = true
+        self.session = URLSession(configuration: cfg)
+    }
+
+    nonisolated func loadConfig() -> RemoteSyncConfig {
+        let store = UserDefaults(suiteName: DatabaseManager.appGroupID) ?? .standard
+        let rawProvider = store.string(forKey: Self.kProvider) ?? RemoteSyncProvider.customHTTP.rawValue
+        let provider = RemoteSyncProvider(rawValue: rawProvider) ?? .customHTTP
+        return RemoteSyncConfig(
+            provider: provider,
+            endpointURL: store.string(forKey: Self.kEndpoint) ?? "",
+            apiKey: store.string(forKey: Self.kApiKey) ?? "",
+            familyCode: store.string(forKey: Self.kFamilyCode) ?? ""
+        )
+    }
+
+    func saveConfig(_ config: RemoteSyncConfig) {
+        defaults.set(config.provider.rawValue, forKey: Self.kProvider)
+        defaults.set(config.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.kEndpoint)
+        defaults.set(config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.kApiKey)
+        defaults.set(config.familyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(), forKey: Self.kFamilyCode)
+    }
+
+    static func generateFamilyCode() -> String {
+        let chars = Array("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
+        let part1 = String((0..<4).map { _ in chars.randomElement()! })
+        let part2 = String((0..<4).map { _ in chars.randomElement()! })
+        return "FAM-\(part1)-\(part2)"
+    }
+
+    /// Pulls remote family state, merges locally by LWW updatedAt, then pushes merged sanitized packet back.
+    func syncNow(reason: String = "自动同步") async {
+        let config = loadConfig()
+        guard config.isConfigured else {
+            await publishStatus(connected: false, text: "请先填写云同步地址与家庭同步口令")
+            return
+        }
+        guard !isSyncing else { return }
+        isSyncing = true
+        defer { isSyncing = false }
+
+        let roomHash = sha256Hex(config.familyCode.uppercased())
+
+        do {
+            switch config.provider {
+            case .supabase:
+                try await syncViaSupabase(config: config, roomHash: roomHash, reason: reason)
+            case .customHTTP:
+                try await syncViaCustomHTTP(config: config, roomHash: roomHash, reason: reason)
+            }
+        } catch {
+            await publishStatus(connected: false, text: "同步失败：\(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Supabase PostgREST Sync
+
+    private struct SupabaseRoomRow: Codable {
+        let room_hash: String
+        let payload: FamilySyncPacket
+        let updated_at: Int64
+    }
+
+    private func syncViaSupabase(config: RemoteSyncConfig, roomHash: String, reason: String) async throws {
+        let base = config.endpointURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard let getURL = URL(string: "\(base)/rest/v1/family_sync_rooms?room_hash=eq.\(roomHash)&select=room_hash,payload,updated_at") else {
+            throw URLError(.badURL)
+        }
+
+        var getReq = URLRequest(url: getURL)
+        getReq.httpMethod = "GET"
+        getReq.setValue(config.apiKey, forHTTPHeaderField: "apikey")
+        getReq.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
+
+        let (getData, getResp) = try await session.data(for: getReq)
+        try validateHTTP(getResp, data: getData)
+
+        var incomingMerged = 0
+        if let rows = try? JSONDecoder().decode([SupabaseRoomRow].self, from: getData),
+           let remote = rows.first {
+            incomingMerged = try DatabaseManager.shared.applyFamilySyncPacket(remote.payload)
+        }
+
+        let mergedLocal = try DatabaseManager.shared.makeSanitizedFamilySyncPacket()
+        let upsertRow = SupabaseRoomRow(
+            room_hash: roomHash,
+            payload: mergedLocal,
+            updated_at: Int64(Date().timeIntervalSince1970)
+        )
+
+        guard let postURL = URL(string: "\(base)/rest/v1/family_sync_rooms?on_conflict=room_hash") else {
+            throw URLError(.badURL)
+        }
+        var postReq = URLRequest(url: postURL)
+        postReq.httpMethod = "POST"
+        postReq.setValue(config.apiKey, forHTTPHeaderField: "apikey")
+        postReq.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
+        postReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        postReq.setValue("resolution=merge-duplicates,return=minimal", forHTTPHeaderField: "Prefer")
+        postReq.httpBody = try JSONEncoder().encode(upsertRow)
+
+        let (postData, postResp) = try await session.data(for: postReq)
+        try validateHTTP(postResp, data: postData)
+
+        await finishSync(incomingMerged: incomingMerged, reason: reason)
+    }
+
+    // MARK: - Custom HTTPS Sync Server (Cloudflare Worker / Node / Cloud Function)
+
+    private func syncViaCustomHTTP(config: RemoteSyncConfig, roomHash: String, reason: String) async throws {
+        let base = config.endpointURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard let url = URL(string: "\(base)/v1/family/\(roomHash)") else {
+            throw URLError(.badURL)
+        }
+
+        let localPacket = try DatabaseManager.shared.makeSanitizedFamilySyncPacket()
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !config.apiKey.isEmpty {
+            req.setValue(config.apiKey, forHTTPHeaderField: "X-API-Key")
+        }
+        req.httpBody = try JSONEncoder().encode(localPacket)
+
+        let (data, resp) = try await session.data(for: req)
+        try validateHTTP(resp, data: data)
+
+        var incomingMerged = 0
+        if let remoteMerged = try? JSONDecoder().decode(FamilySyncPacket.self, from: data) {
+            incomingMerged = try DatabaseManager.shared.applyFamilySyncPacket(remoteMerged)
+        }
+
+        await finishSync(incomingMerged: incomingMerged, reason: reason)
+    }
+
+    private func finishSync(incomingMerged: Int, reason: String) async {
+        let timeStr = Self.shortTimeString()
+        let msg = incomingMerged > 0
+            ? "已通过移动网络同步（\(timeStr) · 合并 \(incomingMerged) 条更新）"
+            : "云端已同步（\(timeStr) · \(reason)）"
+        await publishStatus(connected: true, text: msg)
+        if incomingMerged > 0 {
+            await MainActor.run {
+                NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
+            }
+        }
+    }
+
+    private func publishStatus(connected: Bool, text: String) async {
+        isConnected = connected
+        lastStatusText = text
+        await MainActor.run {
+            NotificationCenter.default.post(name: .familyCostSyncStatusDidChange, object: nil)
+        }
+    }
+
+    private func validateHTTP(_ response: URLResponse, data: Data) throws {
+        guard let http = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        guard (200...299).contains(http.statusCode) else {
+            let snippet = String(data: data.prefix(120), encoding: .utf8) ?? ""
+            throw NSError(domain: "FamilyCost.RemoteSync", code: http.statusCode, userInfo: [
+                NSLocalizedDescriptionKey: "HTTP \(http.statusCode) \(snippet)"
+            ])
+        }
+    }
+
+    private func sha256Hex(_ input: String) -> String {
+        let digest = SHA256.hash(data: Data(input.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func shortTimeString() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f.string(from: Date())
+    }
+}

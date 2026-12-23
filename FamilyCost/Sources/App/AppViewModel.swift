@@ -11,10 +11,15 @@ final class AppViewModel: ObservableObject {
     @Published var familyBudgetCents: Int = 800_000
     @Published var syncBannerText: String?
     @Published var memberName: String = DatabaseManager.shared.currentMemberName
-    @Published var peerStatusText: String = MultipeerSyncManager.shared.lastEventText
-    @Published var connectedPeersCount: Int = 0
+    @Published var remoteConfig: RemoteSyncConfig = RemoteCloudSyncManager.shared.loadConfig()
+    @Published var remoteStatusText: String = "未配置云同步（配置后支持双方 4G/5G 实时同步）"
+    @Published var remoteConnected: Bool = false
+    @Published var undoToastMessage: String?
+    @Published var undoableTransactionId: String?
 
     private var cancellables: Set<AnyCancellable> = []
+    private var pollingTask: Task<Void, Never>?
+    private var toastDismissTask: Task<Void, Never>?
 
     init() {
         NotificationCenter.default.publisher(for: .familyCostDataDidChange)
@@ -24,13 +29,27 @@ final class AppViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
-        NotificationCenter.default.publisher(for: .familyCostPeerStatusDidChange)
+        NotificationCenter.default.publisher(for: .familyCostSyncStatusDidChange)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.peerStatusText = MultipeerSyncManager.shared.lastEventText
-                self?.connectedPeersCount = MultipeerSyncManager.shared.connectedPeerNames.count
+                Task { @MainActor in
+                    self?.remoteStatusText = await RemoteCloudSyncManager.shared.lastStatusText
+                    self?.remoteConnected = await RemoteCloudSyncManager.shared.isConnected
+                }
             }
             .store(in: &cancellables)
+    }
+
+    func startForegroundAutoSync() {
+        guard pollingTask == nil else { return }
+        pollingTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                if RemoteCloudSyncManager.shared.loadConfig().isConfigured {
+                    await RemoteCloudSyncManager.shared.syncNow(reason: "定时拉取")
+                }
+            }
+        }
     }
 
     func updateMemberName(_ newName: String) {
@@ -40,16 +59,44 @@ final class AppViewModel: ObservableObject {
         memberName = trimmed
     }
 
-    func triggerManualPeerSync() {
-        if MultipeerSyncManager.shared.connectedPeerNames.isEmpty {
-            MultipeerSyncManager.shared.restartDiscovery()
-        } else {
-            MultipeerSyncManager.shared.broadcastFamilySnapshot()
+    func saveRemoteConfigAndSync(_ config: RemoteSyncConfig) {
+        remoteConfig = config
+        Task {
+            await RemoteCloudSyncManager.shared.saveConfig(config)
+            await RemoteCloudSyncManager.shared.syncNow(reason: "手动同步")
+            reload()
         }
     }
 
+    func triggerRemoteSync(reason: String = "手动同步") {
+        Task {
+            await RemoteCloudSyncManager.shared.syncNow(reason: reason)
+            reload()
+        }
+    }
+
+    func refreshFromCloud() async {
+        await RemoteCloudSyncManager.shared.syncNow(reason: "下拉刷新")
+        reload()
+    }
+
+    func shiftMonth(by delta: Int) {
+        if let next = Calendar.current.date(byAdding: .month, value: delta, to: selectedMonth) {
+            selectedMonth = next
+            reload()
+        }
+    }
+
+    var selectedMonthTitle: String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy年M月"
+        return formatter.string(from: selectedMonth)
+    }
+
     var totalExpenseCents: Int {
-        transactions.filter { $0.type == .expense }.reduce(0) { $0 + $1.amountCents }
+        let expenses = transactions.filter { $0.type == .expense }.reduce(0) { $0 + $1.amountCents }
+        let refunds = transactions.filter { $0.type == .refund }.reduce(0) { $0 + $1.amountCents }
+        return max(0, expenses - refunds)
     }
 
     var totalIncomeCents: Int {
@@ -111,12 +158,13 @@ final class AppViewModel: ObservableObject {
             paymentLabel: account?.name ?? "手动记账",
             fingerprint: "\(now / 60)_\(cents)_\(BillResolver.normalizeMerchantKey(merchant))",
             isDeleted: false,
+            movedOutOfFamilyAt: nil,
             updatedAt: now
         )
         if let result = try? db.insertTransaction(record), !result.isDuplicate {
             if result.record.ledgerId == DatabaseManager.familyLedgerID {
                 Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(result.record) }
-                MultipeerSyncManager.shared.broadcastFamilySnapshot()
+                triggerRemoteSync(reason: "手动记账")
             }
         }
         reload()
@@ -125,7 +173,7 @@ final class AppViewModel: ObservableObject {
     func toggleLedger(for tx: TransactionRecord) {
         if let updated = try? DatabaseManager.shared.toggleTransactionLedger(id: tx.id) {
             Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(updated) }
-            MultipeerSyncManager.shared.broadcastFamilySnapshot()
+            triggerRemoteSync(reason: "切换账本")
             reload()
         }
     }
@@ -134,7 +182,7 @@ final class AppViewModel: ObservableObject {
         if let updated = try? DatabaseManager.shared.updateTransactionCategory(id: tx.id, categoryId: categoryId) {
             if updated.ledgerId == DatabaseManager.familyLedgerID {
                 Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(updated) }
-                MultipeerSyncManager.shared.broadcastFamilySnapshot()
+                triggerRemoteSync(reason: "修改分类")
             }
             reload()
         }
@@ -144,9 +192,36 @@ final class AppViewModel: ObservableObject {
         if let deleted = try? DatabaseManager.shared.softDeleteTransaction(id: tx.id) {
             if deleted.ledgerId == DatabaseManager.familyLedgerID {
                 Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(deleted) }
-                MultipeerSyncManager.shared.broadcastFamilySnapshot()
+                triggerRemoteSync(reason: "删除账单")
             }
+            showUndoToast(message: "已删除「\(tx.merchant)」", transactionId: tx.id)
             reload()
+        }
+    }
+
+    func undoLastDelete() {
+        guard let id = undoableTransactionId else { return }
+        if let restored = try? DatabaseManager.shared.restoreTransaction(id: id) {
+            if restored.ledgerId == DatabaseManager.familyLedgerID {
+                Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(restored) }
+                triggerRemoteSync(reason: "撤销删除")
+            }
+            undoToastMessage = nil
+            undoableTransactionId = nil
+            reload()
+        }
+    }
+
+    private func showUndoToast(message: String, transactionId: String) {
+        undoToastMessage = message
+        undoableTransactionId = transactionId
+        toastDismissTask?.cancel()
+        toastDismissTask = Task {
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            if !Task.isCancelled {
+                undoToastMessage = nil
+                undoableTransactionId = nil
+            }
         }
     }
 
@@ -171,14 +246,14 @@ final class AppViewModel: ObservableObject {
         )
         try? DatabaseManager.shared.saveAccount(account)
         if scope == .shared {
-            MultipeerSyncManager.shared.broadcastFamilySnapshot()
+            triggerRemoteSync(reason: "新增共享账户")
         }
         reload()
     }
 
     func updateFamilyBudget(yuan: Double) {
         try? DatabaseManager.shared.updateFamilyBudget(cents: Int((yuan * 100.0).rounded()))
-        MultipeerSyncManager.shared.broadcastFamilySnapshot()
+        triggerRemoteSync(reason: "更新预算")
         reload()
     }
 
@@ -191,7 +266,7 @@ final class AppViewModel: ObservableObject {
         }
         if !result.isDuplicate && result.record.ledgerId == DatabaseManager.familyLedgerID {
             Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(result.record) }
-            MultipeerSyncManager.shared.broadcastFamilySnapshot()
+            triggerRemoteSync(reason: "截屏入账")
         }
         syncBannerText = result.isDuplicate
             ? "重复账单已去重：\(result.record.merchant)"

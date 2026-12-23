@@ -162,6 +162,7 @@ actor CloudKitSyncManager {
             paymentLabel: paymentLabel,
             fingerprint: fingerprint,
             isDeleted: isDeleted,
+            movedOutOfFamilyAt: nil,
             updatedAt: updatedAt
         )
     }

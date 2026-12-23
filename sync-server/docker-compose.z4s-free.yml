@@ -1,0 +1,30 @@
+services:
+  tailscale:
+    image: tailscale/tailscale:latest
+    container_name: familycost-tailscale
+    hostname: familycost-z4s
+    restart: unless-stopped
+    environment:
+      - TS_AUTHKEY=请替换成你的Tailscale_Auth_Key
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_USERSPACE=true
+      - TS_SERVE_CONFIG=/config/tailscale-serve.json
+    volumes:
+      - ./ts-state:/var/lib/tailscale
+      - ./tailscale-serve.json:/config/tailscale-serve.json:ro
+
+  familycost-sync:
+    image: node:20-alpine
+    container_name: familycost-sync
+    restart: unless-stopped
+    network_mode: service:tailscale
+    command: ["node", "/app/node-server.mjs"]
+    environment:
+      - PORT=8787
+      - DATA_DIR=/data
+      - API_KEY=请替换成你自己的随机强密钥
+    volumes:
+      - ./node-server.mjs:/app/node-server.mjs:ro
+      - ./data:/data
+    depends_on:
+      - tailscale

@@ -113,6 +113,12 @@ final class DatabaseManager {
                 t.column("updated_at", .integer).notNull()
             }
         }
+
+        migrator.registerMigration("v2_family_tombstone") { db in
+            try db.alter(table: "transactions") { t in
+                t.add(column: "moved_out_of_family_at", .integer)
+            }
+        }
         return migrator
     }
 
@@ -321,7 +327,9 @@ final class DatabaseManager {
         let now = Int64(Date().timeIntervalSince1970)
         return try dbPool.write { db in
             guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
-            tx.ledgerId = (tx.ledgerId == Self.familyLedgerID) ? Self.personalLedgerID : Self.familyLedgerID
+            let wasFamily = (tx.ledgerId == Self.familyLedgerID)
+            tx.ledgerId = wasFamily ? Self.personalLedgerID : Self.familyLedgerID
+            tx.movedOutOfFamilyAt = wasFamily ? now : nil
             tx.updatedAt = now
             try tx.update(db)
 
@@ -354,6 +362,17 @@ final class DatabaseManager {
         return try dbPool.write { db in
             guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
             tx.isDeleted = true
+            tx.updatedAt = now
+            try tx.update(db)
+            return tx
+        }
+    }
+
+    func restoreTransaction(id: String) throws -> TransactionRecord? {
+        let now = Int64(Date().timeIntervalSince1970)
+        return try dbPool.write { db in
+            guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
+            tx.isDeleted = false
             tx.updatedAt = now
             try tx.update(db)
             return tx
@@ -402,9 +421,17 @@ final class DatabaseManager {
             let accountMap = Dictionary(uniqueKeysWithValues: allAccounts.map { ($0.id, $0) })
             let sharedAccounts = allAccounts.filter { $0.scope == .shared }
             let familyTxs = try TransactionRecord
-                .filter(Column("ledger_id") == Self.familyLedgerID)
+                .filter(Column("ledger_id") == Self.familyLedgerID || Column("moved_out_of_family_at") != nil)
                 .fetchAll(db)
                 .map { tx -> TransactionRecord in
+                    if tx.ledgerId != Self.familyLedgerID, let movedAt = tx.movedOutOfFamilyAt {
+                        var tombstone = tx
+                        tombstone.ledgerId = Self.familyLedgerID
+                        tombstone.isDeleted = true
+                        tombstone.accountId = nil
+                        tombstone.updatedAt = movedAt
+                        return tombstone
+                    }
                     guard let accId = tx.accountId,
                           let acc = accountMap[accId],
                           acc.scope == .private else {
@@ -441,6 +468,9 @@ final class DatabaseManager {
                 if let local = try TransactionRecord.fetchOne(db, key: tx.id) {
                     // Preserve local private accountId if this phone originally created the transaction
                     if local.updatedAt >= tx.updatedAt { continue }
+                    if local.paidByMemberId == currentMemberId && local.ledgerId == Self.personalLedgerID && tx.isDeleted {
+                        continue
+                    }
                     var updated = tx
                     if local.paidByMemberId == currentMemberId {
                         updated.accountId = local.accountId

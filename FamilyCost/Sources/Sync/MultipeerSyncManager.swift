@@ -3,19 +3,10 @@ import MultipeerConnectivity
 
 extension Notification.Name {
     static let familyCostDataDidChange = Notification.Name("FamilyCostDataDidChange")
-    static let familyCostPeerStatusDidChange = Notification.Name("FamilyCostPeerStatusDidChange")
+    static let familyCostSyncStatusDidChange = Notification.Name("FamilyCostSyncStatusDidChange")
 }
 
-struct FamilySyncPacket: Codable {
-    let senderMemberId: String
-    let senderName: String
-    let sharedAccounts: [Account]
-    let familyTransactions: [TransactionRecord]
-    let familyBudgetCents: Int
-}
-
-/// Zero-server, zero-entitlement peer-to-peer sync over Wi-Fi/Bluetooth.
-/// Lets two iPhones verify shared family accounting immediately using a free Apple ID.
+/// Legacy local peer helper retained for optional offline LAN fallback.
 final class MultipeerSyncManager: NSObject {
     static let shared = MultipeerSyncManager()
     private static let serviceType = "famcost-sync"
@@ -74,7 +65,7 @@ final class MultipeerSyncManager: NSObject {
     private func notifyStatus(_ text: String) {
         lastEventText = text
         DispatchQueue.main.async {
-            NotificationCenter.default.post(name: .familyCostPeerStatusDidChange, object: nil)
+            NotificationCenter.default.post(name: .familyCostSyncStatusDidChange, object: nil)
         }
     }
 }
@@ -136,7 +127,7 @@ extension MultipeerSyncManager: MCSessionDelegate {
                     self.lastEventText = "已与 \(packet.senderName) 完成校验，数据一致"
                 }
                 NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
-                NotificationCenter.default.post(name: .familyCostPeerStatusDidChange, object: nil)
+                NotificationCenter.default.post(name: .familyCostSyncStatusDidChange, object: nil)
             }
         } catch {
             notifyStatus("接收同步数据失败：\(error.localizedDescription)")

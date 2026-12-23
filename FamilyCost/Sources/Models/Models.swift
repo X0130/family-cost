@@ -129,6 +129,7 @@ struct TransactionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
     var paymentLabel: String
     var fingerprint: String
     var isDeleted: Bool
+    var movedOutOfFamilyAt: Int64?
     var updatedAt: Int64
 
     enum CodingKeys: String, CodingKey {
@@ -146,6 +147,7 @@ struct TransactionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
         case paymentLabel = "payment_label"
         case fingerprint
         case isDeleted = "is_deleted"
+        case movedOutOfFamilyAt = "moved_out_of_family_at"
         case updatedAt = "updated_at"
     }
 
@@ -220,4 +222,12 @@ enum MoneyFormat {
         }
         return signed && cents > 0 ? "+¥\(formatted)" : "¥\(formatted)"
     }
+}
+
+struct FamilySyncPacket: Codable {
+    let senderMemberId: String
+    let senderName: String
+    let sharedAccounts: [Account]
+    let familyTransactions: [TransactionRecord]
+    let familyBudgetCents: Int
 }

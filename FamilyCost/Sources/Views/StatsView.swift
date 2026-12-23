@@ -22,6 +22,7 @@ struct StatsView: View {
                                 }
                                 ProgressView(value: item.ratio)
                                     .tint(.teal)
+                                    .animation(.spring(response: 0.4, dampingFraction: 0.85), value: item.ratio)
                             }
                             .padding(.vertical, 2)
                         }
@@ -41,6 +42,9 @@ struct StatsView: View {
             }
             .navigationTitle("统计")
             .navigationBarTitleDisplayMode(.inline)
+            .refreshable {
+                await viewModel.refreshFromCloud()
+            }
         }
     }
 

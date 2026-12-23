@@ -27,7 +27,7 @@ struct RecordScreenshotIntent: AppIntent {
 
         if !isDuplicate && saved.ledgerId == DatabaseManager.familyLedgerID {
             await CloudKitSyncManager.shared.enqueueTransactionUpload(saved)
-            MultipeerSyncManager.shared.broadcastFamilySnapshot()
+            await RemoteCloudSyncManager.shared.syncNow(reason: "截屏入账")
         }
         await MainActor.run {
             NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
@@ -76,7 +76,7 @@ struct ToggleTransactionLedgerIntent: AppIntent {
             return .result(view: BillSnippetView(state: .ignored))
         }
         await CloudKitSyncManager.shared.enqueueTransactionUpload(updated)
-        MultipeerSyncManager.shared.broadcastFamilySnapshot()
+        await RemoteCloudSyncManager.shared.syncNow(reason: "切换账本")
         await MainActor.run {
             NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
         }
@@ -100,7 +100,7 @@ struct UndoTransactionIntent: AppIntent {
     func perform() async throws -> some IntentResult & ShowsSnippetView {
         if let deleted = try DatabaseManager.shared.softDeleteTransaction(id: transactionId) {
             await CloudKitSyncManager.shared.enqueueTransactionUpload(deleted)
-            MultipeerSyncManager.shared.broadcastFamilySnapshot()
+            await RemoteCloudSyncManager.shared.syncNow(reason: "撤销账单")
             await MainActor.run {
                 NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
             }

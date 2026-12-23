@@ -1,18 +1,24 @@
 import SwiftUI
+import UIKit
 
 struct AutomationGuideView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @State private var nameInput: String = ""
+    @State private var provider: RemoteSyncProvider = .customHTTP
+    @State private var endpointURL: String = ""
+    @State private var apiKey: String = ""
+    @State private var familyCode: String = ""
+    @State private var copiedHint: Bool = false
 
     var body: some View {
         NavigationStack {
             List {
-                Section("双机家庭同步（当前：直连模式）") {
+                Section("家庭云同步（4G/5G 移动网络）") {
                     HStack {
                         Circle()
-                            .fill(viewModel.connectedPeersCount > 0 ? Color.green : Color.orange)
+                            .fill(viewModel.remoteConnected ? Color.green : Color.orange)
                             .frame(width: 10, height: 10)
-                        Text(viewModel.peerStatusText)
+                        Text(viewModel.remoteStatusText)
                             .font(.subheadline)
                     }
 
@@ -24,8 +30,62 @@ struct AutomationGuideView: View {
                         .buttonStyle(.bordered)
                     }
 
-                    Button(viewModel.connectedPeersCount > 0 ? "立即与配偶手机同步" : "搜索并连接配偶手机") {
-                        viewModel.triggerManualPeerSync()
+                    Picker("同步服务", selection: $provider) {
+                        ForEach(RemoteSyncProvider.allCases) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
+
+                    TextField(
+                        provider == .supabase
+                            ? "Supabase URL（如 https://xxx.supabase.co）"
+                            : "NAS HTTPS 地址（如 https://xxx.ts.net）",
+                        text: $endpointURL
+                    )
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+
+                    TextField(
+                        provider == .supabase ? "Supabase Anon Key（必填）" : "API Key（可选）",
+                        text: $apiKey
+                    )
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                    HStack {
+                        TextField("家庭同步口令（两部手机填同一个）", text: $familyCode)
+                            .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                        Button("随机") {
+                            familyCode = RemoteCloudSyncManager.generateFamilyCode()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+
+                    HStack(spacing: 12) {
+                        Button("保存并立即同步") {
+                            viewModel.updateMemberName(nameInput)
+                            let cfg = RemoteSyncConfig(
+                                provider: provider,
+                                endpointURL: endpointURL,
+                                apiKey: apiKey,
+                                familyCode: familyCode
+                            )
+                            viewModel.saveRemoteConfigAndSync(cfg)
+                        }
+                        .buttonStyle(.borderedProminent)
+
+                        if !familyCode.isEmpty {
+                            Button(copiedHint ? "已复制" : "复制口令") {
+                                UIPasteboard.general.string = familyCode
+                                copiedHint = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                    copiedHint = false
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                        }
                     }
                 }
 
@@ -75,6 +135,11 @@ struct AutomationGuideView: View {
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 nameInput = viewModel.memberName
+                let cfg = RemoteCloudSyncManager.shared.loadConfig()
+                provider = cfg.provider
+                endpointURL = cfg.endpointURL
+                apiKey = cfg.apiKey
+                familyCode = cfg.familyCode
             }
         }
     }

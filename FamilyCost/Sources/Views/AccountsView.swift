@@ -15,7 +15,8 @@ struct AccountsView: View {
                                 .foregroundStyle(.secondary)
                             Text(MoneyFormat.yuan(fromCents: viewModel.sharedTotalCents))
                                 .font(.title2.weight(.bold).monospacedDigit())
-                                .foregroundStyle(.teal)
+                                .foregroundStyle(Color.teal)
+                                .contentTransition(.numericText())
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 4) {
@@ -24,9 +25,11 @@ struct AccountsView: View {
                                 .foregroundStyle(.secondary)
                             Text(MoneyFormat.yuan(fromCents: viewModel.privateTotalCents))
                                 .font(.headline.weight(.semibold).monospacedDigit())
+                                .contentTransition(.numericText())
                         }
                     }
                     .padding(.vertical, 4)
+                    .animation(.snappy(duration: 0.3), value: viewModel.sharedTotalCents)
                 }
 
                 Section("家庭共享账户（双方同步可见）") {
@@ -43,6 +46,9 @@ struct AccountsView: View {
             }
             .navigationTitle("账户")
             .navigationBarTitleDisplayMode(.inline)
+            .refreshable {
+                await viewModel.refreshFromCloud()
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -87,6 +93,8 @@ private struct AccountRow: View {
             Spacer()
             Text(MoneyFormat.yuan(fromCents: summary.currentBalanceCents))
                 .font(.subheadline.weight(.semibold).monospacedDigit())
+                .contentTransition(.numericText())
+                .animation(.snappy(duration: 0.3), value: summary.currentBalanceCents)
         }
         .padding(.vertical, 2)
     }

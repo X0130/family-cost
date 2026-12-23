@@ -108,6 +108,7 @@ enum BillResolver {
             paymentLabel: paymentLabel,
             fingerprint: fingerprint,
             isDeleted: false,
+            movedOutOfFamilyAt: nil,
             updatedAt: epoch
         )
 

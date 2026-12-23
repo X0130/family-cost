@@ -135,13 +135,49 @@
     color: #fff;
   }
 
+  .net-btn {
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--income);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .net-btn.offline {
+    color: var(--warn);
+    background: var(--warn-soft);
+    border-color: #f5d08a;
+  }
+
+  .code-box {
+    margin: 0;
+    padding: 10px 12px;
+    background: #14171f;
+    color: #d7e2ee;
+    border-radius: var(--radius-sm);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    line-height: 1.5;
+    max-height: 195px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+
   .phone-shell {
     width: 390px;
     height: 780px;
     background: var(--bg-subtle);
     border: 1px solid var(--border-strong);
-    border-radius: 30px;
-    box-shadow: 0 14px 36px rgba(20, 23, 31, 0.08);
+    border-radius: 44px;
+    box-shadow: 0 20px 50px rgba(20, 23, 31, 0.14), inset 0 0 0 3px rgba(255, 255, 255, 0.65);
     overflow: hidden;
     display: flex;
     flex-direction: column;
@@ -149,9 +185,10 @@
   }
 
   .status-bar {
-    height: 36px;
-    background: var(--bg-surface);
-    padding: 0 20px;
+    height: 44px;
+    background: rgba(255, 255, 255, 0.86);
+    backdrop-filter: blur(18px) saturate(180%);
+    padding: 0 24px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -159,13 +196,33 @@
     font-weight: 600;
     color: var(--text-primary);
     flex-shrink: 0;
+    position: relative;
+    z-index: 15;
+  }
+
+  .dynamic-island {
+    position: absolute;
+    left: 50%;
+    top: 10px;
+    transform: translateX(-50%);
+    width: 96px;
+    height: 24px;
+    border-radius: 14px;
+    background: #0c0e12;
+    transition: width 0.34s cubic-bezier(0.22, 1.15, 0.36, 1), transform 0.34s cubic-bezier(0.22, 1.15, 0.36, 1);
+  }
+
+  .dynamic-island.active {
+    width: 140px;
   }
 
   .app-header {
-    background: var(--bg-surface);
+    background: rgba(255, 255, 255, 0.86);
+    backdrop-filter: blur(18px) saturate(180%);
     border-bottom: 1px solid var(--border);
     padding: 4px 16px 12px;
     flex-shrink: 0;
+    z-index: 12;
   }
 
   .header-top {
@@ -202,17 +259,33 @@
     display: grid;
     place-items: center;
     cursor: pointer;
+    transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), background 0.15s ease;
   }
 
   .icon-btn:hover { background: var(--bg-subtle); }
+  .icon-btn:active { transform: scale(0.9); }
 
   .segmented {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
-    background: var(--bg-subtle);
+    background: rgba(227, 231, 236, 0.65);
     border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 2px;
+    border-radius: 10px;
+    padding: 3px;
+    position: relative;
+  }
+
+  .seg-thumb {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    left: 3px;
+    width: calc((100% - 6px) / 3);
+    background: #ffffff;
+    border-radius: 7px;
+    box-shadow: 0 2px 6px rgba(20, 23, 31, 0.08);
+    transition: transform 0.34s cubic-bezier(0.22, 1.12, 0.36, 1);
+    pointer-events: none;
   }
 
   .seg-btn {
@@ -223,20 +296,41 @@
     font-weight: 600;
     color: var(--text-secondary);
     padding: 6px 0;
-    border-radius: 6px;
+    border-radius: 7px;
     cursor: pointer;
+    position: relative;
+    z-index: 1;
+    transition: color 0.2s ease;
   }
 
   .seg-btn.active {
-    background: var(--bg-surface);
     color: var(--text-primary);
-    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
   }
 
   .app-body {
     flex: 1;
     overflow-y: auto;
-    padding-bottom: 16px;
+    padding-bottom: 92px;
+    scroll-behavior: smooth;
+  }
+
+  .pull-indicator {
+    height: 0;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--bg-surface);
+    transition: height 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .pull-indicator.open {
+    height: 36px;
+    border-bottom: 1px solid var(--border);
   }
 
   .summary-band {
@@ -291,7 +385,7 @@
   .progress-fill {
     height: 100%;
     background: var(--accent);
-    transition: width 0.25s ease;
+    transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .progress-fill.over { background: var(--expense); }
@@ -315,17 +409,63 @@
     border-bottom: 1px solid var(--border);
   }
 
+  .swipe-wrap {
+    position: relative;
+    overflow: hidden;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-surface);
+  }
+
+  .swipe-wrap:last-child { border-bottom: none; }
+
+  .swipe-actions-bg {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    justify-content: space-between;
+    align-items: stretch;
+    pointer-events: none;
+  }
+
+  .swipe-btn {
+    width: 82px;
+    border: none;
+    color: #fff;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    pointer-events: auto;
+    display: grid;
+    place-items: center;
+  }
+
+  .swipe-btn.left-act { background: var(--accent); }
+  .swipe-btn.right-act { background: var(--expense); }
+
   .tx-row {
     padding: 11px 16px;
     display: flex;
     align-items: center;
     gap: 11px;
-    border-bottom: 1px solid var(--border);
     cursor: pointer;
+    background: var(--bg-surface);
+    position: relative;
+    z-index: 2;
+    transform: translateX(0);
+    transition: transform 0.32s cubic-bezier(0.22, 1.08, 0.36, 1), background 0.15s ease;
+    user-select: none;
+    touch-action: pan-y;
   }
 
-  .tx-row:last-child { border-bottom: none; }
+  .tx-row.dragging { transition: none; }
   .tx-row:hover { background: #fafbfc; }
+  .tx-row.new-pop { animation: rowSlideIn 0.38s cubic-bezier(0.22, 1.12, 0.36, 1); }
+
+  @keyframes rowSlideIn {
+    from { opacity: 0; transform: translateY(-10px) scale(0.98); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
 
   .cat-icon {
     width: 34px;
@@ -391,6 +531,8 @@
 
   .tx-amount.expense { color: var(--text-primary); }
   .tx-amount.income { color: var(--income); }
+  .tx-amount.transfer { color: var(--text-secondary); }
+  .tx-amount.refund { color: var(--accent); }
 
   .section-label {
     padding: 14px 16px 6px;
@@ -449,50 +591,118 @@
   }
 
   .tab-bar {
-    height: 60px;
-    background: var(--bg-surface);
-    border-top: 1px solid var(--border);
+    position: absolute;
+    left: 14px;
+    right: 14px;
+    bottom: 14px;
+    height: 58px;
+    padding: 4px;
+    border-radius: 29px;
+    background: rgba(255, 255, 255, 0.78);
+    backdrop-filter: blur(22px) saturate(190%);
+    -webkit-backdrop-filter: blur(22px) saturate(190%);
+    border: 1px solid rgba(255, 255, 255, 0.85);
+    box-shadow: 0 10px 28px rgba(20, 23, 31, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.9);
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    flex-shrink: 0;
+    z-index: 20;
+  }
+
+  .tab-thumb {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    left: 4px;
+    width: calc((100% - 8px) / 4);
+    border-radius: 25px;
+    background: rgba(13, 115, 109, 0.12);
+    transition: transform 0.36s cubic-bezier(0.22, 1.14, 0.36, 1);
+    pointer-events: none;
   }
 
   .tab-btn {
     border: none;
     background: transparent;
     font-family: inherit;
-    color: var(--text-muted);
+    color: var(--text-secondary);
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 3px;
-    font-size: 11px;
+    gap: 2px;
+    font-size: 10px;
     font-weight: 600;
+    cursor: pointer;
+    position: relative;
+    z-index: 1;
+    transition: color 0.2s ease, transform 0.15s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .tab-btn:active { transform: scale(0.92); }
+  .tab-btn.active { color: var(--accent); }
+
+  .undo-toast {
+    position: absolute;
+    left: 16px;
+    right: 16px;
+    bottom: 82px;
+    padding: 10px 14px;
+    border-radius: 14px;
+    background: rgba(20, 23, 31, 0.84);
+    backdrop-filter: blur(18px) saturate(180%);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    z-index: 28;
+    transform: translateY(20px) scale(0.95);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.32s cubic-bezier(0.22, 1.12, 0.36, 1), opacity 0.22s ease;
+  }
+
+  .undo-toast.visible {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .undo-toast-btn {
+    border: none;
+    background: rgba(255, 255, 255, 0.16);
+    color: #5eead4;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 5px 10px;
+    border-radius: 7px;
     cursor: pointer;
   }
 
-  .tab-btn.active { color: var(--accent); }
-
   .snippet-overlay {
     position: absolute;
-    top: 42px;
+    top: 40px;
     left: 12px;
     right: 12px;
-    background: #ffffff;
-    border: 1px solid var(--border-strong);
-    border-radius: 14px;
-    box-shadow: 0 12px 32px rgba(20, 23, 31, 0.18);
+    background: rgba(255, 255, 255, 0.9);
+    backdrop-filter: blur(22px) saturate(190%);
+    border: 1px solid rgba(255, 255, 255, 0.9);
+    border-radius: 20px;
+    box-shadow: 0 16px 38px rgba(20, 23, 31, 0.18);
     padding: 12px;
     z-index: 30;
-    transform: translateY(-135%);
+    transform-origin: top center;
+    transform: translateY(-30px) scale(0.76);
     opacity: 0;
-    transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.22s ease;
+    transition: transform 0.38s cubic-bezier(0.22, 1.15, 0.36, 1), opacity 0.22s ease;
     pointer-events: none;
   }
 
   .snippet-overlay.visible {
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
     opacity: 1;
     pointer-events: auto;
   }
@@ -769,22 +979,118 @@
   .sheet-backdrop {
     position: absolute;
     inset: 0;
-    background: rgba(20, 23, 31, 0.36);
+    background: rgba(20, 23, 31, 0);
     z-index: 40;
-    display: none;
+    display: flex;
     align-items: flex-end;
+    pointer-events: none;
+    transition: background 0.26s ease;
   }
 
-  .sheet-backdrop.open { display: flex; }
+  .sheet-backdrop.open {
+    background: rgba(20, 23, 31, 0.36);
+    pointer-events: auto;
+  }
 
   .sheet {
     width: 100%;
-    background: #fff;
-    border-top-left-radius: 16px;
-    border-top-right-radius: 16px;
-    padding: 16px;
-    max-height: 78%;
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(22px) saturate(180%);
+    border-top-left-radius: 22px;
+    border-top-right-radius: 22px;
+    padding: 10px 16px 18px;
+    max-height: 86%;
     overflow-y: auto;
+    transform: translateY(105%);
+    transition: transform 0.36s cubic-bezier(0.22, 1.08, 0.36, 1);
+  }
+
+  .sheet-backdrop.open .sheet {
+    transform: translateY(0);
+  }
+
+  .sheet-grabber {
+    width: 38px;
+    height: 4px;
+    border-radius: 2px;
+    background: #cbd5e1;
+    margin: 0 auto 10px;
+  }
+
+  .quick-amt {
+    text-align: center;
+    font-size: 34px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    margin: 6px 0 8px;
+    transition: transform 0.14s cubic-bezier(0.22, 1.2, 0.36, 1);
+  }
+
+  .quick-amt.pop { transform: scale(1.04); }
+
+  .pill-scroll {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 6px;
+    margin-bottom: 8px;
+  }
+
+  .cat-grid-4 {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .cat-tile {
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    border-radius: 8px;
+    padding: 8px 4px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-primary);
+    cursor: pointer;
+    transition: transform 0.14s ease, background 0.15s ease, color 0.15s ease;
+  }
+
+  .cat-tile:active { transform: scale(0.94); }
+  .cat-tile.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .numpad {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 7px;
+    margin-bottom: 9px;
+  }
+
+  .num-key {
+    height: 42px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-subtle);
+    font-family: inherit;
+    font-size: 18px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+    cursor: pointer;
+    transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), background 0.12s ease;
+  }
+
+  .num-key:active {
+    transform: scale(0.93);
+    background: #e2e8f0;
   }
 
   .sheet-head {
@@ -858,12 +1164,16 @@
       <div class="brand-name">家账 FamilyCost</div>
       <div class="sync-pill">
         <span class="sync-dot" id="syncDot"></span>
-        <span id="syncStatus">iCloud 家庭库已同步</span>
+        <span id="syncStatus">4G/5G 云同步就绪 · FAM-8392-K4P9</span>
       </div>
     </div>
-    <div class="perspective-bar" role="group" aria-label="视角切换">
-      <button class="perspective-btn active" id="viewMeBtn" onclick="setPerspective('me')">我的手机（陈默）</button>
-      <button class="perspective-btn" id="viewSpouseBtn" onclick="setPerspective('spouse')">配偶手机（林夏）</button>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <button class="net-btn" id="netToggleBtn" onclick="toggleCurrentPhoneNetwork()">本机网络：5G 在线</button>
+      <button class="btn btn-primary" onclick="syncCurrentPhone('手动同步')">立即云同步</button>
+      <div class="perspective-bar" role="group" aria-label="视角切换">
+        <button class="perspective-btn active" id="viewMeBtn" onclick="setPerspective('me')">陈默的手机</button>
+        <button class="perspective-btn" id="viewSpouseBtn" onclick="setPerspective('spouse')">林夏的手机</button>
+      </div>
     </div>
   </div>
 
@@ -871,7 +1181,8 @@
     <div class="phone-shell">
       <div class="status-bar">
         <span>09:41</span>
-        <span>5G · iCloud</span>
+        <div class="dynamic-island" id="dynamicIsland"></div>
+        <span id="phoneNetLabel">5G · 云同步</span>
       </div>
 
       <div class="snippet-overlay" id="snippetBanner"></div>
@@ -882,20 +1193,33 @@
             <span id="navTitle">账单</span>
             <span class="member-chip" id="memberChip">陈默</span>
           </div>
-          <button class="icon-btn" id="headerAddBtn" title="新增" onclick="openPrimaryAdd()">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
-          </button>
+          <div style="display:flex;gap:6px;align-items:center">
+            <button class="icon-btn" id="pullRefreshBtn" title="下拉刷新云同步" onclick="triggerPullRefresh()">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+            </button>
+            <button class="icon-btn" id="headerAddBtn" title="新增" onclick="openPrimaryAdd()">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+          </div>
         </div>
         <div class="segmented" id="scopeBar">
+          <div class="seg-thumb" id="segThumb"></div>
           <button class="seg-btn active" data-scope="family" onclick="setScope('family')">家庭</button>
           <button class="seg-btn" data-scope="personal" onclick="setScope('personal')">我的</button>
           <button class="seg-btn" data-scope="all" onclick="setScope('all')">全部</button>
         </div>
       </div>
 
+      <div class="pull-indicator" id="pullIndicator">正在通过 5G 同步家庭云账本...</div>
       <div class="app-body" id="appBody"></div>
 
+      <div class="undo-toast" id="undoToast">
+        <span id="undoToastText">已删除账单</span>
+        <button class="undo-toast-btn" onclick="undoLastDelete()">撤销</button>
+      </div>
+
       <div class="tab-bar">
+        <div class="tab-thumb" id="tabThumb"></div>
         <button class="tab-btn active" data-tab="bills" onclick="setTab('bills')">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6"/></svg>
           <span>账单</span>
@@ -964,11 +1288,19 @@
               <div class="trace-v">—</div>
             </div>
             <div class="trace-item">
-              <div class="trace-k">CloudKit 隐私脱敏</div>
+              <div class="trace-k">4G/5G 云同步与隐私脱敏</div>
               <div class="trace-v">—</div>
             </div>
           </div>
         </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">4G/5G 云同步脱敏报文审查</h2>
+          <span class="pill pill-teal" id="cloudMetaPill">云端房间：已同步</span>
+        </div>
+        <pre class="code-box" id="payloadInspector">// 点击任意截屏预设或“立即云同步”，查看本机实际上传到 4G/5G 云端的脱敏 JSON 报文。</pre>
       </div>
     </div>
   </div>
@@ -984,7 +1316,9 @@ const CATEGORIES = [
   { id: 'medical', name: '医疗健康', icon: 'heart' },
   { id: 'telecom', name: '通讯订阅', icon: 'wifi' },
   { id: 'other_expense', name: '其他支出', icon: 'dot' },
-  { id: 'salary', name: '工资收入', icon: 'coin' }
+  { id: 'salary', name: '工资收入', icon: 'coin' },
+  { id: 'transfer', name: '账户互转', icon: 'swap' },
+  { id: 'refund', name: '退款冲销', icon: 'undo' }
 ];
 
 const MEMBERS = {
@@ -993,6 +1327,8 @@ const MEMBERS = {
 };
 
 const FAMILY_HEURISTICS = ['山姆', '盒马', '叮咚', '买菜', '永辉', '超市', '国家电网', '电费', '水费', '燃气', '物业', '宽带', '房贷', '宜家', '药房'];
+const TRANSFER_KEYWORDS = ['提现', '零钱通转入', '余额宝转入', '余额宝转出', '信用卡还款', '花呗还款', '转入小荷包'];
+const REFUND_KEYWORDS = ['退款', '已退回', '退货'];
 
 const CATEGORY_KEYWORDS = [
   ['groceries', ['山姆', '盒马', '叮咚', '买菜', '永辉', '超市', '生鲜', '水果']],
@@ -1005,58 +1341,126 @@ const CATEGORY_KEYWORDS = [
   ['shopping', ['淘宝', '京东', '拼多多', '宜家', '优衣库']]
 ];
 
+function deepCopy(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+const SEED_SHARED_ACCOUNTS = [
+  { id: 'acc_shared_pot', scope: 'shared', name: '支付宝小荷包', type: '家庭共同账户', keywords: ['小荷包', '家庭基金'], initialCents: 1500000, updatedAt: 1000 },
+  { id: 'acc_shared_debit', scope: 'shared', name: '家庭储蓄卡(6019)', type: '储蓄卡', keywords: ['6019', '家庭卡'], initialCents: 4200000, updatedAt: 1000 },
+  { id: 'acc_shared_kin', scope: 'shared', name: '微信亲属卡', type: '家庭共同账户', keywords: ['亲属卡', '亲情卡'], initialCents: 300000, updatedAt: 1000 }
+];
+
+const nowSeed = Date.now();
+const SEED_FAMILY_TXS = [
+  {
+    id: 'tx_1', ledger: 'family', accountId: 'acc_shared_pot', targetAccountId: null, type: 'expense', amountCents: 18640,
+    categoryId: 'groceries', merchant: '盒马鲜生', occurredAt: nowSeed - 3600 * 1000 * 2,
+    paidBy: 'spouse', paymentLabel: '支付宝小荷包', fingerprint: 'seed_1', isDeleted: false, updatedAt: nowSeed - 3600 * 1000 * 2
+  },
+  {
+    id: 'tx_2', ledger: 'family', accountId: 'acc_shared_debit', targetAccountId: null, type: 'expense', amountCents: 350000,
+    categoryId: 'housing', merchant: '公积金房贷扣款', occurredAt: nowSeed - 3600 * 1000 * 26,
+    paidBy: 'me', paymentLabel: '家庭储蓄卡(6019)', fingerprint: 'seed_2', isDeleted: false, updatedAt: nowSeed - 3600 * 1000 * 26
+  },
+  {
+    id: 'tx_6', ledger: 'family', accountId: 'acc_shared_debit', targetAccountId: null, type: 'income', amountCents: 1200000,
+    categoryId: 'salary', merchant: '家庭月度存款转入', occurredAt: nowSeed - 3600 * 1000 * 72,
+    paidBy: 'me', paymentLabel: '家庭储蓄卡(6019)', fingerprint: 'seed_6', isDeleted: false, updatedAt: nowSeed - 3600 * 1000 * 72
+  }
+];
+
+function makePhoneDB(who) {
+  const privateAccounts = who === 'me'
+    ? [
+        { id: 'acc_me_cmb', scope: 'private', name: '招行信用卡(8821)', type: '信用卡', keywords: ['8821', '招行', '招商银行'], initialCents: 0, updatedAt: 1000 },
+        { id: 'acc_me_wx', scope: 'private', name: '微信零钱', type: '电子钱包', keywords: ['零钱', '零钱通'], initialCents: 245000, updatedAt: 1000 }
+      ]
+    : [
+        { id: 'acc_sp_icbc', scope: 'private', name: '工行储蓄卡(3104)', type: '储蓄卡', keywords: ['3104', '工行'], initialCents: 1860000, updatedAt: 1000 },
+        { id: 'acc_sp_hb', scope: 'private', name: '花呗', type: '信用账户', keywords: ['花呗'], initialCents: 0, updatedAt: 1000 }
+      ];
+
+  const personalTx = who === 'me'
+    ? [{
+        id: 'tx_me_1', ledger: 'personal', accountId: 'acc_me_cmb', targetAccountId: null, type: 'expense', amountCents: 3200,
+        categoryId: 'dining', merchant: '公司楼下牛肉面', occurredAt: nowSeed - 3600 * 1000 * 5,
+        paidBy: 'me', paymentLabel: '招行信用卡(8821)', fingerprint: 'seed_4', isDeleted: false, updatedAt: nowSeed - 3600 * 1000 * 5
+      }]
+    : [{
+        id: 'tx_sp_1', ledger: 'personal', accountId: 'acc_sp_hb', targetAccountId: null, type: 'expense', amountCents: 12900,
+        categoryId: 'shopping', merchant: '优衣库官方旗舰店', occurredAt: nowSeed - 3600 * 1000 * 6,
+        paidBy: 'spouse', paymentLabel: '花呗', fingerprint: 'seed_5', isDeleted: false, updatedAt: nowSeed - 3600 * 1000 * 6
+      }];
+
+  const spousePrivatePaidFamily = {
+    id: 'tx_3', ledger: 'family',
+    accountId: who === 'spouse' ? 'acc_sp_icbc' : null,
+    targetAccountId: null, type: 'expense', amountCents: 9800,
+    categoryId: 'utilities', merchant: '燃气费缴纳', occurredAt: nowSeed - 3600 * 1000 * 29,
+    paidBy: 'spouse',
+    paymentLabel: who === 'spouse' ? '工行储蓄卡(3104)' : '林夏个人支付',
+    fingerprint: 'seed_3', isDeleted: false, updatedAt: nowSeed - 3600 * 1000 * 29
+  };
+
+  return {
+    online: true,
+    familyBudgetCents: 800000,
+    lastSyncAt: '已同步',
+    accounts: [...deepCopy(SEED_SHARED_ACCOUNTS), ...privateAccounts],
+    transactions: [...deepCopy(SEED_FAMILY_TXS), spousePrivatePaidFamily, ...personalTx],
+    merchantRules: [
+      { key: '盒马鲜生', categoryId: 'groceries', ledger: 'family', hits: 4 },
+      { key: '瑞幸咖啡', categoryId: 'dining', ledger: 'personal', hits: 3 }
+    ]
+  };
+}
+
 const state = {
   perspective: 'me',
   scope: 'family',
   tab: 'bills',
-  familyBudgetCents: 800000,
-  accounts: [
-    { id: 'acc_shared_pot', owner: 'shared', scope: 'shared', name: '支付宝小荷包', type: '家庭共同账户', keywords: ['小荷包', '家庭基金'], initialCents: 1500000 },
-    { id: 'acc_shared_debit', owner: 'shared', scope: 'shared', name: '家庭储蓄卡(6019)', type: '储蓄卡', keywords: ['6019', '家庭卡'], initialCents: 4200000 },
-    { id: 'acc_shared_kin', owner: 'shared', scope: 'shared', name: '微信亲属卡', type: '家庭共同账户', keywords: ['亲属卡', '亲情卡'], initialCents: 300000 },
-    { id: 'acc_me_cmb', owner: 'me', scope: 'private', name: '招行信用卡(8821)', type: '信用卡', keywords: ['8821', '招行', '招商银行'], initialCents: 0 },
-    { id: 'acc_me_wx', owner: 'me', scope: 'private', name: '微信零钱', type: '电子钱包', keywords: ['零钱', '零钱通'], initialCents: 245000 },
-    { id: 'acc_sp_icbc', owner: 'spouse', scope: 'private', name: '工行储蓄卡(3104)', type: '储蓄卡', keywords: ['3104', '工行'], initialCents: 1860000 },
-    { id: 'acc_sp_hb', owner: 'spouse', scope: 'private', name: '花呗', type: '信用账户', keywords: ['花呗'], initialCents: 0 }
-  ],
-  transactions: [
-    {
-      id: 'tx_1', ledger: 'family', accountId: 'acc_shared_pot', type: 'expense', amountCents: 18640,
-      categoryId: 'groceries', merchant: '盒马鲜生', occurredAt: Date.now() - 3600 * 1000 * 2,
-      paidBy: 'spouse', paymentLabel: '支付宝小荷包', fingerprint: 'seed_1', isDeleted: false
-    },
-    {
-      id: 'tx_2', ledger: 'family', accountId: 'acc_shared_debit', type: 'expense', amountCents: 350000,
-      categoryId: 'housing', merchant: '公积金房贷扣款', occurredAt: Date.now() - 3600 * 1000 * 26,
-      paidBy: 'me', paymentLabel: '家庭储蓄卡(6019)', fingerprint: 'seed_2', isDeleted: false
-    },
-    {
-      id: 'tx_3', ledger: 'family', accountId: 'acc_sp_icbc', type: 'expense', amountCents: 9800,
-      categoryId: 'utilities', merchant: '燃气费缴纳', occurredAt: Date.now() - 3600 * 1000 * 29,
-      paidBy: 'spouse', paymentLabel: '工行储蓄卡(3104)', fingerprint: 'seed_3', isDeleted: false
-    },
-    {
-      id: 'tx_4', ledger: 'personal', owner: 'me', accountId: 'acc_me_cmb', type: 'expense', amountCents: 3200,
-      categoryId: 'dining', merchant: '公司楼下牛肉面', occurredAt: Date.now() - 3600 * 1000 * 5,
-      paidBy: 'me', paymentLabel: '招行信用卡(8821)', fingerprint: 'seed_4', isDeleted: false
-    },
-    {
-      id: 'tx_5', ledger: 'personal', owner: 'spouse', accountId: 'acc_sp_hb', type: 'expense', amountCents: 12900,
-      categoryId: 'shopping', merchant: '优衣库官方旗舰店', occurredAt: Date.now() - 3600 * 1000 * 6,
-      paidBy: 'spouse', paymentLabel: '花呗', fingerprint: 'seed_5', isDeleted: false
-    },
-    {
-      id: 'tx_6', ledger: 'family', accountId: 'acc_shared_debit', type: 'income', amountCents: 1200000,
-      categoryId: 'salary', merchant: '家庭月度存款转入', occurredAt: Date.now() - 3600 * 1000 * 72,
-      paidBy: 'me', paymentLabel: '家庭储蓄卡(6019)', fingerprint: 'seed_6', isDeleted: false
-    }
-  ],
-  merchantRules: [
-    { key: '盒马鲜生', categoryId: 'groceries', ledger: 'family', hits: 4 },
-    { key: '瑞幸咖啡', categoryId: 'dining', ledger: 'personal', hits: 3 }
-  ],
-  snippetTimer: null
+  phones: {
+    me: makePhoneDB('me'),
+    spouse: makePhoneDB('spouse')
+  },
+  cloudConfig: {
+    mode: 'simulated',
+    endpointURL: '',
+    apiKey: '',
+    familyCode: 'FAM-8392-K4P9'
+  },
+  cloudRoom: {
+    sharedAccounts: deepCopy(SEED_SHARED_ACCOUNTS),
+    familyTransactions: [
+      ...deepCopy(SEED_FAMILY_TXS),
+      {
+        id: 'tx_3', ledger: 'family', accountId: null, targetAccountId: null, type: 'expense', amountCents: 9800,
+        categoryId: 'utilities', merchant: '燃气费缴纳', occurredAt: nowSeed - 3600 * 1000 * 29,
+        paidBy: 'spouse', paymentLabel: '林夏个人支付', fingerprint: 'seed_3', isDeleted: false, updatedAt: nowSeed - 3600 * 1000 * 29
+      }
+    ],
+    familyBudgetCents: 800000,
+    version: 1
+  },
+  snippetTimer: null,
+  undoTimer: null,
+  undoTxId: null,
+  latestTxId: null,
+  lastExpenseRendered: 0,
+  quickAdd: {
+    type: 'expense',
+    ledger: 'family',
+    amountStr: '',
+    merchant: '',
+    categoryId: 'groceries',
+    accountId: 'acc_shared_pot'
+  }
 };
+
+function currentPhone() {
+  return state.phones[state.perspective];
+}
 
 const PRESETS = [
   {
@@ -1072,7 +1476,7 @@ const PRESETS = [
   },
   {
     id: 'p2', channel: '支付宝', merchant: '国家电网电费', amount: 216.40, payMethod: '招商银行信用卡(8821)',
-    tag: '个人卡代付家庭（对配偶脱敏）', isPayment: true,
+    tag: '个人卡代付家庭（云端脱敏）', isPayment: true,
     lines: [
       { text: '付款成功', x: 34, y: 15, w: 32, h: 9 },
       { text: '国家电网电费', x: 24, y: 27, w: 52, h: 9 },
@@ -1083,7 +1487,7 @@ const PRESETS = [
   },
   {
     id: 'p3', channel: '微信支付', merchant: '瑞幸咖啡', amount: 19.90, payMethod: '零钱',
-    tag: '仅入个人账本（配偶不可见）', isPayment: true,
+    tag: '仅入个人账本（不上云）', isPayment: true,
     lines: [
       { text: '支付成功', x: 34, y: 15, w: 32, h: 9 },
       { text: '瑞幸咖啡', x: 32, y: 27, w: 36, h: 9 },
@@ -1093,14 +1497,25 @@ const PRESETS = [
     ]
   },
   {
-    id: 'p4', channel: '支付宝', merchant: '永辉超市', amount: 142.80, payMethod: '支付宝小荷包',
-    tag: '实时扣减共同小荷包', isPayment: true,
+    id: 'p4', channel: '支付宝', merchant: '招行信用卡还款', amount: 2000.00, payMethod: '家庭储蓄卡(6019)',
+    tag: '内部还款（不计入月消费）', isPayment: true,
+    lines: [
+      { text: '还款成功', x: 34, y: 15, w: 32, h: 9 },
+      { text: '招行信用卡还款', x: 22, y: 27, w: 56, h: 9 },
+      { text: '¥2000.00', x: 20, y: 39, w: 60, h: 15, isAmount: true },
+      { text: '付款方式', x: 8, y: 66, w: 28, h: 8 },
+      { text: '家庭储蓄卡(6019)', x: 46, y: 66, w: 46, h: 8 }
+    ]
+  },
+  {
+    id: 'p6', channel: '微信支付', merchant: '盒马鲜生退款', amount: 38.50, payMethod: '支付宝小荷包',
+    tag: '消费退款（回冲余额与支出）', isPayment: true,
     lines: [
       { text: '账单详情', x: 34, y: 15, w: 32, h: 9 },
-      { text: '永辉超市', x: 32, y: 27, w: 36, h: 9 },
-      { text: '-142.80', x: 26, y: 39, w: 48, h: 15, isAmount: true },
-      { text: '付款方式', x: 8, y: 66, w: 28, h: 8 },
-      { text: '支付宝小荷包', x: 52, y: 66, w: 40, h: 8 }
+      { text: '盒马鲜生退款', x: 24, y: 27, w: 52, h: 9 },
+      { text: '+38.50', x: 26, y: 39, w: 48, h: 15, isAmount: true },
+      { text: '支付方式', x: 8, y: 66, w: 28, h: 8 },
+      { text: '支付宝小荷包', x: 50, y: 66, w: 42, h: 8 }
     ]
   },
   {
@@ -1135,54 +1550,254 @@ function catSvg(icon) {
     heart: '<path d="M12 20s-7-4.5-9-9a5 5 0 0 1 9-3 5 5 0 0 1 9 3c-2 4.5-9 9-9 9z"/>',
     wifi: '<path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 19.5h.01"/>',
     coin: '<circle cx="12" cy="12" r="8"/><path d="M12 8v8M9.5 10.5h5"/>',
+    swap: '<path d="M7 16l-4-4 4-4M3 12h18M17 8l4 4-4 4"/>',
+    undo: '<path d="M3 7v6h6M3 13a9 9 0 1 0 3-6.7L3 9"/>',
     dot: '<circle cx="12" cy="12" r="3"/>'
   };
   return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">${map[icon] || map.dot}</svg>`;
 }
 
 function visibleAccounts() {
-  return state.accounts.filter(a => a.scope === 'shared' || a.owner === state.perspective);
+  return currentPhone().accounts;
 }
 
 function computeDerivedBalance(account) {
   let delta = 0;
-  for (const tx of state.transactions) {
+  for (const tx of currentPhone().transactions) {
     if (tx.isDeleted) continue;
-    if (tx.accountId !== account.id) continue;
-    delta += tx.type === 'expense' ? -tx.amountCents : tx.amountCents;
+    if (tx.accountId === account.id) {
+      if (tx.type === 'expense' || tx.type === 'transfer') delta -= tx.amountCents;
+      else if (tx.type === 'income' || tx.type === 'refund') delta += tx.amountCents;
+    }
+    if (tx.type === 'transfer' && tx.targetAccountId === account.id) {
+      delta += tx.amountCents;
+    }
   }
   return account.initialCents + delta;
 }
 
 function visibleTransactions() {
-  return state.transactions
+  return currentPhone().transactions
     .filter(tx => !tx.isDeleted)
     .filter(tx => {
-      const isMyPersonal = tx.ledger === 'personal' && tx.paidBy === state.perspective;
       if (state.scope === 'family') return tx.ledger === 'family';
-      if (state.scope === 'personal') return isMyPersonal;
-      return tx.ledger === 'family' || isMyPersonal;
+      if (state.scope === 'personal') return tx.ledger === 'personal';
+      return true;
     })
     .sort((a, b) => b.occurredAt - a.occurredAt);
 }
 
-function displayPaymentLabel(tx) {
-  const acc = state.accounts.find(a => a.id === tx.accountId);
-  if (acc && acc.scope === 'private' && tx.paidBy !== state.perspective) {
-    return `${MEMBERS[tx.paidBy].name}个人支付`;
-  }
-  return tx.paymentLabel;
+function makeSanitizedPacket(who) {
+  const db = state.phones[who];
+  const accMap = new Map(db.accounts.map(a => [a.id, a]));
+  const sharedAccounts = deepCopy(db.accounts.filter(a => a.scope === 'shared'));
+  const familyTransactions = db.transactions
+    .filter(tx => tx.ledger === 'family' || tx.movedOutOfFamilyAt)
+    .map(tx => {
+      const copy = deepCopy(tx);
+      if (copy.ledger !== 'family' && copy.movedOutOfFamilyAt) {
+        copy.ledger = 'family';
+        copy.isDeleted = true;
+        copy.accountId = null;
+        copy.updatedAt = copy.movedOutOfFamilyAt;
+        return copy;
+      }
+      const acc = copy.accountId ? accMap.get(copy.accountId) : null;
+      if (acc && acc.scope === 'private') {
+        copy.accountId = null;
+        copy.paymentLabel = `${MEMBERS[copy.paidBy].name}个人支付`;
+      }
+      return copy;
+    });
+  return {
+    senderMemberId: MEMBERS[who].id,
+    senderName: MEMBERS[who].name,
+    familyCode: state.cloudConfig.familyCode,
+    sharedAccounts,
+    familyTransactions,
+    familyBudgetCents: db.familyBudgetCents
+  };
 }
 
-function pulseSync(message) {
+function mergeByIdLWW(a, b) {
+  const map = new Map();
+  for (const item of [...a, ...b]) {
+    const prev = map.get(item.id);
+    if (!prev || (item.updatedAt || 0) >= (prev.updatedAt || 0)) {
+      map.set(item.id, deepCopy(item));
+    }
+  }
+  return [...map.values()];
+}
+
+function applyRemotePacketToPhone(who, packet) {
+  const db = state.phones[who];
+  let merged = 0;
+
+  for (const acc of packet.sharedAccounts || []) {
+    if (acc.scope !== 'shared') continue;
+    const idx = db.accounts.findIndex(a => a.id === acc.id);
+    if (idx === -1) {
+      db.accounts.push(deepCopy(acc));
+      merged += 1;
+    } else if ((acc.updatedAt || 0) > (db.accounts[idx].updatedAt || 0)) {
+      db.accounts[idx] = deepCopy(acc);
+      merged += 1;
+    }
+  }
+
+  for (const tx of packet.familyTransactions || []) {
+    if (tx.ledger !== 'family') continue;
+    const idx = db.transactions.findIndex(t => t.id === tx.id);
+    if (idx === -1) {
+      db.transactions.push(deepCopy(tx));
+      merged += 1;
+    } else if ((tx.updatedAt || 0) > (db.transactions[idx].updatedAt || 0)) {
+      const local = db.transactions[idx];
+      // Do not overwrite our own personal copy with the family tombstone we emitted
+      if (local.paidBy === who && local.ledger === 'personal' && tx.isDeleted) continue;
+      const updated = deepCopy(tx);
+      if (local.paidBy === who && local.accountId) {
+        updated.accountId = local.accountId;
+        updated.paymentLabel = local.paymentLabel;
+      }
+      db.transactions[idx] = updated;
+      merged += 1;
+    }
+  }
+
+  if (packet.familyBudgetCents && packet.familyBudgetCents !== db.familyBudgetCents) {
+    db.familyBudgetCents = packet.familyBudgetCents;
+  }
+  return merged;
+}
+
+async function syncPhone(who, reason = '自动同步') {
+  const db = state.phones[who];
+  if (!db.online) {
+    pulseSync(`${MEMBERS[who].name}当前离线，账单暂存本机（联网后自动合并）`, true);
+    updateCloudInspector(who, null, '离线暂存，未发包');
+    render();
+    return;
+  }
+
+  const outgoing = makeSanitizedPacket(who);
+
+  if (state.cloudConfig.mode === 'custom' && state.cloudConfig.endpointURL) {
+    try {
+      const base = state.cloudConfig.endpointURL.replace(/\/+$/, '');
+      const resp = await fetch(`${base}/v1/family/${encodeURIComponent(state.cloudConfig.familyCode)}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(state.cloudConfig.apiKey ? { 'X-API-Key': state.cloudConfig.apiKey } : {})
+        },
+        body: JSON.stringify(outgoing)
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const mergedRemote = await resp.json();
+      const n = applyRemotePacketToPhone(who, mergedRemote);
+      db.lastSyncAt = shortTime();
+      pulseSync(`真实 HTTPS 同步完成（${reason} · 合并 ${n} 条）`);
+      updateCloudInspector(who, outgoing, `POST ${base}/v1/family/... 200 OK`);
+      render();
+      return;
+    } catch (err) {
+      pulseSync(`HTTPS 同步失败：${err.message}`, true);
+      updateCloudInspector(who, outgoing, `请求失败：${err.message}`);
+      render();
+      return;
+    }
+  }
+
+  state.cloudRoom.sharedAccounts = mergeByIdLWW(state.cloudRoom.sharedAccounts, outgoing.sharedAccounts);
+  state.cloudRoom.familyTransactions = mergeByIdLWW(state.cloudRoom.familyTransactions, outgoing.familyTransactions);
+  state.cloudRoom.familyBudgetCents = outgoing.familyBudgetCents;
+  state.cloudRoom.version += 1;
+
+  const pulledMe = applyRemotePacketToPhone(who, state.cloudRoom);
+  db.lastSyncAt = shortTime();
+
+  const other = who === 'me' ? 'spouse' : 'me';
+  if (state.phones[other].online) {
+    applyRemotePacketToPhone(other, state.cloudRoom);
+    state.phones[other].lastSyncAt = shortTime();
+  }
+
+  pulseSync(`${MEMBERS[who].name} 5G 云同步完成（${reason}${pulledMe > 0 ? ` · 拉取 ${pulledMe} 条` : ''}）`);
+  updateCloudInspector(who, outgoing, `POST /v1/family/${state.cloudConfig.familyCode} · v${state.cloudRoom.version}`);
+  render();
+}
+
+function syncCurrentPhone(reason) {
+  syncPhone(state.perspective, reason);
+}
+
+function updateCloudInspector(who, packet, metaText) {
+  document.getElementById('cloudMetaPill').textContent = metaText;
+  const box = document.getElementById('payloadInspector');
+  if (!packet) {
+    box.textContent = `// ${MEMBERS[who].name} 当前处于「离线」状态，未发送 HTTPS 请求。\n// 可先在离线时记账，再切到另一部手机记账，最后恢复 5G 在线点「立即云同步」观察无冲突合并。`;
+    return;
+  }
+  const preview = {
+    endpoint: `POST /v1/family/${packet.familyCode}`,
+    sender: packet.senderName,
+    sharedAccountsCount: packet.sharedAccounts.length,
+    privateAccountsUploaded: 0,
+    latestFamilyTransactions: packet.familyTransactions
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, 3)
+      .map(t => ({
+        id: t.id,
+        merchant: t.merchant,
+        type: t.type,
+        amountYuan: (t.amountCents / 100).toFixed(2),
+        accountId: t.accountId,
+        paymentLabel: t.paymentLabel,
+        isDeleted: t.isDeleted
+      }))
+  };
+  box.textContent = JSON.stringify(preview, null, 2);
+}
+
+function shortTime() {
+  const d = new Date();
+  return d.toTimeString().slice(0, 8);
+}
+
+function pulseSync(message, isWarn = false) {
   const dot = document.getElementById('syncDot');
   const status = document.getElementById('syncStatus');
   dot.classList.add('pulsing');
+  dot.style.background = isWarn ? 'var(--warn)' : 'var(--accent)';
   status.textContent = message;
   setTimeout(() => {
     dot.classList.remove('pulsing');
-    status.textContent = 'iCloud 家庭库已同步';
-  }, 1500);
+    dot.style.background = currentPhone().online ? 'var(--income)' : 'var(--warn)';
+  }, 1800);
+}
+
+function toggleCurrentPhoneNetwork() {
+  const db = currentPhone();
+  db.online = !db.online;
+  updateNetBadges();
+  if (db.online) {
+    syncCurrentPhone('恢复 5G 自动同步');
+  } else {
+    pulseSync(`${MEMBERS[state.perspective].name}已切入离线模式（地铁无网模拟）`, true);
+    updateCloudInspector(state.perspective, null, '当前手机离线');
+    render();
+  }
+}
+
+function updateNetBadges() {
+  const online = currentPhone().online;
+  const btn = document.getElementById('netToggleBtn');
+  btn.textContent = online ? '本机网络：5G 在线' : '本机网络：离线（无网）';
+  btn.classList.toggle('offline', !online);
+  document.getElementById('phoneNetLabel').textContent = online ? '5G · 云同步' : '无服务 · 本地暂存';
+  document.getElementById('syncDot').style.background = online ? 'var(--income)' : 'var(--warn)';
 }
 
 function setPerspective(who) {
@@ -1190,11 +1805,18 @@ function setPerspective(who) {
   document.getElementById('viewMeBtn').classList.toggle('active', who === 'me');
   document.getElementById('viewSpouseBtn').classList.toggle('active', who === 'spouse');
   document.getElementById('memberChip').textContent = MEMBERS[who].name;
+  updateNetBadges();
+  if (currentPhone().online) {
+    applyRemotePacketToPhone(who, state.cloudRoom);
+  }
   render();
 }
 
 function setScope(scope) {
   state.scope = scope;
+  const idx = { family: 0, personal: 1, all: 2 }[scope] || 0;
+  const thumb = document.getElementById('segThumb');
+  if (thumb) thumb.style.transform = `translateX(${idx * 100}%)`;
   document.querySelectorAll('#scopeBar .seg-btn').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.scope === scope);
   });
@@ -1204,6 +1826,9 @@ function setScope(scope) {
 function setTab(tab) {
   state.tab = tab;
   const titles = { bills: '账单', accounts: '账户', stats: '统计', auto: '自动记账' };
+  const idx = { bills: 0, accounts: 1, stats: 2, auto: 3 }[tab] || 0;
+  const tabThumb = document.getElementById('tabThumb');
+  if (tabThumb) tabThumb.style.transform = `translateX(${idx * 100}%)`;
   document.getElementById('navTitle').textContent = titles[tab];
   document.getElementById('scopeBar').style.display = (tab === 'bills' || tab === 'stats') ? 'grid' : 'none';
   document.getElementById('headerAddBtn').style.visibility = (tab === 'bills' || tab === 'accounts') ? 'visible' : 'hidden';
@@ -1213,9 +1838,43 @@ function setTab(tab) {
   render();
 }
 
+function triggerPullRefresh() {
+  const el = document.getElementById('pullIndicator');
+  el.classList.add('open');
+  setTimeout(() => {
+    syncCurrentPhone('下拉刷新');
+    setTimeout(() => el.classList.remove('open'), 420);
+  }, 360);
+}
+
+function animateCounter(el, fromCents, toCents) {
+  if (!el) return;
+  if (fromCents === toCents) {
+    el.textContent = fmtMoney(toCents);
+    return;
+  }
+  const start = performance.now();
+  const duration = 280;
+  function tick(now) {
+    const p = Math.min(1, (now - start) / duration);
+    const eased = 1 - Math.pow(1 - p, 3);
+    const cur = Math.round(fromCents + (toCents - fromCents) * eased);
+    el.textContent = fmtMoney(cur);
+    if (p < 1) requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+}
+
 function render() {
   const body = document.getElementById('appBody');
-  if (state.tab === 'bills') body.innerHTML = renderBills();
+  if (state.tab === 'bills') {
+    body.innerHTML = renderBills();
+    const expEl = document.getElementById('rollingExpenseVal');
+    const target = Number(expEl?.dataset.cents || 0);
+    animateCounter(expEl, state.lastExpenseRendered, target);
+    state.lastExpenseRendered = target;
+    bindSwipeRows();
+  }
   else if (state.tab === 'accounts') body.innerHTML = renderAccounts();
   else if (state.tab === 'stats') body.innerHTML = renderStats();
   else body.innerHTML = renderAuto();
@@ -1223,17 +1882,20 @@ function render() {
 
 function renderBills() {
   const list = visibleTransactions();
-  const expense = list.filter(t => t.type === 'expense').reduce((s, t) => s + t.amountCents, 0);
+  const rawExpense = list.filter(t => t.type === 'expense').reduce((s, t) => s + t.amountCents, 0);
+  const refunds = list.filter(t => t.type === 'refund').reduce((s, t) => s + t.amountCents, 0);
+  const expense = Math.max(0, rawExpense - refunds);
   const income = list.filter(t => t.type === 'income').reduce((s, t) => s + t.amountCents, 0);
-  const ratio = state.familyBudgetCents > 0 ? Math.min(expense / state.familyBudgetCents, 1) : 0;
+  const budgetCents = currentPhone().familyBudgetCents;
+  const ratio = budgetCents > 0 ? Math.min(expense / budgetCents, 1) : 0;
   const pct = Math.round(ratio * 100);
 
   let html = `
     <div class="summary-band">
       <div class="summary-grid">
         <div>
-          <div class="metric-label">本月支出</div>
-          <div class="metric-val">${fmtMoney(expense)}</div>
+          <div class="metric-label">本月净支出（含退款冲销）</div>
+          <div class="metric-val" id="rollingExpenseVal" data-cents="${expense}">${fmtMoney(state.lastExpenseRendered)}</div>
         </div>
         <div style="text-align:right">
           <div class="metric-label">本月收入</div>
@@ -1243,7 +1905,7 @@ function renderBills() {
       ${state.scope === 'family' ? `
         <div class="budget-row">
           <div class="budget-meta">
-            <span>家庭月预算 ${fmtMoney(state.familyBudgetCents)}</span>
+            <span>家庭月预算 ${fmtMoney(budgetCents)}</span>
             <span>已用 ${pct}%</span>
           </div>
           <div class="progress-track">
@@ -1267,7 +1929,10 @@ function renderBills() {
   }
 
   for (const [day, items] of groups.entries()) {
-    const dayExp = items.filter(t => t.type === 'expense').reduce((s, t) => s + t.amountCents, 0);
+    const dayExp = Math.max(0,
+      items.filter(t => t.type === 'expense').reduce((s, t) => s + t.amountCents, 0) -
+      items.filter(t => t.type === 'refund').reduce((s, t) => s + t.amountCents, 0)
+    );
     html += `
       <div class="day-section">
         <div class="day-header">
@@ -1281,18 +1946,26 @@ function renderBills() {
               ? `<span class="payer-tag ${tx.paidBy !== state.perspective ? 'spouse' : ''}">${tx.paidBy === state.perspective ? '我' : MEMBERS[tx.paidBy].name}</span>`
               : '';
             const ledgerNote = state.scope === 'all' ? (tx.ledger === 'family' ? '家庭 · ' : '个人 · ') : '';
+            const sign = tx.type === 'expense' ? '-' : (tx.type === 'transfer' ? '⇄ ' : '+');
+            const isPop = state.latestTxId === tx.id;
             return `
-              <div class="tx-row" onclick="openEditTx('${tx.id}')">
-                <div class="cat-icon">${catSvg(cat.icon)}</div>
-                <div class="tx-main">
-                  <div class="tx-title-row">
-                    <span class="tx-merchant">${tx.merchant}</span>
-                    ${payerTag}
-                  </div>
-                  <div class="tx-sub">${ledgerNote}${cat.name} · ${displayPaymentLabel(tx)}</div>
+              <div class="swipe-wrap">
+                <div class="swipe-actions-bg">
+                  <button class="swipe-btn left-act" onclick="quickSwipeToggle('${tx.id}')">${tx.ledger === 'family' ? '转个人' : '转家庭'}</button>
+                  <button class="swipe-btn right-act" onclick="deleteTx('${tx.id}')">删除</button>
                 </div>
-                <div class="tx-amount ${tx.type}">
-                  ${tx.type === 'expense' ? '-' : '+'}${fmtMoney(tx.amountCents)}
+                <div class="tx-row ${isPop ? 'new-pop' : ''}" data-tx-id="${tx.id}">
+                  <div class="cat-icon">${catSvg(cat.icon)}</div>
+                  <div class="tx-main">
+                    <div class="tx-title-row">
+                      <span class="tx-merchant">${tx.merchant}</span>
+                      ${payerTag}
+                    </div>
+                    <div class="tx-sub">${ledgerNote}${cat.name} · ${tx.paymentLabel}</div>
+                  </div>
+                  <div class="tx-amount ${tx.type}">
+                    ${sign}${fmtMoney(tx.amountCents)}
+                  </div>
                 </div>
               </div>
             `;
@@ -1302,6 +1975,88 @@ function renderBills() {
     `;
   }
   return html;
+}
+
+function bindSwipeRows() {
+  document.querySelectorAll('.tx-row[data-tx-id]').forEach(row => {
+    let startX = 0;
+    let currentOffset = 0;
+    let moved = false;
+    let dragging = false;
+
+    const onStart = (clientX) => {
+      dragging = true;
+      moved = false;
+      startX = clientX - currentOffset;
+      row.classList.add('dragging');
+    };
+    const onMove = (clientX) => {
+      if (!dragging) return;
+      const dx = Math.max(-88, Math.min(88, clientX - startX));
+      if (Math.abs(dx - currentOffset) > 4) moved = true;
+      currentOffset = dx;
+      row.style.transform = `translateX(${dx}px)`;
+    };
+    const onEnd = () => {
+      if (!dragging) return;
+      dragging = false;
+      row.classList.remove('dragging');
+      if (currentOffset > 44) currentOffset = 82;
+      else if (currentOffset < -44) currentOffset = -82;
+      else currentOffset = 0;
+      row.style.transform = `translateX(${currentOffset}px)`;
+    };
+
+    row.addEventListener('pointerdown', e => {
+      row.setPointerCapture(e.pointerId);
+      onStart(e.clientX);
+    });
+    row.addEventListener('pointermove', e => onMove(e.clientX));
+    row.addEventListener('pointerup', () => {
+      onEnd();
+      if (!moved && currentOffset === 0) {
+        openEditTx(row.dataset.txId);
+      }
+    });
+    row.addEventListener('pointercancel', onEnd);
+  });
+}
+
+function quickSwipeToggle(txId) {
+  const tx = currentPhone().transactions.find(t => t.id === txId);
+  if (!tx) return;
+  const wasFamily = tx.ledger === 'family';
+  tx.ledger = wasFamily ? 'personal' : 'family';
+  tx.updatedAt = Date.now();
+  tx.movedOutOfFamilyAt = wasFamily ? tx.updatedAt : null;
+  learnMerchantRule(tx.merchant, tx.categoryId, tx.ledger);
+  syncCurrentPhone('滑动切换账本');
+  render();
+}
+
+function showUndoToast(message, txId) {
+  state.undoTxId = txId;
+  document.getElementById('undoToastText').textContent = message;
+  const el = document.getElementById('undoToast');
+  el.classList.add('visible');
+  clearTimeout(state.undoTimer);
+  state.undoTimer = setTimeout(() => {
+    el.classList.remove('visible');
+    state.undoTxId = null;
+  }, 3800);
+}
+
+function undoLastDelete() {
+  if (!state.undoTxId) return;
+  const tx = currentPhone().transactions.find(t => t.id === state.undoTxId);
+  if (tx) {
+    tx.isDeleted = false;
+    tx.updatedAt = Date.now();
+    if (tx.ledger === 'family') syncCurrentPhone('撤销删除');
+  }
+  document.getElementById('undoToast').classList.remove('visible');
+  state.undoTxId = null;
+  render();
 }
 
 function renderAccounts() {
@@ -1326,8 +2081,8 @@ function renderAccounts() {
     </div>
 
     <div class="section-label">
-      <span>家庭共享账户（双方实时一致）</span>
-      <span class="pill pill-teal">CKShare</span>
+      <span>家庭共享账户（4G/5G 云同步）</span>
+      <span class="pill pill-teal">${currentPhone().online ? '已同步' : '离线暂存'}</span>
     </div>
     <div class="tx-list">
       ${shared.map(a => `
@@ -1404,7 +2159,7 @@ function renderStats() {
     <div class="section-label"><span>家庭月预算设定</span></div>
     <div class="tx-list">
       <div class="acc-row">
-        <input class="input" style="max-width:170px" type="number" id="budgetInput" value="${state.familyBudgetCents / 100}" />
+        <input class="input" style="max-width:170px" type="number" id="budgetInput" value="${currentPhone().familyBudgetCents / 100}" />
         <button class="btn btn-primary" onclick="saveBudget()">更新预算</button>
       </div>
     </div>
@@ -1412,7 +2167,34 @@ function renderStats() {
 }
 
 function renderAuto() {
+  const db = currentPhone();
   return `
+    <div class="section-label"><span>家庭云同步（4G/5G 移动网络）</span><span>${db.lastSyncAt}</span></div>
+    <div class="tx-list" style="padding:12px 16px">
+      <div class="field">
+        <label>同步模式</label>
+        <select class="input" id="cfgMode" onchange="updateCloudConfigFromUI()">
+          <option value="simulated" ${state.cloudConfig.mode === 'simulated' ? 'selected' : ''}>内置 4G/5G 云房间模拟（推荐当前验证）</option>
+          <option value="custom" ${state.cloudConfig.mode === 'custom' ? 'selected' : ''}>真实自定义 HTTPS 接口（Worker / Node）</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>家庭同步口令（双方填同一个）</label>
+        <input class="input" id="cfgCode" value="${state.cloudConfig.familyCode}" onchange="updateCloudConfigFromUI()" />
+      </div>
+      ${state.cloudConfig.mode === 'custom' ? `
+        <div class="field">
+          <label>HTTPS 同步地址</label>
+          <input class="input" id="cfgUrl" placeholder="https://xxx.workers.dev" value="${state.cloudConfig.endpointURL}" onchange="updateCloudConfigFromUI()" />
+        </div>
+        <div class="field">
+          <label>API Key（可选）</label>
+          <input class="input" id="cfgKey" value="${state.cloudConfig.apiKey}" onchange="updateCloudConfigFromUI()" />
+        </div>
+      ` : ''}
+      <button class="btn btn-primary" style="width:100%" onclick="syncCurrentPhone('手动同步')">保存并立即同步</button>
+    </div>
+
     <div class="section-label"><span>快捷指令触发入口</span></div>
     <div class="tx-list">
       <div class="acc-row">
@@ -1431,9 +2213,9 @@ function renderAuto() {
       </div>
     </div>
 
-    <div class="section-label"><span>已记住的本地商户规则</span><span>${state.merchantRules.length} 条</span></div>
+    <div class="section-label"><span>已记住的本地商户规则</span><span>${db.merchantRules.length} 条</span></div>
     <div class="tx-list">
-      ${state.merchantRules.map(r => `
+      ${db.merchantRules.map(r => `
         <div class="acc-row">
           <div>
             <div class="acc-name">${r.key}</div>
@@ -1446,9 +2228,22 @@ function renderAuto() {
   `;
 }
 
+function updateCloudConfigFromUI() {
+  const modeEl = document.getElementById('cfgMode');
+  const codeEl = document.getElementById('cfgCode');
+  const urlEl = document.getElementById('cfgUrl');
+  const keyEl = document.getElementById('cfgKey');
+  if (modeEl) state.cloudConfig.mode = modeEl.value;
+  if (codeEl) state.cloudConfig.familyCode = codeEl.value.trim().toUpperCase() || 'FAM-8392-K4P9';
+  if (urlEl) state.cloudConfig.endpointURL = urlEl.value.trim();
+  if (keyEl) state.cloudConfig.apiKey = keyEl.value.trim();
+  render();
+}
+
 function runScreenshotPipeline(preset) {
   const t0 = performance.now();
   renderMockScreen(preset);
+  const db = currentPhone();
 
   if (!preset.isPayment) {
     const ms = Math.max(12, Math.round(performance.now() - t0 + 18));
@@ -1465,6 +2260,10 @@ function runScreenshotPipeline(preset) {
   const merchantKey = preset.merchant.replace(/\s+/g, '').toLowerCase();
   const accs = visibleAccounts();
 
+  let txType = 'expense';
+  if (REFUND_KEYWORDS.some(k => preset.merchant.includes(k))) txType = 'refund';
+  else if (TRANSFER_KEYWORDS.some(k => preset.merchant.includes(k))) txType = 'transfer';
+
   const ordered = [...accs].sort((a, b) => (a.scope === 'shared' ? 0 : 1) - (b.scope === 'shared' ? 0 : 1));
   let matchedAcc = null;
   for (const acc of ordered) {
@@ -1474,7 +2273,7 @@ function runScreenshotPipeline(preset) {
     }
   }
 
-  const rule = state.merchantRules.find(r => merchantKey.includes(r.key.toLowerCase()));
+  const rule = db.merchantRules.find(r => merchantKey.includes(r.key.toLowerCase()));
 
   let ledger = 'personal';
   let reason = '默认归入个人账本';
@@ -1490,7 +2289,11 @@ function runScreenshotPipeline(preset) {
   }
 
   let categoryId = 'other_expense';
-  if (rule) {
+  if (txType === 'transfer') {
+    categoryId = 'transfer';
+  } else if (txType === 'refund') {
+    categoryId = 'refund';
+  } else if (rule) {
     categoryId = rule.categoryId;
   } else {
     for (const [cid, kws] of CATEGORY_KEYWORDS) {
@@ -1502,7 +2305,7 @@ function runScreenshotPipeline(preset) {
   }
 
   const now = Date.now();
-  const dup = state.transactions.find(tx =>
+  const dup = db.transactions.find(tx =>
     !tx.isDeleted &&
     tx.amountCents === amountCents &&
     tx.merchant === preset.merchant &&
@@ -1515,9 +2318,9 @@ function runScreenshotPipeline(preset) {
     savedTx = {
       id: 'tx_' + Math.random().toString(36).slice(2, 9),
       ledger,
-      owner: state.perspective,
       accountId: matchedAcc ? matchedAcc.id : null,
-      type: 'expense',
+      targetAccountId: null,
+      type: txType,
       amountCents,
       categoryId,
       merchant: preset.merchant,
@@ -1525,27 +2328,30 @@ function runScreenshotPipeline(preset) {
       paidBy: state.perspective,
       paymentLabel: matchedAcc ? matchedAcc.name : (preset.payMethod || preset.channel),
       fingerprint: `${Math.floor(now / 60000)}_${amountCents}_${merchantKey}`,
-      isDeleted: false
+      isDeleted: false,
+      updatedAt: now
     };
-    state.transactions.unshift(savedTx);
+    db.transactions.unshift(savedTx);
+    state.latestTxId = savedTx.id;
     if (ledger === 'family') {
-      pulseSync('家庭账单已推送至对方设备');
+      syncCurrentPhone('截屏入账');
     }
   }
 
   const isPrivatePaidFamily = ledger === 'family' && matchedAcc && matchedAcc.scope === 'private';
   const privacyText = ledger !== 'family'
-    ? '仅保存在本地私有库，不上传共享区'
+    ? '仅保存在本机 SQLite，绝不上传 4G/5G 云端'
     : isPrivatePaidFamily
-      ? `本人扣减「${matchedAcc.name}」，对方仅见「${MEMBERS[state.perspective].name}个人支付」`
-      : `共享账户「${savedTx.paymentLabel}」余额双端实时同步`;
+      ? `本机扣减「${matchedAcc.name}」，云端上传 accountId: null 与「${MEMBERS[state.perspective].name}个人支付」`
+      : `共享账户「${savedTx.paymentLabel}」经 HTTPS 同步至家庭云房间`;
 
   const ms = Math.max(48, Math.round(performance.now() - t0 + 54));
+  const typeLabel = { expense: '支出', transfer: '内部转账（不计消费）', refund: '退款（回冲支出）' }[txType] || '支出';
   document.getElementById('parseLatency').textContent = `耗时 ${ms}ms · ${isDup ? '已去重' : '已入账'}`;
   document.getElementById('traceList').innerHTML = `
-    <div class="trace-item"><div class="trace-k">通道与金额提取</div><div class="trace-v">${preset.channel} · ${preset.merchant} · ${fmtMoney(amountCents)}</div></div>
+    <div class="trace-item"><div class="trace-k">通道、类型与金额提取</div><div class="trace-v">${preset.channel} · ${typeLabel} · ${preset.merchant} · ${fmtMoney(amountCents)}</div></div>
     <div class="trace-item"><div class="trace-k">账本与分类路由</div><div class="trace-v">${ledger === 'family' ? '家庭共同账本' : '个人账本'} · ${getCat(categoryId).name}（${isDup ? '3 分钟内重复截屏已去重' : reason}）</div></div>
-    <div class="trace-item"><div class="trace-k">CloudKit 隐私脱敏</div><div class="trace-v">${privacyText}</div></div>
+    <div class="trace-item"><div class="trace-k">4G/5G 云同步与隐私脱敏</div><div class="trace-v">${privacyText}</div></div>
   `;
 
   render();
@@ -1570,14 +2376,16 @@ function renderMockScreen(preset) {
 
 function showSnippetIgnored() {
   const el = document.getElementById('snippetBanner');
+  document.getElementById('dynamicIsland')?.classList.add('active');
   el.innerHTML = `<div style="font-size:13px;color:var(--text-secondary);text-align:center;padding:4px 0">未识别到支付页面，已静默忽略</div>`;
   el.classList.add('visible');
   clearTimeout(state.snippetTimer);
-  state.snippetTimer = setTimeout(() => el.classList.remove('visible'), 2200);
+  state.snippetTimer = setTimeout(hideSnippet, 2200);
 }
 
 function showSnippetTx(tx, reason) {
   const el = document.getElementById('snippetBanner');
+  document.getElementById('dynamicIsland')?.classList.add('active');
   const isFam = tx.ledger === 'family';
   const cat = getCat(tx.categoryId);
   el.innerHTML = `
@@ -1601,41 +2409,47 @@ function showSnippetTx(tx, reason) {
   `;
   el.classList.add('visible');
   clearTimeout(state.snippetTimer);
-  state.snippetTimer = setTimeout(() => el.classList.remove('visible'), 6500);
+  state.snippetTimer = setTimeout(hideSnippet, 6500);
 }
 
 function hideSnippet() {
   document.getElementById('snippetBanner').classList.remove('visible');
+  document.getElementById('dynamicIsland')?.classList.remove('active');
 }
 
 function learnMerchantRule(merchant, categoryId, ledger) {
   const key = merchant.trim();
   if (!key) return;
-  const existing = state.merchantRules.find(r => r.key === key);
+  const db = currentPhone();
+  const existing = db.merchantRules.find(r => r.key === key);
   if (existing) {
     existing.categoryId = categoryId;
     existing.ledger = ledger;
     existing.hits += 1;
   } else {
-    state.merchantRules.unshift({ key, categoryId, ledger, hits: 1 });
+    db.merchantRules.unshift({ key, categoryId, ledger, hits: 1 });
   }
 }
 
 function snippetToggleLedger(txId) {
-  const tx = state.transactions.find(t => t.id === txId);
+  const tx = currentPhone().transactions.find(t => t.id === txId);
   if (!tx) return;
+  const wasFamily = tx.ledger === 'family';
   tx.ledger = tx.ledger === 'family' ? 'personal' : 'family';
+  tx.updatedAt = Date.now();
+  tx.movedOutOfFamilyAt = wasFamily ? tx.updatedAt : null;
   learnMerchantRule(tx.merchant, tx.categoryId, tx.ledger);
-  pulseSync(tx.ledger === 'family' ? '已转入家庭账本并同步' : '已移出家庭共享区');
+  syncCurrentPhone('切换账本');
   render();
   showSnippetTx(tx, tx.ledger === 'family' ? '已记住偏好：下次默认入家庭账本' : '已记住偏好：下次默认入个人账本');
 }
 
 function snippetUndo(txId) {
-  const tx = state.transactions.find(t => t.id === txId);
+  const tx = currentPhone().transactions.find(t => t.id === txId);
   if (!tx) return;
   tx.isDeleted = true;
-  if (tx.ledger === 'family') pulseSync('已同步撤销该笔家庭账单');
+  tx.updatedAt = Date.now();
+  if (tx.ledger === 'family') syncCurrentPhone('撤销账单');
   render();
   const el = document.getElementById('snippetBanner');
   el.innerHTML = `<div style="font-size:13px;font-weight:600;color:var(--warn);text-align:center;padding:4px 0">已撤销该笔自动记账</div>`;
@@ -1665,7 +2479,7 @@ function triggerCustomScreenshot() {
 }
 
 function openSheet(html) {
-  document.getElementById('sheetContent').innerHTML = html;
+  document.getElementById('sheetContent').innerHTML = `<div class="sheet-grabber"></div>` + html;
   document.getElementById('sheetBackdrop').classList.add('open');
 }
 
@@ -1679,7 +2493,7 @@ function openPrimaryAdd() {
 }
 
 function openEditTx(txId) {
-  const tx = state.transactions.find(t => t.id === txId);
+  const tx = currentPhone().transactions.find(t => t.id === txId);
   if (!tx) return;
   openSheet(`
     <div class="sheet-head">
@@ -1708,90 +2522,168 @@ function openEditTx(txId) {
 }
 
 function editTxLedger(txId, ledger) {
-  const tx = state.transactions.find(t => t.id === txId);
+  const tx = currentPhone().transactions.find(t => t.id === txId);
   if (!tx) return;
+  const wasFamily = tx.ledger === 'family';
   tx.ledger = ledger;
+  tx.updatedAt = Date.now();
+  tx.movedOutOfFamilyAt = (wasFamily && ledger === 'personal') ? tx.updatedAt : null;
   learnMerchantRule(tx.merchant, tx.categoryId, ledger);
-  pulseSync('账本归属已同步更新');
+  syncCurrentPhone('修改账本');
   render();
   openEditTx(txId);
 }
 
 function editTxCat(txId, catId) {
-  const tx = state.transactions.find(t => t.id === txId);
+  const tx = currentPhone().transactions.find(t => t.id === txId);
   if (!tx) return;
   tx.categoryId = catId;
+  tx.updatedAt = Date.now();
   learnMerchantRule(tx.merchant, catId, tx.ledger);
-  if (tx.ledger === 'family') pulseSync('分类变更已同步给配偶');
+  if (tx.ledger === 'family') syncCurrentPhone('修改分类');
   render();
   openEditTx(txId);
 }
 
 function deleteTx(txId) {
-  const tx = state.transactions.find(t => t.id === txId);
+  const tx = currentPhone().transactions.find(t => t.id === txId);
   if (!tx) return;
   tx.isDeleted = true;
-  if (tx.ledger === 'family') pulseSync('已同步删除该笔家庭账单');
+  tx.updatedAt = Date.now();
+  if (tx.ledger === 'family') syncCurrentPhone('删除账单');
   closeSheet();
+  showUndoToast(`已删除「${tx.merchant}」`, tx.id);
   render();
 }
 
 function openAddTxSheet() {
   const accs = visibleAccounts();
+  state.quickAdd = {
+    type: 'expense',
+    ledger: state.scope === 'personal' ? 'personal' : 'family',
+    amountStr: '',
+    merchant: '',
+    categoryId: 'groceries',
+    accountId: (accs.find(a => a.scope === (state.scope === 'personal' ? 'private' : 'shared')) || accs[0]).id
+  };
+  renderQuickAddSheet();
+}
+
+function renderQuickAddSheet() {
+  const q = state.quickAdd;
+  const accs = visibleAccounts();
+  const cats = CATEGORIES.filter(c => {
+    if (q.type === 'income') return c.id === 'salary';
+    if (q.type === 'refund') return c.id === 'refund';
+    return !['salary', 'transfer', 'refund'].includes(c.id);
+  });
   openSheet(`
-    <div class="sheet-head">
-      <div class="sheet-title">手动记一笔</div>
+    <div class="sheet-head" style="margin-bottom:8px">
+      <div style="display:flex;gap:6px">
+        <button class="btn ${q.type === 'expense' ? 'btn-primary' : ''}" onclick="qaSetType('expense')">支出</button>
+        <button class="btn ${q.type === 'income' ? 'btn-primary' : ''}" onclick="qaSetType('income')">收入</button>
+        <button class="btn ${q.type === 'refund' ? 'btn-primary' : ''}" onclick="qaSetType('refund')">退款</button>
+      </div>
+      <button class="btn ${q.ledger === 'family' ? 'btn-primary' : ''}" onclick="qaToggleLedger()">${q.ledger === 'family' ? '家庭账本' : '个人账本'}</button>
       <button class="btn" onclick="closeSheet()">取消</button>
     </div>
-    <div class="field"><label>商户或说明</label><input class="input" id="mMerchant" placeholder="如：菜市场买菜" /></div>
-    <div class="field"><label>金额（元）</label><input class="input" id="mAmount" type="number" step="0.01" placeholder="0.00" /></div>
-    <div class="field">
-      <label>归属账本</label>
-      <select class="input" id="mLedger">
-        <option value="family">家庭共同账本</option>
-        <option value="personal">我的个人账本</option>
-      </select>
+    <div class="quick-amt" id="qaAmtDisplay" style="color:${q.type === 'expense' ? 'var(--text-primary)' : 'var(--income)'}">¥${q.amountStr || '0.00'}</div>
+    <input class="input" style="margin-bottom:8px;text-align:center" placeholder="商户或备注（可选）" value="${q.merchant}" oninput="state.quickAdd.merchant=this.value" />
+    <div class="pill-scroll">
+      ${accs.map(a => `
+        <button class="cat-chip ${q.accountId === a.id ? 'active' : ''}" style="flex-shrink:0" onclick="qaPickAccount('${a.id}')">${a.name}</button>
+      `).join('')}
     </div>
-    <div class="field">
-      <label>分类</label>
-      <select class="input" id="mCat">
-        ${CATEGORIES.map(c => `<option value="${c.id}">${c.name}</option>`).join('')}
-      </select>
+    <div class="cat-grid-4">
+      ${cats.slice(0, 8).map(c => `
+        <button class="cat-tile ${q.categoryId === c.id ? 'active' : ''}" onclick="qaPickCat('${c.id}')">
+          ${catSvg(c.icon)}
+          <span>${c.name}</span>
+        </button>
+      `).join('')}
     </div>
-    <div class="field">
-      <label>账户</label>
-      <select class="input" id="mAcc">
-        ${accs.map(a => `<option value="${a.id}">${a.name}（${a.scope === 'shared' ? '共享' : '私密'}）</option>`).join('')}
-      </select>
+    <div class="numpad">
+      ${['7','8','9','4','5','6','1','2','3','.','0','⌫'].map(k => `
+        <button class="num-key" onclick="qaKey('${k}')">${k}</button>
+      `).join('')}
     </div>
-    <button class="btn btn-primary" style="width:100%" onclick="saveManualTx()">保存</button>
+    <button class="btn btn-primary" style="width:100%;height:40px;font-size:14px" onclick="saveManualTx()">完成记账</button>
   `);
 }
 
+function qaSetType(type) {
+  state.quickAdd.type = type;
+  state.quickAdd.categoryId = type === 'income' ? 'salary' : (type === 'refund' ? 'refund' : 'groceries');
+  renderQuickAddSheet();
+}
+
+function qaToggleLedger() {
+  state.quickAdd.ledger = state.quickAdd.ledger === 'family' ? 'personal' : 'family';
+  renderQuickAddSheet();
+}
+
+function qaPickAccount(accId) {
+  const acc = visibleAccounts().find(a => a.id === accId);
+  state.quickAdd.accountId = accId;
+  if (acc) state.quickAdd.ledger = acc.scope === 'shared' ? 'family' : 'personal';
+  renderQuickAddSheet();
+}
+
+function qaPickCat(catId) {
+  state.quickAdd.categoryId = catId;
+  renderQuickAddSheet();
+}
+
+function qaKey(k) {
+  let s = state.quickAdd.amountStr;
+  if (k === '⌫') s = s.slice(0, -1);
+  else if (k === '.') {
+    if (!s.includes('.')) s = s ? s + '.' : '0.';
+  } else {
+    const dot = s.indexOf('.');
+    if (dot !== -1 && s.length - dot > 2) return;
+    if (s.length >= 9) return;
+    s = s === '0' ? k : s + k;
+  }
+  state.quickAdd.amountStr = s;
+  const disp = document.getElementById('qaAmtDisplay');
+  if (disp) {
+    disp.textContent = `¥${s || '0.00'}`;
+    disp.classList.add('pop');
+    setTimeout(() => disp.classList.remove('pop'), 110);
+  }
+}
+
 function saveManualTx() {
-  const merchant = document.getElementById('mMerchant').value.trim() || '日常消费';
-  const amount = parseFloat(document.getElementById('mAmount').value) || 0;
+  const q = state.quickAdd;
+  const amount = parseFloat(q.amountStr) || 0;
   if (amount <= 0) return;
-  const ledger = document.getElementById('mLedger').value;
-  const categoryId = document.getElementById('mCat').value;
-  const accId = document.getElementById('mAcc').value;
-  const acc = state.accounts.find(a => a.id === accId);
-  state.transactions.unshift({
+  const merchant = q.merchant.trim() || getCat(q.categoryId).name;
+  const ledger = q.ledger;
+  const categoryId = q.categoryId;
+  const accId = q.accountId;
+  const db = currentPhone();
+  const acc = db.accounts.find(a => a.id === accId);
+  const now = Date.now();
+  const tx = {
     id: 'tx_' + Math.random().toString(36).slice(2, 9),
     ledger,
-    owner: state.perspective,
     accountId: accId,
-    type: categoryId === 'salary' ? 'income' : 'expense',
+    targetAccountId: null,
+    type: q.type,
     amountCents: Math.round(amount * 100),
     categoryId,
     merchant,
-    occurredAt: Date.now(),
+    occurredAt: now,
     paidBy: state.perspective,
     paymentLabel: acc ? acc.name : '手动记账',
-    fingerprint: 'manual_' + Date.now(),
-    isDeleted: false
-  });
-  if (ledger === 'family') pulseSync('新家庭账单已同步至配偶设备');
+    fingerprint: 'manual_' + now,
+    isDeleted: false,
+    updatedAt: now
+  };
+  db.transactions.unshift(tx);
+  state.latestTxId = tx.id;
+  if (ledger === 'family') syncCurrentPhone('手动记账');
   closeSheet();
   render();
 }
@@ -1822,16 +2714,16 @@ function saveNewAccount() {
   const scope = document.getElementById('aScope').value;
   const bal = parseFloat(document.getElementById('aBal').value) || 0;
   const keywords = document.getElementById('aKws').value.split(/[,，\s]+/).filter(Boolean);
-  state.accounts.push({
+  currentPhone().accounts.push({
     id: 'acc_' + Math.random().toString(36).slice(2, 8),
-    owner: scope === 'shared' ? 'shared' : state.perspective,
     scope,
     name,
     type: scope === 'shared' ? '共享账户' : '个人账户',
     keywords,
-    initialCents: Math.round(bal * 100)
+    initialCents: Math.round(bal * 100),
+    updatedAt: Date.now()
   });
-  if (scope === 'shared') pulseSync('新共享账户已同步给配偶');
+  if (scope === 'shared') syncCurrentPhone('新增共享账户');
   closeSheet();
   render();
 }
@@ -1839,8 +2731,8 @@ function saveNewAccount() {
 function saveBudget() {
   const val = parseFloat(document.getElementById('budgetInput').value) || 0;
   if (val > 0) {
-    state.familyBudgetCents = Math.round(val * 100);
-    pulseSync('家庭月预算已同步');
+    currentPhone().familyBudgetCents = Math.round(val * 100);
+    syncCurrentPhone('更新预算');
     render();
   }
 }
@@ -1864,6 +2756,7 @@ function triggerPreset(id) {
 }
 
 initPresets();
+updateNetBadges();
 render();
 </script>
 </body>

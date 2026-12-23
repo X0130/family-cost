@@ -30,7 +30,10 @@ open FamilyCost.xcodeproj
 3. 付费开发者账号（688 元/年）启用远程 iCloud 同步：切换至 `FamilyCostCloud` target，确认已勾选 App Groups (`group.com.familycost.shared`) 与 CloudKit (`iCloud.com.familycost.app`)。
 
 ## 两部 iPhone 实测步骤
-1. **设置成员称呼并建立双机同步**：两部手机连同一个 Wi-Fi，同时打开「家账」App（弹出“本地网络”权限时点**允许**）。进入底栏「自动记账」页，分别把本机称呼改为你们的名字（如 `陈默`、`林夏`），几秒内状态灯变绿显示“已连接配偶设备”。
+1. **开启 4G/5G 移动网络家庭云同步（两选一）**：
+   - **免费零代码方式（Supabase）**：注册免费的 [Supabase](https://supabase.com) 新建项目 -> 在 SQL Editor 执行 `sync-server/supabase.sql` -> 复制 Project URL 和 Anon Key 填入两部手机的「自动记账 -> 家庭云同步」，再填入同一个「家庭同步口令」（如 `FAM-8392-K4P9`）点「保存并立即同步」。
+   - **自建/云函数方式**：把 `sync-server/cloudflare-worker.js` 部署到 Cloudflare Workers（或把 `sync-server/node-server.mjs` 跑在任意国内云服务器上），在 App 中选「自定义 HTTPS 接口」填入域名和同一个家庭口令即可。
+   - 后续如开通 688 元/年苹果开发者账号，可切到 `FamilyCostCloud` 目标启用原生 iCloud `CKShare` 同步，连口令也无需配置。
 2. **配置双击背面截屏快捷指令**：
    - 打开系统「快捷指令」App -> 右上角 `+` 新建。
    - 添加第 1 步操作：**截屏**（搜索“截屏”）。
