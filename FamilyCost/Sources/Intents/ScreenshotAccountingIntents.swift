@@ -22,7 +22,8 @@ struct RecordScreenshotIntent: AppIntent {
             return .result(view: BillSnippetView(state: .ignored))
         }
 
-        return try await persistAndRender(parsed: parsed)
+        let state = try await persistAndBuildState(parsed: parsed)
+        return .result(view: BillSnippetView(state: state))
     }
 
     private func recognizeTextLines(in cgImage: CGImage) throws -> [OCRLine] {
@@ -57,7 +58,8 @@ struct RecordBankSMSIntent: AppIntent {
         guard let parsed = BankTextParser.parse(content: content, sender: sender) else {
             return .result(view: BillSnippetView(state: .ignored))
         }
-        return try await persistAndRender(parsed: parsed)
+        let state = try await persistAndBuildState(parsed: parsed)
+        return .result(view: BillSnippetView(state: state))
     }
 }
 
@@ -90,11 +92,12 @@ struct RecordApplePayIntent: AppIntent {
             suggestedNote: "Apple Pay 无感入账",
             confidence: 0.98
         )
-        return try await persistAndRender(parsed: parsed)
+        let state = try await persistAndBuildState(parsed: parsed)
+        return .result(view: BillSnippetView(state: state))
     }
 }
 
-private func persistAndRender(parsed: ParsedBill) async throws -> some IntentResult & ShowsSnippetView {
+private func persistAndBuildState(parsed: ParsedBill) async throws -> BillSnippetView.State {
     let resolved = try BillResolver.resolve(parsed)
     let (saved, isDuplicate) = try DatabaseManager.shared.insertTransaction(resolved.record)
 
@@ -106,13 +109,9 @@ private func persistAndRender(parsed: ParsedBill) async throws -> some IntentRes
         NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
     }
 
-    return .result(
-        view: BillSnippetView(
-            state: .recorded(
-                transaction: saved,
-                reason: isDuplicate ? "3 分钟内重复记录已自动去重" : "\(parsed.channel.rawValue) · \(resolved.routingReason)"
-            )
-        )
+    return .recorded(
+        transaction: saved,
+        reason: isDuplicate ? "3 分钟内重复记录已自动去重" : "\(parsed.channel.rawValue) · \(resolved.routingReason)"
     )
 }
 
