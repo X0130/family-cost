@@ -15,11 +15,11 @@
       "versions": [
         {
           "version": "1.0.0",
-          "buildVersion": "23",
-          "date": "2026-12-24T12:01:54Z",
-          "localizedDescription": "bump iOS deployment target to 18.0 for supportedContentTypes AppIntents API",
+          "buildVersion": "24",
+          "date": "2026-12-24T13:09:44Z",
+          "localizedDescription": "make background SMS/Apple Pay AppIntents non-UI, add CMB no-yuan amount parsing and SMS diagnostic l",
           "downloadURL": "https://github.com/X0130/family-cost/releases/download/latest/FamilyCostVerify.ipa",
-          "size": 2689682,
+          "size": 2702841,
           "minOSVersion": "18.0"
         }
       ],
