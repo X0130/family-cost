@@ -1,6 +1,7 @@
 import AppIntents
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import Vision
 
 struct RecordScreenshotIntent: AppIntent {
@@ -8,8 +9,16 @@ struct RecordScreenshotIntent: AppIntent {
     static var description = IntentDescription("识别微信/支付宝支付页、外卖订单或小票截图，自动入账并同步家庭账本。")
     static var openAppWhenRun: Bool = false
 
-    @Parameter(title: "支付截图")
+    @Parameter(
+        title: "支付截图",
+        supportedContentTypes: [.image],
+        inputConnectionBehavior: .connectToPreviousIntentResult
+    )
     var screenshot: IntentFile
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("识别 \(.$screenshot) 并自动记账")
+    }
 
     func perform() async throws -> some IntentResult & ShowsSnippetView {
         guard let image = UIImage(data: screenshot.data),
@@ -48,8 +57,15 @@ struct RecordBankSMSIntent: AppIntent {
     static var description = IntentDescription("配合快捷指令的「信息」或「电子邮件」自动化（立即运行），收到银行动账通知即后台静默记账。")
     static var openAppWhenRun: Bool = false
 
-    @Parameter(title: "短信或邮件正文")
+    @Parameter(
+        title: "短信或邮件正文",
+        inputConnectionBehavior: .connectToPreviousIntentResult
+    )
     var content: String
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("解析 \(.$content) 并无感记账")
+    }
 
     @Parameter(title: "发件人（可选）")
     var sender: String?
