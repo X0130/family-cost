@@ -373,7 +373,7 @@ final class DatabaseManager {
             let txs = try TransactionRecord
                 .filter(Column("is_deleted") == false && Column("event_tag") != "")
                 .fetchAll(db)
-            let grouped = Dictionary(grouping: txs, by: .eventTag)
+            let grouped = Dictionary(grouping: txs, by: \.eventTag)
             return grouped.map { tag, list in
                 let exp = list.filter { $0.type == .expense }.reduce(0) { $0 + $1.amountCents }
                 let ref = list.filter { $0.type == .refund }.reduce(0) { $0 + $1.amountCents }

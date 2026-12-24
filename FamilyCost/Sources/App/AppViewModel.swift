@@ -173,7 +173,7 @@ final class AppViewModel: ObservableObject {
         let dailyRemaining = remainingBudget / daysLeft
 
         let famExpenses = transactions(for: .family).filter { $0.type == .expense }
-        let grouped = Dictionary(grouping: famExpenses, by: .categoryId)
+        let grouped = Dictionary(grouping: famExpenses, by: \.categoryId)
             .map { (BillCategory.find($0.key).name, $0.value.reduce(0) { $0 + $1.amountCents }) }
             .sorted { $0.1 > $1.1 }
         let topName = grouped.first?.0 ?? "暂无支出"
@@ -183,14 +183,14 @@ final class AppViewModel: ObservableObject {
         if lastExp > 0 {
             let diff = thisExp - lastExp
             if diff <= 0 {
-                headline = "本月家庭净支出比上月节省了 (MoneyFormat.yuan(fromCents: abs(diff)))"
+                headline = "本月家庭净支出比上月节省了 \(MoneyFormat.yuan(fromCents: abs(diff)))"
             } else {
-                headline = "本月家庭净支出比上月多花 (MoneyFormat.yuan(fromCents: diff))"
+                headline = "本月家庭净支出比上月多花 \(MoneyFormat.yuan(fromCents: diff))"
             }
         } else if thisExp > familyBudgetCents {
-            headline = "本月家庭支出已超出预算 (MoneyFormat.yuan(fromCents: thisExp - familyBudgetCents))"
+            headline = "本月家庭支出已超出预算 \(MoneyFormat.yuan(fromCents: thisExp - familyBudgetCents))"
         } else {
-            headline = "家庭预算健康，剩余天数日均可花 (MoneyFormat.yuan(fromCents: dailyRemaining))"
+            headline = "家庭预算健康，剩余天数日均可花 \(MoneyFormat.yuan(fromCents: dailyRemaining))"
         }
 
         return FamilyHealthInsight(
@@ -330,7 +330,7 @@ final class AppViewModel: ObservableObject {
         let cents = Int((amountYuan * 100.0).rounded())
         guard cents > 0 else { return }
         let item = RecurringItem(
-            id: "rec_(UUID().uuidString.prefix(8))",
+            id: "rec_\(UUID().uuidString.prefix(8))",
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             amountCents: cents,
             cycle: cycle,
@@ -365,7 +365,7 @@ final class AppViewModel: ObservableObject {
         let sharedAcc = sharedAccounts.first?.account
         addManualTransaction(
             merchant: item.name,
-            note: "固定支出雷达一键入账（(item.cycle.displayName)）",
+            note: "固定支出雷达一键入账（\(item.cycle.displayName)）",
             amountYuan: Double(item.amountCents) / 100.0,
             type: .expense,
             categoryId: item.categoryId,
@@ -386,7 +386,7 @@ final class AppViewModel: ObservableObject {
         let targetCents = Int((targetYuan * 100.0).rounded())
         guard targetCents > 0 else { return }
         let goal = SavingsGoal(
-            id: "goal_(UUID().uuidString.prefix(8))",
+            id: "goal_\(UUID().uuidString.prefix(8))",
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             targetCents: targetCents,
             currentCents: max(0, Int((initialYuan * 100.0).rounded())),
