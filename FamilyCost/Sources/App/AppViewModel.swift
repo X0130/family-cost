@@ -8,6 +8,11 @@ final class AppViewModel: ObservableObject {
     @Published var allMonthTransactions: [TransactionRecord] = []
     @Published var accountSummaries: [AccountBalanceSummary] = []
     @Published var merchantRules: [MerchantRule] = []
+    @Published var recurringItems: [RecurringItem] = []
+    @Published var savingsGoals: [SavingsGoal] = []
+    @Published var eventTagSummaries: [EventTagSummary] = []
+    @Published var pendingReviewTransactions: [TransactionRecord] = []
+    @Published var lastMonthFamilyExpenseCents: Int = 0
     @Published var familyBudgetCents: Int = 800_000
     @Published var syncBannerText: String?
     @Published var memberName: String = DatabaseManager.shared.currentMemberName
@@ -143,11 +148,79 @@ final class AppViewModel: ObservableObject {
         privateAccounts.reduce(0) { $0 + $1.currentBalanceCents }
     }
 
+    var monthlyFixedCostCents: Int {
+        recurringItems.reduce(0) { $0 + $1.monthlyEquivalentCents }
+    }
+
+    var upcomingRecurringItems: [RecurringItem] {
+        recurringItems
+            .filter { $0.daysUntilNextDue() <= 7 }
+            .sorted { $0.daysUntilNextDue() < $1.daysUntilNextDue() }
+    }
+
+    var familyHealthInsight: FamilyHealthInsight {
+        let thisExp = totalExpenseCents(for: .family)
+        let lastExp = lastMonthFamilyExpenseCents
+        let fixed = monthlyFixedCostCents
+
+        let cal = Calendar.current
+        let range = cal.range(of: .day, in: .month, for: selectedMonth) ?? 1..<31
+        let todayDay = cal.isDate(selectedMonth, equalTo: Date(), toGranularity: .month)
+            ? max(1, cal.component(.day, from: Date()))
+            : range.count
+        let daysLeft = max(1, range.count - todayDay + 1)
+        let remainingBudget = max(0, familyBudgetCents - thisExp)
+        let dailyRemaining = remainingBudget / daysLeft
+
+        let famExpenses = transactions(for: .family).filter { $0.type == .expense }
+        let grouped = Dictionary(grouping: famExpenses, by: .categoryId)
+            .map { (BillCategory.find($0.key).name, $0.value.reduce(0) { $0 + $1.amountCents }) }
+            .sorted { $0.1 > $1.1 }
+        let topName = grouped.first?.0 ?? "暂无支出"
+        let topCents = grouped.first?.1 ?? 0
+
+        let headline: String
+        if lastExp > 0 {
+            let diff = thisExp - lastExp
+            if diff <= 0 {
+                headline = "本月家庭净支出比上月节省了 (MoneyFormat.yuan(fromCents: abs(diff)))"
+            } else {
+                headline = "本月家庭净支出比上月多花 (MoneyFormat.yuan(fromCents: diff))"
+            }
+        } else if thisExp > familyBudgetCents {
+            headline = "本月家庭支出已超出预算 (MoneyFormat.yuan(fromCents: thisExp - familyBudgetCents))"
+        } else {
+            headline = "家庭预算健康，剩余天数日均可花 (MoneyFormat.yuan(fromCents: dailyRemaining))"
+        }
+
+        return FamilyHealthInsight(
+            thisMonthExpenseCents: thisExp,
+            lastMonthExpenseCents: lastExp,
+            fixedMonthlyCents: fixed,
+            dailyRemainingCents: dailyRemaining,
+            topCategoryName: topName,
+            topCategoryCents: topCents,
+            summaryHeadline: headline
+        )
+    }
+
     func reload() {
         let db = DatabaseManager.shared
         allMonthTransactions = (try? db.fetchTransactions(scope: .all, month: selectedMonth)) ?? []
         accountSummaries = (try? db.fetchAccountBalanceSummaries()) ?? []
         merchantRules = (try? db.fetchAllMerchantRules()) ?? []
+        recurringItems = (try? db.fetchRecurringItems()) ?? []
+        savingsGoals = (try? db.fetchSavingsGoals()) ?? []
+        eventTagSummaries = (try? db.fetchEventTagSummaries()) ?? []
+        pendingReviewTransactions = (try? db.fetchPendingReviewTransactions()) ?? []
+
+        if let prevMonth = Calendar.current.date(byAdding: .month, value: -1, to: selectedMonth) {
+            let prevTxs = (try? db.fetchTransactions(scope: .family, month: prevMonth)) ?? []
+            let exp = prevTxs.filter { $0.type == .expense }.reduce(0) { $0 + $1.amountCents }
+            let ref = prevTxs.filter { $0.type == .refund }.reduce(0) { $0 + $1.amountCents }
+            lastMonthFamilyExpenseCents = max(0, exp - ref)
+        }
+
         if let ledgers = try? db.fetchLedgers(),
            let family = ledgers.first(where: { $0.id == DatabaseManager.familyLedgerID }) {
             familyBudgetCents = family.monthlyBudgetCents
@@ -157,6 +230,7 @@ final class AppViewModel: ObservableObject {
     func addManualTransaction(
         merchant: String,
         note: String = "",
+        eventTag: String = "",
         amountYuan: Double,
         type: TransactionType,
         categoryId: String,
@@ -187,6 +261,10 @@ final class AppViewModel: ObservableObject {
             fingerprint: "\(now / 60)_\(cents)_\(BillResolver.normalizeMerchantKey(displayMerchant))",
             isDeleted: false,
             movedOutOfFamilyAt: nil,
+            eventTag: eventTag.trimmingCharacters(in: .whitespacesAndNewlines),
+            partnerAckBy: "",
+            partnerComment: "",
+            needsReview: false,
             updatedAt: now
         )
         if let result = try? db.insertTransaction(record), !result.isDuplicate {
@@ -216,14 +294,134 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func updateTransactionDetails(for tx: TransactionRecord, merchant: String, note: String) {
-        if let updated = try? DatabaseManager.shared.updateTransactionDetails(id: tx.id, merchant: merchant, note: note) {
+    func updateTransactionDetails(for tx: TransactionRecord, merchant: String, note: String, eventTag: String? = nil) {
+        if let updated = try? DatabaseManager.shared.updateTransactionDetails(id: tx.id, merchant: merchant, note: note, eventTag: eventTag) {
             if updated.ledgerId == DatabaseManager.familyLedgerID {
                 Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(updated) }
-                triggerRemoteSync(reason: "修改备注")
+                triggerRemoteSync(reason: "更新账单详情")
             }
             reload()
         }
+    }
+
+    func acknowledgeTransaction(_ tx: TransactionRecord, comment: String) {
+        let me = DatabaseManager.shared.currentMemberName
+        if let updated = try? DatabaseManager.shared.acknowledgeTransaction(id: tx.id, memberName: me, comment: comment) {
+            if updated.ledgerId == DatabaseManager.familyLedgerID {
+                Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(updated) }
+                triggerRemoteSync(reason: "伴侣已阅互动")
+            }
+            reload()
+        }
+    }
+
+    func confirmReview(for tx: TransactionRecord) {
+        if let updated = try? DatabaseManager.shared.confirmTransactionReview(id: tx.id) {
+            if updated.ledgerId == DatabaseManager.familyLedgerID {
+                triggerRemoteSync(reason: "确认待审账单")
+            }
+            reload()
+        }
+    }
+
+    // MARK: - Recurring Fixed Costs / Subscriptions Radar
+
+    func addRecurringItem(name: String, amountYuan: Double, cycle: RecurringCycle, billingDay: Int, categoryId: String) {
+        let cents = Int((amountYuan * 100.0).rounded())
+        guard cents > 0 else { return }
+        let item = RecurringItem(
+            id: "rec_(UUID().uuidString.prefix(8))",
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            amountCents: cents,
+            cycle: cycle,
+            billingDay: min(max(billingDay, 1), 31),
+            categoryId: categoryId,
+            ownerName: DatabaseManager.shared.currentMemberName,
+            isDeleted: false,
+            updatedAt: Int64(Date().timeIntervalSince1970)
+        )
+        try? DatabaseManager.shared.saveRecurringItem(item)
+        triggerRemoteSync(reason: "新增固定支出")
+        reload()
+    }
+
+    func importStarterRecurringTemplates() {
+        let now = Int64(Date().timeIntervalSince1970)
+        let me = DatabaseManager.shared.currentMemberName
+        let samples = [
+            RecurringItem(id: "rec_tpl_housing", name: "房贷 / 房租", amountCents: 350_000, cycle: .monthly, billingDay: 10, categoryId: "housing", ownerName: me, isDeleted: false, updatedAt: now),
+            RecurringItem(id: "rec_tpl_property", name: "小区物业 + 宽带", amountCents: 38_000, cycle: .monthly, billingDay: 5, categoryId: "utilities", ownerName: me, isDeleted: false, updatedAt: now),
+            RecurringItem(id: "rec_tpl_icloud", name: "iCloud+ 家庭共享存储", amountCents: 2_100, cycle: .monthly, billingDay: 15, categoryId: "telecom", ownerName: me, isDeleted: false, updatedAt: now),
+            RecurringItem(id: "rec_tpl_sams", name: "山姆会员年费", amountCents: 26_000, cycle: .yearly, billingDay: 1, categoryId: "groceries", ownerName: me, isDeleted: false, updatedAt: now)
+        ]
+        for s in samples {
+            try? DatabaseManager.shared.saveRecurringItem(s)
+        }
+        triggerRemoteSync(reason: "导入固定支出模板")
+        reload()
+    }
+
+    func recordRecurringItemNow(_ item: RecurringItem) {
+        let sharedAcc = sharedAccounts.first?.account
+        addManualTransaction(
+            merchant: item.name,
+            note: "固定支出雷达一键入账（(item.cycle.displayName)）",
+            amountYuan: Double(item.amountCents) / 100.0,
+            type: .expense,
+            categoryId: item.categoryId,
+            ledgerId: DatabaseManager.familyLedgerID,
+            account: sharedAcc
+        )
+    }
+
+    func deleteRecurringItem(_ item: RecurringItem) {
+        try? DatabaseManager.shared.softDeleteRecurringItem(id: item.id)
+        triggerRemoteSync(reason: "删除固定支出")
+        reload()
+    }
+
+    // MARK: - Family Savings Goals
+
+    func addSavingsGoal(name: String, targetYuan: Double, initialYuan: Double, deadlineText: String) {
+        let targetCents = Int((targetYuan * 100.0).rounded())
+        guard targetCents > 0 else { return }
+        let goal = SavingsGoal(
+            id: "goal_(UUID().uuidString.prefix(8))",
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            targetCents: targetCents,
+            currentCents: max(0, Int((initialYuan * 100.0).rounded())),
+            deadlineText: deadlineText.trimmingCharacters(in: .whitespacesAndNewlines),
+            isDeleted: false,
+            updatedAt: Int64(Date().timeIntervalSince1970)
+        )
+        try? DatabaseManager.shared.saveSavingsGoal(goal)
+        triggerRemoteSync(reason: "新增家庭目标")
+        reload()
+    }
+
+    func contributeToSavingsGoal(_ goal: SavingsGoal, amountYuan: Double) {
+        let cents = Int((amountYuan * 100.0).rounded())
+        guard cents != 0 else { return }
+        try? DatabaseManager.shared.contributeToSavingsGoal(id: goal.id, deltaCents: cents)
+        triggerRemoteSync(reason: "家庭目标存入")
+        reload()
+    }
+
+    func deleteSavingsGoal(_ goal: SavingsGoal) {
+        try? DatabaseManager.shared.softDeleteSavingsGoal(id: goal.id)
+        triggerRemoteSync(reason: "删除家庭目标")
+        reload()
+    }
+
+    // MARK: - Official WeChat / Alipay CSV Reconciler
+
+    func importBillCSV(data: Data) throws -> CSVImportReport {
+        let report = try BillCSVImporter.importAndReconcile(data: data)
+        if report.importedCount > 0 {
+            triggerRemoteSync(reason: "官方账单查漏补录")
+        }
+        reload()
+        return report
     }
 
     func deleteTransaction(_ tx: TransactionRecord) {

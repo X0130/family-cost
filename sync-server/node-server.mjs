@@ -352,7 +352,9 @@ const server = http.createServer((req, res) => {
             familyBudgetUpdatedAt: Math.max(
               incoming.familyBudgetUpdatedAt ?? 0,
               existing.familyBudgetUpdatedAt ?? 0
-            )
+            ),
+            recurringItems: mergeByIdLWW(existing.recurringItems || [], incoming.recurringItems || []),
+            savingsGoals: mergeByIdLWW(existing.savingsGoals || [], incoming.savingsGoals || [])
           }
         : incoming;
       fs.writeFileSync(tmpPath, JSON.stringify(merged));

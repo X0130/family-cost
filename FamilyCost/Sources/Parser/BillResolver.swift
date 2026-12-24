@@ -126,6 +126,10 @@ enum BillResolver {
             fingerprint: fingerprint,
             isDeleted: false,
             movedOutOfFamilyAt: nil,
+            eventTag: "",
+            partnerAckBy: "",
+            partnerComment: "",
+            needsReview: (bill.confidence < 0.85 || (bill.type == .expense && categoryId == "other_expense")),
             updatedAt: epoch
         )
 

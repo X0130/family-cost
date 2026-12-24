@@ -3,6 +3,8 @@ import SwiftUI
 struct AccountsView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @State private var showAddAccount = false
+    @State private var showAddGoal = false
+    @State private var contributingGoal: SavingsGoal?
 
     var body: some View {
         NavigationStack {
@@ -12,7 +14,7 @@ struct AccountsView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("家庭共享资产")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color.secondary)
                             Text(MoneyFormat.yuan(fromCents: viewModel.sharedTotalCents))
                                 .font(.title2.weight(.bold).monospacedDigit())
                                 .foregroundStyle(Color.teal)
@@ -22,7 +24,7 @@ struct AccountsView: View {
                         VStack(alignment: .trailing, spacing: 4) {
                             Text("我的私密资产")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color.secondary)
                             Text(MoneyFormat.yuan(fromCents: viewModel.privateTotalCents))
                                 .font(.headline.weight(.semibold).monospacedDigit())
                                 .contentTransition(.numericText())
@@ -30,6 +32,76 @@ struct AccountsView: View {
                     }
                     .padding(.vertical, 4)
                     .animation(.snappy(duration: 0.3), value: viewModel.sharedTotalCents)
+                }
+
+                Section {
+                    if viewModel.savingsGoals.isEmpty {
+                        HStack {
+                            Text("创建家庭共同目标（如：年底存款 10 万、换车基金）")
+                                .font(.caption)
+                                .foregroundStyle(Color.secondary)
+                            Spacer()
+                            Button("新建") {
+                                showAddGoal = true
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.teal)
+                        }
+                    } else {
+                        ForEach(viewModel.savingsGoals) { goal in
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(goal.name)
+                                            .font(.subheadline.weight(.semibold))
+                                        if !goal.deadlineText.isEmpty {
+                                            Text("目标时间：\(goal.deadlineText)")
+                                                .font(.caption2)
+                                                .foregroundStyle(Color.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    Button("+ 存一笔") {
+                                        contributingGoal = goal
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(.teal)
+                                }
+
+                                ProgressView(value: goal.progress)
+                                    .tint(goal.progress >= 1.0 ? Color.green : Color.teal)
+                                    .animation(.spring(response: 0.4, dampingFraction: 0.85), value: goal.progress)
+
+                                HStack {
+                                    Text("已存 \(MoneyFormat.yuan(fromCents: goal.currentCents))")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(Color.teal)
+                                    Spacer()
+                                    Text("目标 \(MoneyFormat.yuan(fromCents: goal.targetCents)) · \(Int(goal.progress * 100))%")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(Color.secondary)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    viewModel.deleteSavingsGoal(goal)
+                                } label: {
+                                    Label("删除目标", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text("家庭目标存钱罐（双方同步进度）")
+                        Spacer()
+                        Button("新增目标") {
+                            showAddGoal = true
+                        }
+                        .font(.caption)
+                    }
                 }
 
                 Section("家庭共享账户（双方同步可见）") {
@@ -61,6 +133,16 @@ struct AccountsView: View {
             .sheet(isPresented: $showAddAccount) {
                 AddAccountSheet()
             }
+            .sheet(isPresented: $showAddGoal) {
+                AddSavingsGoalSheet()
+                    .presentationDetents([.medium])
+                    .presentationDragIndicator(.visible)
+            }
+            .sheet(item: $contributingGoal) { goal in
+                ContributeGoalSheet(goal: goal)
+                    .presentationDetents([.fraction(0.35)])
+                    .presentationDragIndicator(.visible)
+            }
         }
     }
 }
@@ -77,17 +159,17 @@ private struct AccountRow: View {
                     if summary.account.scope == .shared {
                         Image(systemName: "person.2.fill")
                             .font(.caption2)
-                            .foregroundStyle(.teal)
+                            .foregroundStyle(Color.teal)
                     } else {
                         Image(systemName: "lock.fill")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                     }
                 }
                 if !summary.account.matchKeywords.isEmpty {
                     Text("识别词：" + summary.account.matchKeywords.joined(separator: "、"))
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                 }
             }
             Spacer()
@@ -144,6 +226,81 @@ private struct AddAccountSheet: View {
                         dismiss()
                     }
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+    }
+}
+
+private struct AddSavingsGoalSheet: View {
+    @EnvironmentObject private var viewModel: AppViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name = ""
+    @State private var targetText = ""
+    @State private var initialText = "0"
+    @State private var deadlineText = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("目标名称（如：年底存款 10 万、换车基金）", text: $name)
+                TextField("目标金额（元）", text: $targetText)
+                    .keyboardType(.decimalPad)
+                TextField("当前已存（元）", text: $initialText)
+                    .keyboardType(.decimalPad)
+                TextField("预期达成时间（可选，如：2026年底）", text: $deadlineText)
+            }
+            .navigationTitle("新建家庭存钱罐")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("创建") {
+                        viewModel.addSavingsGoal(
+                            name: name,
+                            targetYuan: Double(targetText) ?? 0,
+                            initialYuan: Double(initialText) ?? 0,
+                            deadlineText: deadlineText
+                        )
+                        dismiss()
+                    }
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || (Double(targetText) ?? 0) <= 0)
+                }
+            }
+        }
+    }
+}
+
+private struct ContributeGoalSheet: View {
+    @EnvironmentObject private var viewModel: AppViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    let goal: SavingsGoal
+    @State private var amountText = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("存入「\(goal.name)」") {
+                    TextField("本次存入金额（元）", text: $amountText)
+                        .keyboardType(.decimalPad)
+                }
+            }
+            .navigationTitle("存一笔")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("确认存入") {
+                        viewModel.contributeToSavingsGoal(goal, amountYuan: Double(amountText) ?? 0)
+                        dismiss()
+                    }
+                    .disabled((Double(amountText) ?? 0) <= 0)
                 }
             }
         }

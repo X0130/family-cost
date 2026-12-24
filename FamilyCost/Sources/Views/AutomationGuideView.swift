@@ -39,6 +39,8 @@ struct AutomationGuideView: View {
     @State private var copiedHint: Bool = false
     @State private var showExporter: Bool = false
     @State private var showImporter: Bool = false
+    @State private var showCSVImporter: Bool = false
+    @State private var csvReportMessage: String?
     @State private var exportDocument: BackupJSONDocument = BackupJSONDocument(data: Data())
     @State private var backupMessage: String?
     @State private var showShortcutWizard: Bool = false
@@ -155,6 +157,26 @@ struct AutomationGuideView: View {
                     }
                 }
 
+                Section("月末官方账单查漏去重（微信 / 支付宝 CSV）") {
+                    Text("自动记账偶尔漏单时，每月导入一次微信或支付宝官方导出的 CSV 账单，自动兼容 GBK/UTF-8 编码，跳过已记账目、只补录漏网之鱼。")
+                        .font(.caption)
+                        .foregroundStyle(Color.secondary)
+
+                    Button {
+                        showCSVImporter = true
+                    } label: {
+                        Label("导入微信 / 支付宝 CSV 查漏补录", systemImage: "doc.text.magnifyingglass")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .tint(.teal)
+
+                    if let csvReportMessage {
+                        Text(csvReportMessage)
+                            .font(.caption)
+                            .foregroundStyle(Color.teal)
+                    }
+                }
+
                 Section("数据安全与换机备份（更新 IPA 绝不丢数据）") {
                     Text("用同一 Apple ID 直接覆盖安装新版 IPA 时，原有账单与 NAS 配置会自动保留，请勿先卸载旧版。")
                         .font(.caption)
@@ -238,6 +260,27 @@ struct AutomationGuideView: View {
                     backupMessage = "已导出完整备份（含个人/家庭账单、账户、商户规则与 NAS 配置）"
                 case .failure(let err):
                     backupMessage = "导出失败：\(err.localizedDescription)"
+                }
+            }
+            .fileImporter(
+                isPresented: $showCSVImporter,
+                allowedContentTypes: [.commaSeparatedText, .plainText],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    let granted = url.startAccessingSecurityScopedResource()
+                    defer { if granted { url.stopAccessingSecurityScopedResource() } }
+                    do {
+                        let data = try Data(contentsOf: url)
+                        let report = try viewModel.importBillCSV(data: data)
+                        csvReportMessage = "\(report.sourceName)：共解析 \(report.totalRows) 笔 · 自动去重跳过 \(report.skippedDuplicates) 笔 · 补录漏单 \(report.importedCount) 笔"
+                    } catch {
+                        csvReportMessage = "导入失败：\(error.localizedDescription)"
+                    }
+                case .failure(let err):
+                    csvReportMessage = "选择文件失败：\(err.localizedDescription)"
                 }
             }
             .fileImporter(

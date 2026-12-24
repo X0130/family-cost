@@ -4,6 +4,7 @@ struct LedgerHomeView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Namespace private var scopeNS
     @State private var editingTransaction: TransactionRecord?
+    @State private var showPendingReview = false
     @State private var hapticSaveTick = 0
     @State private var hapticWarnTick = 0
 
@@ -32,6 +33,11 @@ struct LedgerHomeView: View {
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $editingTransaction) { tx in
                 EditTransactionSheet(tx: tx, onChanged: { hapticSaveTick += 1 }, onDeleted: { hapticWarnTick += 1 })
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $showPendingReview) {
+                PendingReviewSheet(onChanged: { hapticSaveTick += 1 })
                     .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
@@ -112,6 +118,30 @@ struct LedgerHomeView: View {
         return ScrollView {
             VStack(spacing: 0) {
                 summaryHeader(for: pageScope)
+
+                if !viewModel.pendingReviewTransactions.isEmpty {
+                    Button {
+                        showPendingReview = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "bell.badge.fill")
+                                .foregroundStyle(Color.orange)
+                            Text("有 \(viewModel.pendingReviewTransactions.count) 笔自动账单待确认 · 点此 5 秒清零")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.primary)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color.secondary)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 if pageTxs.isEmpty {
                     ContentUnavailableView(
@@ -355,6 +385,19 @@ private struct TransactionRow: View {
                             .background(Color.teal.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
                             .foregroundStyle(Color.teal)
                     }
+                    if !tx.eventTag.isEmpty {
+                        Text("#\(tx.eventTag)")
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                            .foregroundStyle(Color.orange)
+                    }
+                    if tx.needsReview {
+                        Circle()
+                            .fill(Color.orange)
+                            .frame(width: 6, height: 6)
+                    }
                 }
                 Text("\(prefix)\(cat.name) · \(tx.paymentLabel)")
                     .font(.caption)
@@ -371,6 +414,17 @@ private struct TransactionRow: View {
                     }
                     .foregroundStyle(Color.teal)
                     .padding(.top, 1)
+                }
+
+                if !tx.partnerAckBy.isEmpty {
+                    HStack(spacing: 4) {
+                        Image(systemName: "hand.thumbsup.fill")
+                            .font(.caption2)
+                        Text(tx.partnerComment.isEmpty ? "\(tx.partnerAckBy)已阅" : "\(tx.partnerAckBy)已阅 · \(tx.partnerComment)")
+                            .font(.caption2)
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(Color.secondary)
                 }
             }
 
@@ -395,6 +449,8 @@ private struct EditTransactionSheet: View {
     @State private var selectedCategoryId: String = "groceries"
     @State private var merchantText: String = ""
     @State private var noteText: String = ""
+    @State private var eventTagText: String = ""
+    @State private var partnerCommentInput: String = ""
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
 
@@ -443,6 +499,65 @@ private struct EditTransactionSheet: View {
                         .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
                     }
                     .padding(.horizontal)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "tag")
+                                .foregroundStyle(Color.orange)
+                                .frame(width: 20)
+                            TextField("家庭专项事件标签（可选，如：房子装修、国庆旅游）", text: $eventTagText)
+                                .font(.subheadline)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(BillCategory.presetEventTags, id: \.self) { tag in
+                                    let active = eventTagText == tag
+                                    Button {
+                                        eventTagText = active ? "" : tag
+                                    } label: {
+                                        Text("#\(tag)")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 5)
+                                            .background(
+                                                active ? Color.orange : Color(.secondarySystemFill),
+                                                in: RoundedRectangle(cornerRadius: 6)
+                                            )
+                                            .foregroundStyle(active ? Color.white : Color.primary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal)
+
+                    if isFamily {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                TextField("给另一半留句话（如：辛苦啦、很划算）", text: $partnerCommentInput)
+                                    .font(.caption)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 8))
+
+                                Button {
+                                    viewModel.acknowledgeTransaction(tx, comment: partnerCommentInput)
+                                    onChanged()
+                                } label: {
+                                    Label("已阅", systemImage: "hand.thumbsup.fill")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.teal)
+                            }
+                        }
+                        .padding(.horizontal)
+                    }
 
                     Picker("归属账本", selection: $isFamily) {
                         Text("家庭共同账本").tag(true)
@@ -518,6 +633,8 @@ private struct EditTransactionSheet: View {
                 selectedCategoryId = tx.categoryId
                 merchantText = tx.merchant
                 noteText = tx.note
+                eventTagText = tx.eventTag
+                partnerCommentInput = tx.partnerComment
             }
         }
     }
@@ -525,8 +642,9 @@ private struct EditTransactionSheet: View {
     private func saveDetailsIfNeeded() {
         let cleanMerchant = merchantText.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanNote = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleanMerchant != tx.merchant || cleanNote != tx.note {
-            viewModel.updateTransactionDetails(for: tx, merchant: cleanMerchant, note: cleanNote)
+        let cleanTag = eventTagText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanMerchant != tx.merchant || cleanNote != tx.note || cleanTag != tx.eventTag || tx.needsReview {
+            viewModel.updateTransactionDetails(for: tx, merchant: cleanMerchant, note: cleanNote, eventTag: cleanTag)
             onChanged()
         }
     }
@@ -546,6 +664,7 @@ struct QuickAddTransactionSheet: View {
 
     @State private var merchant = ""
     @State private var note = ""
+    @State private var eventTag = ""
     @State private var amountString = ""
     @State private var type: TransactionType = .expense
     @State private var categoryId = "groceries"
@@ -658,6 +777,31 @@ struct QuickAddTransactionSheet: View {
                                         in: RoundedRectangle(cornerRadius: 7)
                                     )
                                     .foregroundStyle(active ? Color.white : Color.primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(BillCategory.presetEventTags, id: \.self) { tag in
+                            let active = eventTag == tag
+                            Button {
+                                focusedField = nil
+                                eventTag = active ? "" : tag
+                                keypadTick += 1
+                            } label: {
+                                Text("#\(tag)")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        active ? Color.orange : Color(.secondarySystemFill),
+                                        in: RoundedRectangle(cornerRadius: 6)
+                                    )
+                                    .foregroundStyle(active ? Color.white : Color.secondary)
                             }
                             .buttonStyle(.plain)
                         }
@@ -780,6 +924,7 @@ struct QuickAddTransactionSheet: View {
         viewModel.addManualTransaction(
             merchant: merchant,
             note: note,
+            eventTag: eventTag,
             amountYuan: parsedYuan,
             type: type,
             categoryId: categoryId,
@@ -806,5 +951,73 @@ struct QuickAddTransactionSheet: View {
         }
         if amountString.count >= 9 { return }
         amountString = (amountString == "0") ? key : amountString + key
+    }
+}
+
+
+private struct PendingReviewSheet: View {
+    @EnvironmentObject private var viewModel: AppViewModel
+    @Environment(\.dismiss) private var dismiss
+    let onChanged: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if viewModel.pendingReviewTransactions.isEmpty {
+                    ContentUnavailableView("全部已确认", systemImage: "checkmark.seal.fill", description: Text("当前没有待确认的自动账单"))
+                } else {
+                    ForEach(viewModel.pendingReviewTransactions) { tx in
+                        let isFamily = tx.ledgerId == DatabaseManager.familyLedgerID
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text(tx.merchant)
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Text(tx.formattedAmount)
+                                    .font(.subheadline.weight(.bold).monospacedDigit())
+                            }
+                            Text("\(BillCategory.find(tx.categoryId).name) · \(tx.paymentLabel) · \(isFamily ? "家庭账本" : "个人账本")")
+                                .font(.caption)
+                                .foregroundStyle(Color.secondary)
+                            HStack(spacing: 8) {
+                                Button("确认无误") {
+                                    viewModel.confirmReview(for: tx)
+                                    onChanged()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.teal)
+                                .font(.caption.weight(.semibold))
+
+                                Button(isFamily ? "切至个人" : "转入家庭") {
+                                    viewModel.toggleLedger(for: tx)
+                                    viewModel.confirmReview(for: tx)
+                                    onChanged()
+                                }
+                                .buttonStyle(.bordered)
+                                .font(.caption.weight(.semibold))
+
+                                Spacer()
+
+                                Button(role: .destructive) {
+                                    viewModel.deleteTransaction(tx)
+                                    onChanged()
+                                } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+            .navigationTitle("待确认账单")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
     }
 }

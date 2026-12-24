@@ -531,6 +531,58 @@
     text-overflow: ellipsis;
   }
 
+  .tx-ack {
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .event-pill {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--warn-soft);
+    color: var(--warn);
+    flex-shrink: 0;
+  }
+
+  .review-bar {
+    margin: 10px 14px 0;
+    padding: 9px 12px;
+    border-radius: 10px;
+    background: var(--warn-soft);
+    border: 1px solid #f5d08a;
+    color: var(--warn);
+    font-size: 12px;
+    font-weight: 600;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    cursor: pointer;
+  }
+
+  .health-box {
+    background: var(--bg-surface);
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 16px;
+  }
+
+  .health-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .health-chip {
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+
   .bills-pager-viewport {
     width: 100%;
     height: 100%;
@@ -1451,6 +1503,7 @@ const MEMBERS = {
 };
 
 const FAMILY_HEURISTICS = ['山姆', '盒马', '叮咚', '买菜', '永辉', '超市', '国家电网', '电费', '水费', '燃气', '物业', '宽带', '房贷', '宜家', '药房'];
+const PRESET_EVENT_TAGS = ['房子装修', '国庆旅游', '宝宝成长', '过年开销', '爱车养护'];
 const TRANSFER_KEYWORDS = ['提现', '零钱通转入', '余额宝转入', '余额宝转出', '信用卡还款', '花呗还款', '转入小荷包'];
 const REFUND_KEYWORDS = ['退款', '已退回', '退货'];
 
@@ -1476,11 +1529,32 @@ const SEED_SHARED_ACCOUNTS = [
 ];
 
 const nowSeed = Date.now();
+const SEED_RECURRING = [
+  { id: 'rec_1', name: '公积金房贷月供', amountCents: 350000, cycle: 'monthly', billingDay: 10, categoryId: 'housing', isDeleted: false, updatedAt: 1000 },
+  { id: 'rec_2', name: '小区物业 + 宽带', amountCents: 38000, cycle: 'monthly', billingDay: 26, categoryId: 'utilities', isDeleted: false, updatedAt: 1000 },
+  { id: 'rec_3', name: 'iCloud+ 家庭共享 200G', amountCents: 2100, cycle: 'monthly', billingDay: 15, categoryId: 'telecom', isDeleted: false, updatedAt: 1000 },
+  { id: 'rec_4', name: '山姆会员年费', amountCents: 26000, cycle: 'yearly', billingDay: 1, categoryId: 'groceries', isDeleted: false, updatedAt: 1000 }
+];
+
+const SEED_GOALS = [
+  { id: 'goal_1', name: '年底家庭存款 10 万', targetCents: 10000000, currentCents: 6450000, deadlineText: '2026年底', isDeleted: false, updatedAt: 1000 },
+  { id: 'goal_2', name: '国庆亲子旅行基金', targetCents: 1500000, currentCents: 820000, deadlineText: '2026年10月', isDeleted: false, updatedAt: 1000 }
+];
+
 const SEED_FAMILY_TXS = [
   {
     id: 'tx_1', ledger: 'family', accountId: 'acc_shared_pot', targetAccountId: null, type: 'expense', amountCents: 18640,
-    categoryId: 'groceries', merchant: '盒马鲜生', note: '周末买排骨、青菜和水果', occurredAt: nowSeed - 3600 * 1000 * 2,
+    categoryId: 'groceries', merchant: '盒马鲜生', note: '周末买排骨、青菜和水果', eventTag: '宝宝成长',
+    partnerAckBy: '陈默', partnerComment: '辛苦啦', needsReview: false,
+    occurredAt: nowSeed - 3600 * 1000 * 2,
     paidBy: 'spouse', paymentLabel: '支付宝小荷包', fingerprint: 'seed_1', isDeleted: false, updatedAt: nowSeed - 3600 * 1000 * 2
+  },
+  {
+    id: 'tx_review_demo', ledger: 'family', accountId: 'acc_shared_kin', targetAccountId: null, type: 'expense', amountCents: 8990,
+    categoryId: 'other_expense', merchant: '某生活百货小店', note: '自动截屏识别，待确认分类', eventTag: '',
+    partnerAckBy: '', partnerComment: '', needsReview: true,
+    occurredAt: nowSeed - 3600 * 1000 * 4,
+    paidBy: 'me', paymentLabel: '微信亲属卡', fingerprint: 'seed_rev_1', isDeleted: false, updatedAt: nowSeed - 3600 * 1000 * 4
   },
   {
     id: 'tx_2', ledger: 'family', accountId: 'acc_shared_debit', targetAccountId: null, type: 'expense', amountCents: 350000,
@@ -1533,6 +1607,8 @@ function makePhoneDB(who) {
     lastSyncAt: '已同步',
     accounts: [...deepCopy(SEED_SHARED_ACCOUNTS), ...privateAccounts],
     transactions: [...deepCopy(SEED_FAMILY_TXS), spousePrivatePaidFamily, ...personalTx],
+    recurringItems: deepCopy(SEED_RECURRING),
+    savingsGoals: deepCopy(SEED_GOALS),
     merchantRules: [
       { key: '盒马鲜生', categoryId: 'groceries', ledger: 'family', hits: 4 },
       { key: '瑞幸咖啡', categoryId: 'dining', ledger: 'personal', hits: 3 }
@@ -1565,6 +1641,8 @@ const state = {
       }
     ],
     familyBudgetCents: 800000,
+    recurringItems: deepCopy(SEED_RECURRING),
+    savingsGoals: deepCopy(SEED_GOALS),
     version: 1
   },
   snippetTimer: null,
@@ -1790,7 +1868,9 @@ function makeSanitizedPacket(who) {
     familyCode: state.cloudConfig.familyCode,
     sharedAccounts,
     familyTransactions,
-    familyBudgetCents: db.familyBudgetCents
+    familyBudgetCents: db.familyBudgetCents,
+    recurringItems: deepCopy(db.recurringItems || []),
+    savingsGoals: deepCopy(db.savingsGoals || [])
   };
 }
 
@@ -1844,6 +1924,16 @@ function applyRemotePacketToPhone(who, packet) {
   if (packet.familyBudgetCents && packet.familyBudgetCents !== db.familyBudgetCents) {
     db.familyBudgetCents = packet.familyBudgetCents;
   }
+  for (const item of packet.recurringItems || []) {
+    const idx = db.recurringItems.findIndex(r => r.id === item.id);
+    if (idx === -1) { db.recurringItems.push(deepCopy(item)); merged += 1; }
+    else if ((item.updatedAt || 0) > (db.recurringItems[idx].updatedAt || 0)) { db.recurringItems[idx] = deepCopy(item); merged += 1; }
+  }
+  for (const g of packet.savingsGoals || []) {
+    const idx = db.savingsGoals.findIndex(x => x.id === g.id);
+    if (idx === -1) { db.savingsGoals.push(deepCopy(g)); merged += 1; }
+    else if ((g.updatedAt || 0) > (db.savingsGoals[idx].updatedAt || 0)) { db.savingsGoals[idx] = deepCopy(g); merged += 1; }
+  }
   return merged;
 }
 
@@ -1887,6 +1977,8 @@ async function syncPhone(who, reason = '自动同步') {
 
   state.cloudRoom.sharedAccounts = mergeByIdLWW(state.cloudRoom.sharedAccounts, outgoing.sharedAccounts);
   state.cloudRoom.familyTransactions = mergeByIdLWW(state.cloudRoom.familyTransactions, outgoing.familyTransactions);
+  state.cloudRoom.recurringItems = mergeByIdLWW(state.cloudRoom.recurringItems || [], outgoing.recurringItems || []);
+  state.cloudRoom.savingsGoals = mergeByIdLWW(state.cloudRoom.savingsGoals || [], outgoing.savingsGoals || []);
   state.cloudRoom.familyBudgetCents = outgoing.familyBudgetCents;
   state.cloudRoom.version += 1;
 
@@ -2126,6 +2218,10 @@ function renderBillsForScope(targetScope) {
         </div>
       ` : ''}
     </div>
+    ${(() => {
+      const pending = currentPhone().transactions.filter(t => !t.isDeleted && t.needsReview);
+      return pending.length ? `<div class="review-bar" onclick="openPendingReviewSheet()"><span>有 ${pending.length} 笔自动账单待确认 · 点此 5 秒清零</span><span>去确认 ›</span></div>` : '';
+    })()}
   `;
 
   if (!list.length) {
@@ -2168,9 +2264,11 @@ function renderBillsForScope(targetScope) {
                     <div class="tx-title-row">
                       <span class="tx-merchant">${tx.merchant}</span>
                       ${payerTag}
+                      ${tx.eventTag ? `<span class="event-pill">#${tx.eventTag}</span>` : ''}
                     </div>
                     <div class="tx-sub">${ledgerNote}${cat.name} · ${tx.paymentLabel}</div>
                     ${tx.note ? `<div class="tx-note">备注：${tx.note}</div>` : ''}
+                    ${tx.partnerAckBy ? `<div class="tx-ack">👍 ${tx.partnerAckBy}已阅${tx.partnerComment ? ' · ' + tx.partnerComment : ''}</div>` : ''}
                   </div>
                   <div class="tx-amount ${tx.type}">
                     ${sign}${fmtMoney(tx.amountCents)}
@@ -2413,6 +2511,32 @@ function renderAccounts() {
     </div>
 
     <div class="section-label">
+      <span>家庭目标存钱罐（双方共同进度）</span>
+      <button class="btn" style="height:24px;padding:0 8px;font-size:11px" onclick="openAddGoalSheet()">+ 新目标</button>
+    </div>
+    <div class="tx-list">
+      ${(currentPhone().savingsGoals || []).filter(g => !g.isDeleted).map(g => {
+        const pct = g.targetCents > 0 ? Math.min(100, Math.round((g.currentCents / g.targetCents) * 100)) : 0;
+        return `
+          <div class="stat-row">
+            <div class="stat-top" style="align-items:center">
+              <div>
+                <strong>${g.name}</strong>
+                ${g.deadlineText ? `<span style="font-size:11px;color:var(--text-muted);margin-left:6px">${g.deadlineText}</span>` : ''}
+              </div>
+              <button class="btn btn-primary" style="height:26px;padding:0 9px;font-size:11px" onclick="contributeGoalQuick('${g.id}')">+ 存一笔</button>
+            </div>
+            <div class="progress-track" style="margin-bottom:5px"><div class="progress-fill" style="width:${pct}%"></div></div>
+            <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-secondary)">
+              <span>已存 ${fmtMoney(g.currentCents)}</span>
+              <span>目标 ${fmtMoney(g.targetCents)} · ${pct}%</span>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+
+    <div class="section-label">
       <span>家庭共享账户（4G/5G 云同步）</span>
       <span class="pill pill-teal">${currentPhone().online ? '已同步' : '离线暂存'}</span>
     </div>
@@ -2447,7 +2571,21 @@ function renderAccounts() {
 }
 
 function renderStats() {
+  const db = currentPhone();
   const expenses = visibleTransactions().filter(t => t.type === 'expense');
+  const famExp = db.transactions.filter(t => !t.isDeleted && t.ledger === 'family' && t.type === 'expense').reduce((s, t) => s + t.amountCents, 0);
+  const recs = (db.recurringItems || []).filter(r => !r.isDeleted);
+  const monthlyFixed = recs.reduce((s, r) => s + (r.cycle === 'yearly' ? Math.round(r.amountCents / 12) : r.amountCents), 0);
+  const dailyRemain = Math.max(0, Math.round((db.familyBudgetCents - famExp) / 10));
+
+  const tagMap = new Map();
+  for (const tx of db.transactions.filter(t => !t.isDeleted && t.eventTag)) {
+    const prev = tagMap.get(tx.eventTag) || { cents: 0, count: 0 };
+    if (tx.type === 'expense') prev.cents += tx.amountCents;
+    prev.count += 1;
+    tagMap.set(tx.eventTag, prev);
+  }
+  const tagRows = [...tagMap.entries()].sort((a, b) => b[1].cents - a[1].cents);
   const total = Math.max(expenses.reduce((s, t) => s + t.amountCents, 0), 1);
 
   const byCat = new Map();
@@ -2461,6 +2599,54 @@ function renderStats() {
   const memberRows = [...byMember.entries()].sort((a, b) => b[1] - a[1]);
 
   return `
+    <div class="section-label"><span>本月家庭财务体检</span><span class="pill pill-teal">纯端侧分析</span></div>
+    <div class="health-box">
+      <div style="font-size:13px;font-weight:700">家庭预算健康，剩余日均可花 ${fmtMoney(dailyRemain)}</div>
+      <div class="health-grid">
+        <div class="health-chip">
+          <div class="metric-label">每月躺着固定花</div>
+          <div style="font-size:15px;font-weight:700;color:var(--warn)">${fmtMoney(monthlyFixed)}</div>
+        </div>
+        <div class="health-chip">
+          <div class="metric-label">固定开支占预算</div>
+          <div style="font-size:15px;font-weight:700;color:var(--accent)">${Math.round((monthlyFixed / Math.max(1, db.familyBudgetCents)) * 100)}%</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section-label"><span>家庭隐形固定支出 / 订阅雷达</span><span>月均 ${fmtMoney(monthlyFixed)}</span></div>
+    <div class="tx-list">
+      ${recs.map(r => {
+        const monthlyEq = r.cycle === 'yearly' ? Math.round(r.amountCents / 12) : r.amountCents;
+        const dueSoon = r.billingDay >= 24 && r.billingDay <= 27;
+        return `
+          <div class="acc-row">
+            <div>
+              <div class="acc-name">${r.name} ${dueSoon ? '<span class="pill pill-warn">即将扣款</span>' : ''}</div>
+              <div class="acc-keywords">${r.cycle === 'yearly' ? '每年' : '每月'}${r.billingDay}日 · 折合月均 ${fmtMoney(monthlyEq)}</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <span class="acc-balance" style="font-size:13px">${fmtMoney(r.amountCents)}</span>
+              <button class="btn" style="height:26px;padding:0 8px;font-size:11px" onclick="recordRecurringQuick('${r.id}')">入账</button>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+
+    <div class="section-label"><span>家庭专项事件账本（跨月汇总）</span></div>
+    <div class="tx-list">
+      ${tagRows.length ? tagRows.map(([tag, info]) => `
+        <div class="acc-row">
+          <div>
+            <div class="acc-name" style="color:var(--accent)">#${tag}</div>
+            <div class="acc-keywords">跨月累计 ${info.count} 笔</div>
+          </div>
+          <span class="acc-balance">${fmtMoney(info.cents)}</span>
+        </div>
+      `).join('') : '<div class="empty-state" style="padding:18px">编辑账单打上 #房子装修 / #国庆旅游 即可汇总</div>'}
+    </div>
+
     <div class="section-label"><span>分类支出占比</span><span>共 ${fmtMoney(expenses.reduce((s, t) => s + t.amountCents, 0))}</span></div>
     <div class="tx-list">
       ${catRows.length ? catRows.map(([cid, sum]) => {
@@ -2509,6 +2695,17 @@ function renderAuto() {
           <div class="acc-keywords">支持轻点背面截屏、银行短信/邮件、Apple Pay 无感与引擎自检</div>
         </div>
         <button class="btn btn-primary" onclick="event.stopPropagation();openShortcutWizardSheet()">一键配置</button>
+      </div>
+    </div>
+
+    <div class="section-label"><span>月末官方账单查漏去重</span><span class="pill pill-gray">微信/支付宝 CSV</span></div>
+    <div class="tx-list">
+      <div class="acc-row">
+        <div>
+          <div class="acc-name">导入官方 CSV 自动比对去重</div>
+          <div class="acc-keywords" id="csvStatusHint">跳过已记重复账目，只补录漏网之鱼</div>
+        </div>
+        <button class="btn btn-primary" onclick="runDemoCSVReconcile()">一键查漏</button>
       </div>
     </div>
 
@@ -3005,6 +3202,22 @@ function openEditTx(txId) {
       <input class="input" id="editNoteInput" placeholder="如：周末买菜、给爸妈买水果" value="${tx.note || ''}" />
     </div>
     <div class="field">
+      <label>家庭专项事件标签（跨月统计）</label>
+      <input class="input" id="editEventTagInput" style="margin-bottom:6px" placeholder="如：房子装修、国庆旅游、宝宝成长" value="${tx.eventTag || ''}" />
+      <div class="cat-chips">
+        ${PRESET_EVENT_TAGS.map(t => `<button class="cat-chip ${tx.eventTag === t ? 'active' : ''}" onclick="document.getElementById('editEventTagInput').value='${t}'">#${t}</button>`).join('')}
+      </div>
+    </div>
+    ${tx.ledger === 'family' ? `
+      <div class="field">
+        <label>双人轻互动（给另一半点赞已阅或留句话）</label>
+        <div style="display:flex;gap:6px">
+          <input class="input" id="editPartnerComment" placeholder="如：辛苦啦、这顿很划算" value="${tx.partnerComment || ''}" />
+          <button class="btn btn-primary" onclick="ackTxFromSheet('${tx.id}')">👍 已阅</button>
+        </div>
+      </div>
+    ` : ''}
+    <div class="field">
       <label>归属账本</label>
       <div style="display:flex;gap:8px">
         <button class="btn ${tx.ledger === 'family' ? 'btn-primary' : ''}" style="flex:1" onclick="editTxLedger('${tx.id}','family')">家庭共同账本</button>
@@ -3030,12 +3243,158 @@ function saveEditTxDetails(txId) {
   if (!tx) return;
   const m = document.getElementById('editMerchantInput')?.value.trim();
   const n = document.getElementById('editNoteInput')?.value.trim() || '';
+  const tag = document.getElementById('editEventTagInput')?.value.trim() || '';
   if (m) tx.merchant = m;
   tx.note = n;
+  tx.eventTag = tag;
+  tx.needsReview = false;
   tx.updatedAt = Date.now();
-  if (tx.ledger === 'family') syncCurrentPhone('修改备注');
+  if (tx.ledger === 'family') syncCurrentPhone('更新账单详情');
   closeSheet();
   render();
+}
+
+function ackTxFromSheet(txId) {
+  const tx = currentPhone().transactions.find(t => t.id === txId);
+  if (!tx) return;
+  tx.partnerAckBy = MEMBERS[state.perspective].name;
+  tx.partnerComment = (document.getElementById('editPartnerComment')?.value || '').trim();
+  tx.updatedAt = Date.now();
+  syncCurrentPhone('伴侣已阅互动');
+  closeSheet();
+  render();
+}
+
+function openPendingReviewSheet() {
+  const list = currentPhone().transactions.filter(t => !t.isDeleted && t.needsReview);
+  openSheet(`
+    <div class="sheet-head">
+      <div class="sheet-title">待确认账单（${list.length} 笔）</div>
+      <button class="btn" onclick="closeSheet()">完成</button>
+    </div>
+    ${list.length ? list.map(tx => `
+      <div class="trace-item" style="margin-bottom:8px">
+        <div style="display:flex;justify-content:space-between;font-weight:700;margin-bottom:4px">
+          <span>${tx.merchant}</span>
+          <span>${fmtMoney(tx.amountCents)}</span>
+        </div>
+        <div style="font-size:11px;color:var(--text-secondary);margin-bottom:8px">${getCat(tx.categoryId).name} · ${tx.paymentLabel} · ${tx.ledger === 'family' ? '家庭' : '个人'}</div>
+        <div style="display:flex;gap:6px">
+          <button class="btn btn-primary" onclick="confirmPendingTx('${tx.id}')">确认无误</button>
+          <button class="btn" onclick="openEditTx('${tx.id}')">改分类/备注</button>
+          <button class="btn btn-danger" onclick="deleteTx('${tx.id}')">删除</button>
+        </div>
+      </div>
+    `).join('') : '<div class="empty-state">全部已确认</div>'}
+  `);
+}
+
+function confirmPendingTx(txId) {
+  const tx = currentPhone().transactions.find(t => t.id === txId);
+  if (!tx) return;
+  tx.needsReview = false;
+  tx.updatedAt = Date.now();
+  if (tx.ledger === 'family') syncCurrentPhone('确认账单');
+  render();
+  openPendingReviewSheet();
+}
+
+function recordRecurringQuick(recId) {
+  const db = currentPhone();
+  const item = db.recurringItems.find(r => r.id === recId);
+  if (!item) return;
+  const now = Date.now();
+  const tx = {
+    id: 'tx_' + Math.random().toString(36).slice(2, 9),
+    ledger: 'family',
+    accountId: 'acc_shared_debit',
+    targetAccountId: null,
+    type: 'expense',
+    amountCents: item.amountCents,
+    categoryId: item.categoryId,
+    merchant: item.name,
+    note: '固定支出雷达一键入账',
+    eventTag: '',
+    partnerAckBy: '',
+    partnerComment: '',
+    needsReview: false,
+    occurredAt: now,
+    paidBy: state.perspective,
+    paymentLabel: '家庭储蓄卡(6019)',
+    fingerprint: 'rec_' + now,
+    isDeleted: false,
+    updatedAt: now
+  };
+  db.transactions.unshift(tx);
+  syncCurrentPhone('固定支出入账');
+  render();
+}
+
+function openAddGoalSheet() {
+  openSheet(`
+    <div class="sheet-head">
+      <div class="sheet-title">新建家庭目标存钱罐</div>
+      <button class="btn" onclick="closeSheet()">取消</button>
+    </div>
+    <div class="field"><label>目标名称</label><input class="input" id="gName" placeholder="如：换车基金 / 宝宝教育金" /></div>
+    <div class="field"><label>目标金额（元）</label><input class="input" id="gTarget" type="number" value="50000" /></div>
+    <div class="field"><label>当前已存（元）</label><input class="input" id="gInit" type="number" value="5000" /></div>
+    <div class="field"><label>预期时间</label><input class="input" id="gDue" placeholder="如：2027年底" /></div>
+    <button class="btn btn-primary" style="width:100%" onclick="saveNewGoal()">创建目标</button>
+  `);
+}
+
+function saveNewGoal() {
+  const name = (document.getElementById('gName')?.value || '').trim();
+  const target = parseFloat(document.getElementById('gTarget')?.value) || 0;
+  const initVal = parseFloat(document.getElementById('gInit')?.value) || 0;
+  const due = (document.getElementById('gDue')?.value || '').trim();
+  if (!name || target <= 0) return;
+  currentPhone().savingsGoals.unshift({
+    id: 'goal_' + Math.random().toString(36).slice(2, 8),
+    name, targetCents: Math.round(target * 100), currentCents: Math.round(initVal * 100),
+    deadlineText: due, isDeleted: false, updatedAt: Date.now()
+  });
+  syncCurrentPhone('新增家庭目标');
+  closeSheet();
+  render();
+}
+
+function contributeGoalQuick(goalId) {
+  const g = currentPhone().savingsGoals.find(x => x.id === goalId);
+  if (!g) return;
+  g.currentCents += 100000; // +¥1,000 quick demo contribution
+  g.updatedAt = Date.now();
+  syncCurrentPhone(`向「${g.name}」存入 ¥1,000`);
+  render();
+}
+
+function runDemoCSVReconcile() {
+  const db = currentPhone();
+  const csvRows = [
+    { merchant: '盒马鲜生', amountCents: 18640, cat: 'groceries', pay: '支付宝小荷包', note: '已存在应去重' },
+    { merchant: '菜鸟驿站寄件', amountCents: 1200, cat: 'shopping', pay: '微信零钱', note: '官方账单查漏补录' },
+    { merchant: '美团单车月卡', amountCents: 1680, cat: 'transport', pay: '支付宝小荷包', note: '官方账单查漏补录' }
+  ];
+  let dupCount = 0, addedCount = 0;
+  for (const r of csvRows) {
+    const exists = db.transactions.some(t => !t.isDeleted && t.amountCents === r.amountCents && t.merchant === r.merchant);
+    if (exists) { dupCount += 1; continue; }
+    const now = Date.now();
+    db.transactions.unshift({
+      id: 'csv_' + Math.random().toString(36).slice(2, 8),
+      ledger: r.pay.includes('小荷包') ? 'family' : 'personal',
+      accountId: r.pay.includes('小荷包') ? 'acc_shared_pot' : null,
+      targetAccountId: null, type: 'expense', amountCents: r.amountCents, categoryId: r.cat,
+      merchant: r.merchant, note: r.note, eventTag: '', partnerAckBy: '', partnerComment: '', needsReview: false,
+      occurredAt: now, paidBy: state.perspective, paymentLabel: r.pay, fingerprint: 'csv_' + now, isDeleted: false, updatedAt: now
+    });
+    addedCount += 1;
+  }
+  if (addedCount > 0) syncCurrentPhone('官方账单补录');
+  render();
+  const hint = document.getElementById('csvStatusHint');
+  if (hint) hint.textContent = `支付宝/微信账单：共 3 笔 · 自动去重 ${dupCount} 笔 · 补录漏单 ${addedCount} 笔`;
 }
 
 function editTxLedger(txId, ledger) {

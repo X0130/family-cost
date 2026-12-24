@@ -43,6 +43,18 @@ enum TransactionType: String, Codable, DatabaseValueConvertible, CaseIterable {
     }
 }
 
+enum RecurringCycle: String, Codable, DatabaseValueConvertible, CaseIterable {
+    case monthly
+    case yearly
+
+    var displayName: String {
+        switch self {
+        case .monthly: return "每月"
+        case .yearly: return "每年"
+        }
+    }
+}
+
 enum ViewScope: String, CaseIterable, Identifiable {
     case family = "家庭"
     case personal = "我的"
@@ -130,6 +142,10 @@ struct TransactionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
     var fingerprint: String
     var isDeleted: Bool
     var movedOutOfFamilyAt: Int64?
+    var eventTag: String
+    var partnerAckBy: String
+    var partnerComment: String
+    var needsReview: Bool
     var updatedAt: Int64
 
     enum CodingKeys: String, CodingKey {
@@ -148,7 +164,82 @@ struct TransactionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
         case fingerprint
         case isDeleted = "is_deleted"
         case movedOutOfFamilyAt = "moved_out_of_family_at"
+        case eventTag = "event_tag"
+        case partnerAckBy = "partner_ack_by"
+        case partnerComment = "partner_comment"
+        case needsReview = "needs_review"
         case updatedAt = "updated_at"
+    }
+
+    init(
+        id: String,
+        ledgerId: String,
+        accountId: String?,
+        targetAccountId: String?,
+        type: TransactionType,
+        amountCents: Int,
+        categoryId: String,
+        merchant: String,
+        note: String,
+        occurredAt: Int64,
+        paidByMemberId: String,
+        paidByName: String,
+        paymentLabel: String,
+        fingerprint: String,
+        isDeleted: Bool,
+        movedOutOfFamilyAt: Int64? = nil,
+        eventTag: String = "",
+        partnerAckBy: String = "",
+        partnerComment: String = "",
+        needsReview: Bool = false,
+        updatedAt: Int64
+    ) {
+        self.id = id
+        self.ledgerId = ledgerId
+        self.accountId = accountId
+        self.targetAccountId = targetAccountId
+        self.type = type
+        self.amountCents = amountCents
+        self.categoryId = categoryId
+        self.merchant = merchant
+        self.note = note
+        self.occurredAt = occurredAt
+        self.paidByMemberId = paidByMemberId
+        self.paidByName = paidByName
+        self.paymentLabel = paymentLabel
+        self.fingerprint = fingerprint
+        self.isDeleted = isDeleted
+        self.movedOutOfFamilyAt = movedOutOfFamilyAt
+        self.eventTag = eventTag
+        self.partnerAckBy = partnerAckBy
+        self.partnerComment = partnerComment
+        self.needsReview = needsReview
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        ledgerId = try c.decode(String.self, forKey: .ledgerId)
+        accountId = try c.decodeIfPresent(String.self, forKey: .accountId)
+        targetAccountId = try c.decodeIfPresent(String.self, forKey: .targetAccountId)
+        type = try c.decode(TransactionType.self, forKey: .type)
+        amountCents = try c.decode(Int.self, forKey: .amountCents)
+        categoryId = try c.decode(String.self, forKey: .categoryId)
+        merchant = try c.decode(String.self, forKey: .merchant)
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        occurredAt = try c.decode(Int64.self, forKey: .occurredAt)
+        paidByMemberId = try c.decode(String.self, forKey: .paidByMemberId)
+        paidByName = try c.decode(String.self, forKey: .paidByName)
+        paymentLabel = try c.decode(String.self, forKey: .paymentLabel)
+        fingerprint = try c.decode(String.self, forKey: .fingerprint)
+        isDeleted = try c.decodeIfPresent(Bool.self, forKey: .isDeleted) ?? false
+        movedOutOfFamilyAt = try c.decodeIfPresent(Int64.self, forKey: .movedOutOfFamilyAt)
+        eventTag = try c.decodeIfPresent(String.self, forKey: .eventTag) ?? ""
+        partnerAckBy = try c.decodeIfPresent(String.self, forKey: .partnerAckBy) ?? ""
+        partnerComment = try c.decodeIfPresent(String.self, forKey: .partnerComment) ?? ""
+        needsReview = try c.decodeIfPresent(Bool.self, forKey: .needsReview) ?? false
+        updatedAt = try c.decode(Int64.self, forKey: .updatedAt)
     }
 
     var occurredDate: Date {
@@ -158,6 +249,99 @@ struct TransactionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
     var formattedAmount: String {
         MoneyFormat.yuan(fromCents: amountCents)
     }
+}
+
+struct RecurringItem: Codable, FetchableRecord, PersistableRecord, Identifiable, Hashable {
+    static let databaseTableName = "recurring_items"
+
+    var id: String
+    var name: String
+    var amountCents: Int
+    var cycle: RecurringCycle
+    var billingDay: Int // 1...31
+    var categoryId: String
+    var ownerName: String
+    var isDeleted: Bool
+    var updatedAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, cycle
+        case amountCents = "amount_cents"
+        case billingDay = "billing_day"
+        case categoryId = "category_id"
+        case ownerName = "owner_name"
+        case isDeleted = "is_deleted"
+        case updatedAt = "updated_at"
+    }
+
+    var monthlyEquivalentCents: Int {
+        cycle == .monthly ? amountCents : Int((Double(amountCents) / 12.0).rounded())
+    }
+
+    /// Days until the next billing date (0 means due today).
+    func daysUntilNextDue(from now: Date = Date()) -> Int {
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: now)
+        let comps = cal.dateComponents([.year, .month, .day], from: todayStart)
+        let currentDay = comps.day ?? 1
+        let clampedDay = min(max(billingDay, 1), 28)
+
+        if clampedDay >= currentDay {
+            return clampedDay - currentDay
+        }
+        guard let nextMonth = cal.date(byAdding: .month, value: 1, to: todayStart),
+              let nextDue = cal.date(from: DateComponents(
+                year: cal.component(.year, from: nextMonth),
+                month: cal.component(.month, from: nextMonth),
+                day: clampedDay
+              )) else {
+            return 30
+        }
+        return cal.dateComponents([.day], from: todayStart, to: nextDue).day ?? 30
+    }
+}
+
+struct SavingsGoal: Codable, FetchableRecord, PersistableRecord, Identifiable, Hashable {
+    static let databaseTableName = "savings_goals"
+
+    var id: String
+    var name: String
+    var targetCents: Int
+    var currentCents: Int
+    var deadlineText: String
+    var isDeleted: Bool
+    var updatedAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case id, name
+        case targetCents = "target_cents"
+        case currentCents = "current_cents"
+        case deadlineText = "deadline_text"
+        case isDeleted = "is_deleted"
+        case updatedAt = "updated_at"
+    }
+
+    var progress: Double {
+        guard targetCents > 0 else { return 0 }
+        return min(Double(currentCents) / Double(targetCents), 1.0)
+    }
+}
+
+struct EventTagSummary: Identifiable, Hashable {
+    var id: String { tag }
+    let tag: String
+    let totalExpenseCents: Int
+    let count: Int
+}
+
+struct FamilyHealthInsight {
+    let thisMonthExpenseCents: Int
+    let lastMonthExpenseCents: Int
+    let fixedMonthlyCents: Int
+    let dailyRemainingCents: Int
+    let topCategoryName: String
+    let topCategoryCents: Int
+    let summaryHeadline: String
 }
 
 struct MerchantRule: Codable, FetchableRecord, PersistableRecord, Identifiable, Hashable {
@@ -208,6 +392,10 @@ struct BillCategory: Identifiable, Hashable {
         BillCategory(id: "refund", name: "退款冲销", symbol: "arrow.uturn.backward.circle", type: .refund)
     ]
 
+    static let presetEventTags: [String] = [
+        "房子装修", "国庆旅游", "宝宝成长", "过年开销", "爱车养护", "宠物专项"
+    ]
+
     static func find(_ id: String) -> BillCategory {
         all.first(where: { $0.id == id }) ?? all[9]
     }
@@ -231,6 +419,8 @@ struct FamilySyncPacket: Codable {
     let familyTransactions: [TransactionRecord]
     let familyBudgetCents: Int
     var familyBudgetUpdatedAt: Int64? = nil
+    var recurringItems: [RecurringItem]? = nil
+    var savingsGoals: [SavingsGoal]? = nil
 }
 
 struct FullBackupArchive: Codable {
@@ -241,6 +431,8 @@ struct FullBackupArchive: Codable {
     let accounts: [Account]
     let transactions: [TransactionRecord]
     let merchantRules: [MerchantRule]
+    var recurringItems: [RecurringItem]? = nil
+    var savingsGoals: [SavingsGoal]? = nil
     let remoteProvider: String
     let remoteEndpointURL: String
     let remoteApiKey: String

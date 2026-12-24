@@ -124,6 +124,37 @@ final class DatabaseManager {
                 t.add(column: "moved_out_of_family_at", .integer)
             }
         }
+
+        migrator.registerMigration("v3_family_features") { db in
+            try db.alter(table: "transactions") { t in
+                t.add(column: "event_tag", .text).notNull().defaults(to: "")
+                t.add(column: "partner_ack_by", .text).notNull().defaults(to: "")
+                t.add(column: "partner_comment", .text).notNull().defaults(to: "")
+                t.add(column: "needs_review", .boolean).notNull().defaults(to: false)
+            }
+
+            try db.create(table: "recurring_items") { t in
+                t.column("id", .text).primaryKey()
+                t.column("name", .text).notNull()
+                t.column("amount_cents", .integer).notNull()
+                t.column("cycle", .text).notNull()
+                t.column("billing_day", .integer).notNull().defaults(to: 1)
+                t.column("category_id", .text).notNull()
+                t.column("owner_name", .text).notNull()
+                t.column("is_deleted", .boolean).notNull().defaults(to: false)
+                t.column("updated_at", .integer).notNull()
+            }
+
+            try db.create(table: "savings_goals") { t in
+                t.column("id", .text).primaryKey()
+                t.column("name", .text).notNull()
+                t.column("target_cents", .integer).notNull()
+                t.column("current_cents", .integer).notNull().defaults(to: 0)
+                t.column("deadline_text", .text).notNull().defaults(to: "")
+                t.column("is_deleted", .boolean).notNull().defaults(to: false)
+                t.column("updated_at", .integer).notNull()
+            }
+        }
         return migrator
     }
 
@@ -309,6 +340,61 @@ final class DatabaseManager {
         }
     }
 
+    func fetchRecurringItems() throws -> [RecurringItem] {
+        try dbPool.read { db in
+            try RecurringItem
+                .filter(Column("is_deleted") == false)
+                .order(Column("billing_day").asc)
+                .fetchAll(db)
+        }
+    }
+
+    func fetchSavingsGoals() throws -> [SavingsGoal] {
+        try dbPool.read { db in
+            try SavingsGoal
+                .filter(Column("is_deleted") == false)
+                .order(Column("updated_at").desc)
+                .fetchAll(db)
+        }
+    }
+
+    func fetchPendingReviewTransactions() throws -> [TransactionRecord] {
+        try dbPool.read { db in
+            try TransactionRecord
+                .filter(Column("is_deleted") == false && Column("needs_review") == true)
+                .order(Column("occurred_at").desc)
+                .fetchAll(db)
+        }
+    }
+
+    /// Cross-month aggregation of all family/personal bills carrying an event tag (e.g. 房子装修, 国庆旅游).
+    func fetchEventTagSummaries() throws -> [EventTagSummary] {
+        try dbPool.read { db in
+            let txs = try TransactionRecord
+                .filter(Column("is_deleted") == false && Column("event_tag") != "")
+                .fetchAll(db)
+            let grouped = Dictionary(grouping: txs, by: .eventTag)
+            return grouped.map { tag, list in
+                let exp = list.filter { $0.type == .expense }.reduce(0) { $0 + $1.amountCents }
+                let ref = list.filter { $0.type == .refund }.reduce(0) { $0 + $1.amountCents }
+                return EventTagSummary(tag: tag, totalExpenseCents: max(0, exp - ref), count: list.count)
+            }
+            .sorted { $0.totalExpenseCents > $1.totalExpenseCents }
+        }
+    }
+
+    /// Checks whether a transaction with same amount already exists within ±windowSeconds (used by CSV dedup).
+    func hasDuplicateTransaction(amountCents: Int, occurredAt: Int64, windowSeconds: Int64 = 600) throws -> Bool {
+        try dbPool.read { db in
+            let count = try TransactionRecord
+                .filter(Column("is_deleted") == false)
+                .filter(Column("amount_cents") == amountCents)
+                .filter(Column("occurred_at") >= occurredAt - windowSeconds && Column("occurred_at") <= occurredAt + windowSeconds)
+                .fetchCount(db)
+            return count > 0
+        }
+    }
+
     // MARK: - Mutations
 
     /// Inserts a transaction with 3-minute fingerprint deduplication.
@@ -363,7 +449,7 @@ final class DatabaseManager {
         }
     }
 
-    func updateTransactionDetails(id: String, merchant: String, note: String) throws -> TransactionRecord? {
+    func updateTransactionDetails(id: String, merchant: String, note: String, eventTag: String? = nil) throws -> TransactionRecord? {
         let now = Int64(Date().timeIntervalSince1970)
         return try dbPool.write { db in
             guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
@@ -372,9 +458,78 @@ final class DatabaseManager {
                 tx.merchant = trimmedMerchant
             }
             tx.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let eventTag {
+                tx.eventTag = eventTag.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            tx.needsReview = false
             tx.updatedAt = now
             try tx.update(db)
             return tx
+        }
+    }
+
+    func acknowledgeTransaction(id: String, memberName: String, comment: String) throws -> TransactionRecord? {
+        let now = Int64(Date().timeIntervalSince1970)
+        return try dbPool.write { db in
+            guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
+            tx.partnerAckBy = memberName
+            tx.partnerComment = comment.trimmingCharacters(in: .whitespacesAndNewlines)
+            tx.updatedAt = now
+            try tx.update(db)
+            return tx
+        }
+    }
+
+    func confirmTransactionReview(id: String) throws -> TransactionRecord? {
+        let now = Int64(Date().timeIntervalSince1970)
+        return try dbPool.write { db in
+            guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
+            tx.needsReview = false
+            tx.updatedAt = now
+            try tx.update(db)
+            return tx
+        }
+    }
+
+    func saveRecurringItem(_ item: RecurringItem) throws {
+        try dbPool.write { db in
+            try item.save(db)
+        }
+    }
+
+    func softDeleteRecurringItem(id: String) throws {
+        let now = Int64(Date().timeIntervalSince1970)
+        try dbPool.write { db in
+            guard var item = try RecurringItem.fetchOne(db, key: id) else { return }
+            item.isDeleted = true
+            item.updatedAt = now
+            try item.update(db)
+        }
+    }
+
+    func saveSavingsGoal(_ goal: SavingsGoal) throws {
+        try dbPool.write { db in
+            try goal.save(db)
+        }
+    }
+
+    func contributeToSavingsGoal(id: String, deltaCents: Int) throws {
+        let now = Int64(Date().timeIntervalSince1970)
+        try dbPool.write { db in
+            guard var goal = try SavingsGoal.fetchOne(db, key: id) else { return }
+            goal.currentCents = max(0, goal.currentCents + deltaCents)
+            goal.updatedAt = now
+            try goal.update(db)
+        }
+    }
+
+    func softDeleteSavingsGoal(id: String) throws {
+        let now = Int64(Date().timeIntervalSince1970)
+        try dbPool.write { db in
+            guard var goal = try SavingsGoal.fetchOne(db, key: id) else { return }
+            goal.isDeleted = true
+            goal.updatedAt = now
+            try goal.update(db)
         }
     }
 
@@ -464,13 +619,17 @@ final class DatabaseManager {
                     return sanitized
                 }
             let familyLedger = try Ledger.fetchOne(db, key: Self.familyLedgerID)
+            let recurring = try RecurringItem.fetchAll(db)
+            let goals = try SavingsGoal.fetchAll(db)
             return FamilySyncPacket(
                 senderMemberId: currentMemberId,
                 senderName: currentMemberName,
                 sharedAccounts: sharedAccounts,
                 familyTransactions: familyTxs,
                 familyBudgetCents: familyLedger?.monthlyBudgetCents ?? 800_000,
-                familyBudgetUpdatedAt: familyLedger?.updatedAt ?? 1
+                familyBudgetUpdatedAt: familyLedger?.updatedAt ?? 1,
+                recurringItems: recurring,
+                savingsGoals: goals
             )
         }
     }
@@ -515,6 +674,22 @@ final class DatabaseManager {
                 try family.update(db)
                 merged += 1
             }
+
+            for item in packet.recurringItems ?? [] {
+                if let local = try RecurringItem.fetchOne(db, key: item.id), local.updatedAt >= item.updatedAt {
+                    continue
+                }
+                try item.save(db)
+                merged += 1
+            }
+
+            for goal in packet.savingsGoals ?? [] {
+                if let local = try SavingsGoal.fetchOne(db, key: goal.id), local.updatedAt >= goal.updatedAt {
+                    continue
+                }
+                try goal.save(db)
+                merged += 1
+            }
         }
         return merged
     }
@@ -530,6 +705,8 @@ final class DatabaseManager {
                 accounts: try Account.fetchAll(db),
                 transactions: try TransactionRecord.fetchAll(db),
                 merchantRules: try MerchantRule.fetchAll(db),
+                recurringItems: try RecurringItem.fetchAll(db),
+                savingsGoals: try SavingsGoal.fetchAll(db),
                 remoteProvider: cfg.provider.rawValue,
                 remoteEndpointURL: cfg.endpointURL,
                 remoteApiKey: cfg.apiKey,
@@ -571,6 +748,18 @@ final class DatabaseManager {
                     continue
                 }
                 try rule.save(db)
+            }
+            for item in archive.recurringItems ?? [] {
+                if let local = try RecurringItem.fetchOne(db, key: item.id), local.updatedAt > item.updatedAt {
+                    continue
+                }
+                try item.save(db)
+            }
+            for goal in archive.savingsGoals ?? [] {
+                if let local = try SavingsGoal.fetchOne(db, key: goal.id), local.updatedAt > goal.updatedAt {
+                    continue
+                }
+                try goal.save(db)
             }
         }
 
