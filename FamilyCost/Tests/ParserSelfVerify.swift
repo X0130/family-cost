@@ -59,6 +59,23 @@ struct ParserSelfVerify {
             fputs("FAIL: OTP SMS was not ignored\n", stderr); exit(1)
         }
 
-        print("ALL_5_SWIFT_PARSER_CHECKS_PASSED")
+        // 6. Real China Merchants Bank (95555) credit & debit SMS templates
+        let cmbCredit = "您尾号8821的招行信用卡12日19:22消费人民币328.50元（山姆会员商店）。[招商银行]"
+        guard let r6 = BankTextParser.parse(content: cmbCredit, sender: "95555"),
+              r6.amountCents == 32850,
+              r6.merchant == "山姆会员商店",
+              r6.paymentMethod == "招商银行(8821)" else {
+            fputs("FAIL: CMB credit card SMS parse\n", stderr); exit(1)
+        }
+
+        let cmbDebitIn = "您账户6019于04月12日19:22他行转入人民币5000.00，余额17345.67[招商银行]"
+        guard let r7 = BankTextParser.parse(content: cmbDebitIn, sender: "95555"),
+              r7.amountCents == 500000,
+              r7.type == .income,
+              r7.paymentMethod == "招商银行(6019)" else {
+            fputs("FAIL: CMB debit transfer-in SMS parse\n", stderr); exit(1)
+        }
+
+        print("ALL_7_SWIFT_PARSER_CHECKS_PASSED")
     }
 }

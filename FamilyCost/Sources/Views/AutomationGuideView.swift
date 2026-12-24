@@ -29,20 +29,13 @@ struct ShortcutSelfCheckResult: Identifiable {
 
 struct AutomationGuideView: View {
     @EnvironmentObject private var viewModel: AppViewModel
-    @Environment(\.openURL) private var openURL
 
-    @State private var nameInput: String = ""
-    @State private var provider: RemoteSyncProvider = .customHTTP
-    @State private var endpointURL: String = ""
-    @State private var apiKey: String = ""
-    @State private var familyCode: String = ""
-    @State private var copiedHint: Bool = false
     @State private var showExporter: Bool = false
     @State private var showImporter: Bool = false
     @State private var showCSVImporter: Bool = false
-    @State private var csvReportMessage: String?
     @State private var exportDocument: BackupJSONDocument = BackupJSONDocument(data: Data())
     @State private var backupMessage: String?
+    @State private var csvReportMessage: String?
     @State private var showShortcutWizard: Bool = false
 
     @AppStorage("shortcut_icloud_link") private var savedShortcutURL: String = ""
@@ -50,7 +43,52 @@ struct AutomationGuideView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("一键配置苹果快捷指令") {
+                // 1. Clean 1-row Cloud Sync Summary (sensitive URL/Key/Code tucked inside CloudSyncSettingsView)
+                Section {
+                    NavigationLink {
+                        CloudSyncSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10)
+                                    .fill((viewModel.remoteConnected ? Color.teal : Color.orange).opacity(0.14))
+                                    .frame(width: 40, height: 40)
+                                Image(systemName: viewModel.remoteConnected ? "icloud.fill" : "icloud.slash")
+                                    .foregroundStyle(viewModel.remoteConnected ? Color.teal : Color.orange)
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text("家庭云同步")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text(viewModel.memberName)
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.teal.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                                        .foregroundStyle(Color.teal)
+                                }
+                                Text(viewModel.remoteStatusText)
+                                    .font(.caption)
+                                    .foregroundStyle(Color.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+
+                    Button {
+                        viewModel.triggerRemoteSync(reason: "手动同步")
+                    } label: {
+                        Label("立即同步家庭账本", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .tint(.teal)
+                } header: {
+                    Text("我的家庭")
+                }
+
+                // 2. Honest, Working Apple Shortcuts Configuration & Self-Check
+                Section("自动记账与快捷指令") {
                     Button {
                         showShortcutWizard = true
                     } label: {
@@ -61,10 +99,10 @@ struct AutomationGuideView: View {
                                 .frame(width: 36, height: 36)
                                 .background(Color.teal, in: RoundedRectangle(cornerRadius: 9))
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("一键配置自动记账快捷指令")
+                                Text("配置苹果快捷指令与银行短信无感")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(Color.primary)
-                                Text("支持轻点背面截屏、银行短信/邮件、Apple Pay 无感记账与自检")
+                                Text(savedShortcutURL.isEmpty ? "30 秒建好后自动共享给另一半一键导入" : "已保存家庭共享快捷指令 · 点此一键导入")
                                     .font(.caption)
                                     .foregroundStyle(Color.secondary)
                             }
@@ -81,84 +119,9 @@ struct AutomationGuideView: View {
                         .shortcutsLinkStyle(.automatic)
                 }
 
-                Section("家庭云同步（4G/5G 移动网络）") {
-                    HStack {
-                        Circle()
-                            .fill(viewModel.remoteConnected ? Color.green : Color.orange)
-                            .frame(width: 10, height: 10)
-                        Text(viewModel.remoteStatusText)
-                            .font(.subheadline)
-                    }
-
-                    HStack {
-                        TextField("本机称呼（如：陈默 / 林夏）", text: $nameInput)
-                        Button("保存") {
-                            viewModel.updateMemberName(nameInput)
-                        }
-                        .buttonStyle(.bordered)
-                    }
-
-                    Picker("同步服务", selection: $provider) {
-                        ForEach(RemoteSyncProvider.allCases) { item in
-                            Text(item.rawValue).tag(item)
-                        }
-                    }
-
-                    TextField(
-                        provider == .supabase
-                            ? "Supabase URL（如 https://xxx.supabase.co）"
-                            : "NAS HTTPS 地址（如 https://xxx.ts.net）",
-                        text: $endpointURL
-                    )
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-
-                    TextField(
-                        provider == .supabase ? "Supabase Anon Key（必填）" : "API Key（可选）",
-                        text: $apiKey
-                    )
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-
-                    HStack {
-                        TextField("家庭同步口令（两部手机填同一个）", text: $familyCode)
-                            .textInputAutocapitalization(.characters)
-                            .autocorrectionDisabled()
-                        Button("随机") {
-                            familyCode = RemoteCloudSyncManager.generateFamilyCode()
-                        }
-                        .buttonStyle(.bordered)
-                    }
-
-                    HStack(spacing: 12) {
-                        Button("保存并立即同步") {
-                            viewModel.updateMemberName(nameInput)
-                            let cfg = RemoteSyncConfig(
-                                provider: provider,
-                                endpointURL: endpointURL,
-                                apiKey: apiKey,
-                                familyCode: familyCode
-                            )
-                            viewModel.saveRemoteConfigAndSync(cfg)
-                        }
-                        .buttonStyle(.borderedProminent)
-
-                        if !familyCode.isEmpty {
-                            Button(copiedHint ? "已复制" : "复制口令") {
-                                UIPasteboard.general.string = familyCode
-                                copiedHint = true
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                                    copiedHint = false
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                }
-
+                // 3. Monthly Official WeChat / Alipay CSV Reconciler
                 Section("月末官方账单查漏去重（微信 / 支付宝 CSV）") {
-                    Text("自动记账偶尔漏单时，每月导入一次微信或支付宝官方导出的 CSV 账单，自动兼容 GBK/UTF-8 编码，跳过已记账目、只补录漏网之鱼。")
+                    Text("自动记账偶尔漏单时，导入微信或支付宝导出的 CSV 账单，自动兼容 GBK/UTF-8 编码，跳过已记账目、只补录漏单。")
                         .font(.caption)
                         .foregroundStyle(Color.secondary)
 
@@ -177,11 +140,8 @@ struct AutomationGuideView: View {
                     }
                 }
 
-                Section("数据安全与换机备份（更新 IPA 绝不丢数据）") {
-                    Text("用同一 Apple ID 直接覆盖安装新版 IPA 时，原有账单与 NAS 配置会自动保留，请勿先卸载旧版。")
-                        .font(.caption)
-                        .foregroundStyle(Color.secondary)
-
+                // 4. Backup & Restore
+                Section("数据安全与换机备份") {
                     Button {
                         if let data = try? DatabaseManager.shared.exportFullBackupData() {
                             exportDocument = BackupJSONDocument(data: data)
@@ -206,22 +166,10 @@ struct AutomationGuideView: View {
                     }
                 }
 
-                Section("本地截屏识别测试") {
-                    ForEach(SamplePaymentScreen.presets) { sample in
-                        Button(sample.title) {
-                            viewModel.simulateScreenshotParse(sample: sample)
-                        }
-                    }
-                    if let status = viewModel.syncBannerText {
-                        Text(status)
-                            .font(.caption)
-                            .foregroundStyle(Color.teal)
-                    }
-                }
-
-                Section("已记住的商户规则（本地优先）") {
+                // 5. Local Merchant Rules
+                Section("已记住的商户规则（\(viewModel.merchantRules.count) 条）") {
                     if viewModel.merchantRules.isEmpty {
-                        Text("在顶部确认卡片或账单里调整分类/账本后会自动记住")
+                        Text("修改任意账单的分类或家庭/个人归属后会自动记住")
                             .font(.caption)
                             .foregroundStyle(Color.secondary)
                     } else {
@@ -257,7 +205,7 @@ struct AutomationGuideView: View {
             ) { result in
                 switch result {
                 case .success:
-                    backupMessage = "已导出完整备份（含个人/家庭账单、账户、商户规则与 NAS 配置）"
+                    backupMessage = "已导出完整备份（含个人/家庭账单、账户、规则与同步配置）"
                 case .failure(let err):
                     backupMessage = "导出失败：\(err.localizedDescription)"
                 }
@@ -296,12 +244,6 @@ struct AutomationGuideView: View {
                     do {
                         let data = try Data(contentsOf: url)
                         let stats = try DatabaseManager.shared.importFullBackupData(data)
-                        let cfg = RemoteCloudSyncManager.shared.loadConfig()
-                        provider = cfg.provider
-                        endpointURL = cfg.endpointURL
-                        apiKey = cfg.apiKey
-                        familyCode = cfg.familyCode
-                        nameInput = DatabaseManager.shared.currentMemberName
                         viewModel.reload()
                         viewModel.triggerRemoteSync(reason: "恢复备份后同步")
                         backupMessage = "已恢复 \(stats.txCount) 笔账单与 \(stats.accountCount) 个账户"
@@ -312,19 +254,139 @@ struct AutomationGuideView: View {
                     backupMessage = "选择文件失败：\(err.localizedDescription)"
                 }
             }
-            .onAppear {
-                nameInput = viewModel.memberName
-                let cfg = RemoteCloudSyncManager.shared.loadConfig()
-                provider = cfg.provider
-                endpointURL = cfg.endpointURL
-                apiKey = cfg.apiKey
-                familyCode = cfg.familyCode
-            }
         }
     }
 }
 
+// MARK: - Hidden Secondary Page for Sensitive Cloud Sync Configuration
+
+private struct CloudSyncSettingsView: View {
+    @EnvironmentObject private var viewModel: AppViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var nameInput: String = ""
+    @State private var provider: RemoteSyncProvider = .customHTTP
+    @State private var endpointURL: String = ""
+    @State private var apiKey: String = ""
+    @State private var familyCode: String = ""
+    @State private var revealSecrets: Bool = false
+    @State private var copiedHint: Bool = false
+
+    var body: some View {
+        Form {
+            Section("连接状态") {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(viewModel.remoteConnected ? Color.green : Color.orange)
+                        .frame(width: 10, height: 10)
+                    Text(viewModel.remoteStatusText)
+                        .font(.subheadline)
+                }
+                TextField("本机称呼（如：陈默 / 林夏）", text: $nameInput)
+            }
+
+            Section {
+                Picker("同步服务", selection: $provider) {
+                    ForEach(RemoteSyncProvider.allCases) { item in
+                        Text(item.rawValue).tag(item)
+                    }
+                }
+
+                if revealSecrets {
+                    TextField(
+                        provider == .supabase
+                            ? "Supabase URL"
+                            : "NAS HTTPS 地址（如 https://xxx.ts.net）",
+                        text: $endpointURL
+                    )
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+
+                    TextField("API Key / Anon Key", text: $apiKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    TextField("家庭同步口令", text: $familyCode)
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+                } else {
+                    SecureField("NAS HTTPS 地址（已隐藏）", text: $endpointURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    SecureField("API Key（已隐藏）", text: $apiKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    SecureField("家庭同步口令（已隐藏）", text: $familyCode)
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+                }
+
+                Toggle("显示明文配置信息", isOn: $revealSecrets)
+            } header: {
+                Text("私有云连接参数（默认隐藏）")
+            }
+
+            Section {
+                HStack(spacing: 12) {
+                    Button("生成随机口令") {
+                        familyCode = RemoteCloudSyncManager.generateFamilyCode()
+                        revealSecrets = true
+                    }
+                    .buttonStyle(.bordered)
+
+                    if !familyCode.isEmpty {
+                        Button(copiedHint ? "已复制口令" : "复制口令发给配偶") {
+                            UIPasteboard.general.string = familyCode
+                            copiedHint = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                copiedHint = false
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+
+                Button {
+                    viewModel.updateMemberName(nameInput)
+                    let cfg = RemoteSyncConfig(
+                        provider: provider,
+                        endpointURL: endpointURL,
+                        apiKey: apiKey,
+                        familyCode: familyCode
+                    )
+                    viewModel.saveRemoteConfigAndSync(cfg)
+                    dismiss()
+                } label: {
+                    Text("保存并立即同步")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.teal)
+            }
+        }
+        .navigationTitle("云同步配置")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            nameInput = viewModel.memberName
+            let cfg = RemoteCloudSyncManager.shared.loadConfig()
+            provider = cfg.provider
+            endpointURL = cfg.endpointURL
+            apiKey = cfg.apiKey
+            familyCode = cfg.familyCode
+            // Automatically show plain text only if not configured yet
+            revealSecrets = !cfg.isConfigured
+        }
+    }
+}
+
+// MARK: - Honest Working Shortcuts Setup & Self-Check Sheet
+
 private struct OneTapShortcutSetupSheet: View {
+    @EnvironmentObject private var viewModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Binding var savedShortcutURL: String
@@ -336,73 +398,91 @@ private struct OneTapShortcutSetupSheet: View {
     @State private var selfCheckResults: [ShortcutSelfCheckResult] = []
     @State private var hintText: String?
 
+    private var hasValidIcloudLink: Bool {
+        savedShortcutURL.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("https://www.icloud.com/shortcuts/")
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                Section("方式一：一键拉起系统快捷指令新建（2 个动作）") {
-                    Text("点下方按钮直接打开苹果「快捷指令」新建页，只需添加 2 步：① 截屏 → ② 家账 · 截屏自动记账（参数选“截屏”）。")
+                if hasValidIcloudLink {
+                    Section("已就绪 · 真正一键导入（含全部预填动作）") {
+                        Button {
+                            if let url = URL(string: savedShortcutURL.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                                openURL(url)
+                            }
+                        } label: {
+                            Label("一键安装「截屏自动记账」快捷指令", systemImage: "icloud.and.arrow.down.fill")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.teal)
+                    }
+                }
+
+                Section("为什么不能直接塞动作 & 正确的一键共享法") {
+                    Text("苹果系统限制：App 不能直接往空白快捷指令里写入动作，只有通过「iCloud 快捷指令链接」才能真正一键导入全部预填动作。")
                         .font(.caption)
                         .foregroundStyle(Color.secondary)
 
-                    Button {
-                        UIPasteboard.general.string = "截屏自动记账"
-                        hintText = "已复制动作名「截屏自动记账」，正在打开快捷指令..."
-                        if let url = URL(string: "shortcuts://create-shortcut") {
-                            openURL(url)
-                        }
-                    } label: {
-                        Label("一键打开快捷指令新建页", systemImage: "plus.app.fill")
-                            .font(.subheadline.weight(.semibold))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("只需在第一台手机建一次（2 个动作，约 20 秒）：")
+                            .font(.caption.weight(.semibold))
+                        Text("① 打开系统「快捷指令」点 + -> 搜索添加「截屏」")
+                            .font(.caption)
+                        Text("② 再搜索添加「家账 · 截屏自动记账」-> 把「支付截图」参数选为上一步的「截屏」")
+                            .font(.caption)
+                        Text("③ 点底部「共享 -> 拷贝 iCloud 链接」贴进下方并保存，另一台手机经 NAS 同步后即可直接点按钮一键装好！")
+                            .font(.caption)
                     }
-                    .tint(.teal)
+                    .padding(.vertical, 2)
 
                     Button {
                         if let url = URL(string: "shortcuts://") {
                             openURL(url)
                         }
                     } label: {
-                        Label("一键打开快捷指令（配置短信/Apple Pay 自动化）", systemImage: "bolt.horizontal.circle.fill")
+                        Label("打开苹果「快捷指令」App", systemImage: "arrow.up.forward.app.fill")
                     }
 
-                    ShortcutsLink()
-                        .shortcutsLinkStyle(.automatic)
-                }
-
-                Section("方式二：iCloud 快捷指令链接一键导入（夫妻共享）") {
-                    Text("在一部手机建好后点「共享 -> 拷贝 iCloud 链接」贴在下方，另一部手机点按钮即可 1 秒安装。")
-                        .font(.caption)
-                        .foregroundStyle(Color.secondary)
-
-                    TextField("https://www.icloud.com/shortcuts/...", text: $savedShortcutURL)
+                    TextField("粘贴 iCloud 链接（https://www.icloud.com/shortcuts/...）", text: $savedShortcutURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
 
-                    Button {
+                    Button("保存链接并同步给配偶手机") {
                         let trimmed = savedShortcutURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if let url = URL(string: trimmed), trimmed.hasPrefix("https://") {
-                            openURL(url)
+                        if trimmed.hasPrefix("https://www.icloud.com/shortcuts/") {
+                            savedShortcutURL = trimmed
+                            viewModel.triggerRemoteSync(reason: "同步快捷指令链接")
+                            hintText = "已保存并同步给配偶，另一台手机点开此页即可一键安装！"
                         } else {
-                            hintText = "请先粘贴有效的 https://www.icloud.com/shortcuts/... 链接"
+                            hintText = "链接需以 https://www.icloud.com/shortcuts/ 开头"
                         }
-                    } label: {
-                        Label("一键安装 iCloud 快捷指令", systemImage: "icloud.and.arrow.down.fill")
-                            .font(.subheadline.weight(.semibold))
                     }
-                    .disabled(savedShortcutURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .buttonStyle(.bordered)
+                    .tint(.teal)
+                }
+
+                Section("招商银行 95555 短信无感记账（3 步）") {
+                    Text("① 快捷指令 -> 自动化 -> + -> 信息\n② 发件人填 95555（或信息包含填 人民币）-> 务必选「立即运行」\n③ 添加动作「家账 · 银行短信/邮件无感记账」-> 正文选「快捷指令输入」")
+                        .font(.caption)
+                        .foregroundStyle(Color.secondary)
                 }
 
                 Section("配置完成清单") {
-                    Toggle("已绑定轻点背面两下 -> 截屏自动记账", isOn: $stepBackTapDone)
-                    Toggle("已配置银行短信/邮件「立即运行」无感自动化", isOn: $stepSmsDone)
-                    Toggle("已配置 Apple Pay「交易 · 立即运行」无感自动化", isOn: $stepApplePayDone)
+                    Toggle("轻点背面两下 -> 截屏自动记账", isOn: $stepBackTapDone)
+                    Toggle("银行短信 / 邮件「立即运行」无感记账", isOn: $stepSmsDone)
+                    Toggle("Apple Pay 交易「立即运行」无感记账", isOn: $stepApplePayDone)
                 }
 
-                Section("内置一键自检（验证所有识别引擎）") {
+                Section("内置 4 项识别引擎自检") {
                     Button {
                         runFullSelfCheck()
                     } label: {
-                        Label("立即运行 4 项识别引擎自检", systemImage: "checkmark.shield.fill")
+                        Label("运行 4 项核心引擎自检", systemImage: "checkmark.shield.fill")
                             .font(.subheadline.weight(.semibold))
                     }
                     .tint(.teal)
@@ -429,7 +509,7 @@ private struct OneTapShortcutSetupSheet: View {
                     }
                 }
             }
-            .navigationTitle("一键配置快捷指令")
+            .navigationTitle("快捷指令配置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -442,7 +522,6 @@ private struct OneTapShortcutSetupSheet: View {
     private func runFullSelfCheck() {
         var results: [ShortcutSelfCheckResult] = []
 
-        // 1. Standard WeChat Pay screenshot layout
         let wechatLines = [
             OCRLine(text: "支付成功", box: CGRect(x: 0.35, y: 0.80, width: 0.30, height: 0.035)),
             OCRLine(text: "山姆会员商店", box: CGRect(x: 0.30, y: 0.72, width: 0.40, height: 0.030)),
@@ -456,7 +535,6 @@ private struct OneTapShortcutSetupSheet: View {
             results.append(ShortcutSelfCheckResult(title: "微信/支付宝标准支付页解析", passed: false, detail: "未能正确解析标准支付页"))
         }
 
-        // 2. Non-standard takeaway order page (skip discount/full price, extract real total + item note)
         let takeawayLines = [
             OCRLine(text: "老乡鸡(软件园店)", box: CGRect(x: 0.18, y: 0.82, width: 0.60, height: 0.030)),
             OCRLine(text: "肥西老母鸡汤", box: CGRect(x: 0.10, y: 0.66, width: 0.40, height: 0.025)),
@@ -466,20 +544,18 @@ private struct OneTapShortcutSetupSheet: View {
             OCRLine(text: "¥46.80", box: CGRect(x: 0.70, y: 0.34, width: 0.22, height: 0.038))
         ]
         if let p = PaymentLayoutParser.parse(takeawayLines), p.amountCents == 4680 {
-            results.append(ShortcutSelfCheckResult(title: "外卖订单/小票兜底解析", passed: true, detail: "抓准实付款 ¥46.80，自动提取备注「\(p.suggestedNote)」"))
+            results.append(ShortcutSelfCheckResult(title: "外卖订单/小票兜底解析", passed: true, detail: "抓准实付款 ¥46.80，自动备注「\(p.suggestedNote)」"))
         } else {
             results.append(ShortcutSelfCheckResult(title: "外卖订单/小票兜底解析", passed: false, detail: "非标实付款提取异常"))
         }
 
-        // 3. Zero-touch Bank SMS parsing
-        let sms = "【工商银行】您尾号6019储蓄卡04月12日微信快捷支付支出人民币264.00元，交易对方：山姆会员商店。"
-        if let p = BankTextParser.parse(content: sms, sender: "95588"), p.amountCents == 26400, p.paymentMethod.contains("6019") {
-            results.append(ShortcutSelfCheckResult(title: "银行短信/邮件无感解析", passed: true, detail: "识别到 \(p.merchant) ¥264.00 · \(p.paymentMethod)"))
+        let cmbSms = "您尾号8821的招行信用卡12日19:22消费人民币328.50元（山姆会员商店）。[招商银行]"
+        if let p = BankTextParser.parse(content: cmbSms, sender: "95555"), p.amountCents == 32850, p.merchant == "山姆会员商店" {
+            results.append(ShortcutSelfCheckResult(title: "招行 95555 短信无感解析", passed: true, detail: "识别到 \(p.merchant) ¥328.50 · \(p.paymentMethod)"))
         } else {
-            results.append(ShortcutSelfCheckResult(title: "银行短信/邮件无感解析", passed: false, detail: "短信解析失败"))
+            results.append(ShortcutSelfCheckResult(title: "招行 95555 短信无感解析", passed: false, detail: "招行短信解析失败"))
         }
 
-        // 4. Local NLP classification + Family routing
         let sampleReceipt = ParsedBill(channel: .paperReceipt, type: .expense, amountCents: 11860, merchant: "社区果蔬生鲜店", paymentMethod: "零钱", suggestedNote: "排骨、西红柿", confidence: 0.8)
         if let resolved = try? BillResolver.resolve(sampleReceipt),
            resolved.record.ledgerId == DatabaseManager.familyLedgerID,
@@ -490,6 +566,6 @@ private struct OneTapShortcutSetupSheet: View {
         }
 
         selfCheckResults = results
-        hintText = results.allSatisfy(\.passed) ? "4 项核心识别与分流引擎全部验证通过" : "部分项未通过，请检查明细"
+        hintText = results.allSatisfy(\.passed) ? "4 项核心识别与招行无感引擎全部验证通过" : "部分项未通过，请检查明细"
     }
 }

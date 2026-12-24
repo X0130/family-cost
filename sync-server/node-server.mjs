@@ -354,7 +354,8 @@ const server = http.createServer((req, res) => {
               existing.familyBudgetUpdatedAt ?? 0
             ),
             recurringItems: mergeByIdLWW(existing.recurringItems || [], incoming.recurringItems || []),
-            savingsGoals: mergeByIdLWW(existing.savingsGoals || [], incoming.savingsGoals || [])
+            savingsGoals: mergeByIdLWW(existing.savingsGoals || [], incoming.savingsGoals || []),
+            sharedShortcutURL: incoming.sharedShortcutURL || existing.sharedShortcutURL || null
           }
         : incoming;
       fs.writeFileSync(tmpPath, JSON.stringify(merged));

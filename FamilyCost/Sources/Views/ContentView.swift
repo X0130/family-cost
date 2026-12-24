@@ -52,8 +52,8 @@ struct ContentView: View {
 
     private var floatingTabBar: some View {
         HStack(spacing: 4) {
-            tabIndicator(.bills, title: "账单", icon: "list.bullet.rectangle")
-            tabIndicator(.accounts, title: "账户", icon: "creditcard")
+            tabButton(.bills, title: "账单", icon: "list.bullet.rectangle")
+            tabButton(.accounts, title: "账户", icon: "creditcard")
 
             Button {
                 addTapTick += 1
@@ -70,8 +70,8 @@ struct ContentView: View {
             .accessibilityLabel("快捷记一笔")
             .padding(.horizontal, 4)
 
-            tabIndicator(.stats, title: "统计", icon: "chart.bar")
-            tabIndicator(.my, title: "我的", icon: "person.circle")
+            tabButton(.stats, title: "统计", icon: "chart.bar")
+            tabButton(.my, title: "我的", icon: "person.circle")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -86,25 +86,32 @@ struct ContentView: View {
         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: selectedTab)
     }
 
-    private func tabIndicator(_ tab: AppTab, title: String, icon: String) -> some View {
+    private func tabButton(_ tab: AppTab, title: String, icon: String) -> some View {
         let active = selectedTab == tab
-        return VStack(spacing: 3) {
-            Image(systemName: icon)
-                .font(.system(size: 17, weight: .semibold))
-            Text(title)
-                .font(.system(size: 10, weight: .semibold))
-        }
-        .foregroundStyle(active ? accentColor : Color.secondary)
-        .frame(maxWidth: .infinity)
-        .frame(height: 48)
-        .background {
-            if active {
-                Capsule()
-                    .fill(accentColor.opacity(0.13))
-                    .matchedGeometryEffect(id: "floatingTabPill", in: tabNS)
+        return Button {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                selectedTab = tab
             }
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .foregroundStyle(active ? accentColor : Color.secondary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 48)
+            .background {
+                if active {
+                    Capsule()
+                        .fill(accentColor.opacity(0.13))
+                        .matchedGeometryEffect(id: "floatingTabPill", in: tabNS)
+                }
+            }
+            .contentShape(Capsule())
         }
-        .contentShape(Capsule())
+        .buttonStyle(.plain)
         .accessibilityLabel(title)
     }
 }

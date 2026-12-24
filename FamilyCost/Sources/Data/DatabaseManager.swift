@@ -629,7 +629,8 @@ final class DatabaseManager {
                 familyBudgetCents: familyLedger?.monthlyBudgetCents ?? 800_000,
                 familyBudgetUpdatedAt: familyLedger?.updatedAt ?? 1,
                 recurringItems: recurring,
-                savingsGoals: goals
+                savingsGoals: goals,
+                sharedShortcutURL: UserDefaults.standard.string(forKey: "shortcut_icloud_link")
             )
         }
     }
@@ -690,6 +691,11 @@ final class DatabaseManager {
                 try goal.save(db)
                 merged += 1
             }
+        }
+        if let url = packet.sharedShortcutURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           url.hasPrefix("https://www.icloud.com/shortcuts/"),
+           (UserDefaults.standard.string(forKey: "shortcut_icloud_link") ?? "").isEmpty {
+            UserDefaults.standard.set(url, forKey: "shortcut_icloud_link")
         }
         return merged
     }

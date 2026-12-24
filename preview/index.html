@@ -768,8 +768,7 @@
     gap: 2px;
     font-size: 10px;
     font-weight: 600;
-    cursor: default;
-    pointer-events: none;
+    cursor: pointer;
     user-select: none;
     position: relative;
     z-index: 1;
@@ -1387,27 +1386,27 @@
         <button class="undo-toast-btn" onclick="undoLastDelete()">撤销</button>
       </div>
 
-      <div class="tab-bar" title="屏幕左右滑动切换：账单 · 账户 · 统计 · 我的">
+      <div class="tab-bar" title="支持点击切换，也支持全屏左右滑动">
         <div class="tab-thumb" id="tabThumb"></div>
-        <div class="tab-btn active" data-tab="bills">
+        <button class="tab-btn active" data-tab="bills" onclick="setTab('bills', true)">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6"/></svg>
           <span>账单</span>
-        </div>
-        <div class="tab-btn" data-tab="accounts">
+        </button>
+        <button class="tab-btn" data-tab="accounts" onclick="setTab('accounts', true)">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>
           <span>账户</span>
-        </div>
+        </button>
         <button class="fab-center" title="快捷记一笔" aria-label="快捷记一笔" onclick="openAddTxSheet()">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
         </button>
-        <div class="tab-btn" data-tab="stats">
+        <button class="tab-btn" data-tab="stats" onclick="setTab('stats', true)">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
           <span>统计</span>
-        </div>
-        <div class="tab-btn" data-tab="my">
+        </button>
+        <button class="tab-btn" data-tab="my" onclick="setTab('my', true)">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.6-3.8 4.5-5.5 8-5.5s6.4 1.7 8 5.5"/></svg>
           <span>我的</span>
-        </div>
+        </button>
       </div>
 
       <div class="sheet-backdrop" id="sheetBackdrop" onclick="if(event.target===this) closeSheet()">
@@ -2709,30 +2708,15 @@ function renderAuto() {
       </div>
     </div>
 
-    <div class="section-label"><span>家庭云同步（4G/5G 移动网络）</span><span>${db.lastSyncAt}</span></div>
-    <div class="tx-list" style="padding:12px 16px">
-      <div class="field">
-        <label>同步模式</label>
-        <select class="input" id="cfgMode" onchange="updateCloudConfigFromUI()">
-          <option value="simulated" ${state.cloudConfig.mode === 'simulated' ? 'selected' : ''}>内置 4G/5G 云房间模拟（推荐当前验证）</option>
-          <option value="custom" ${state.cloudConfig.mode === 'custom' ? 'selected' : ''}>真实自定义 HTTPS 接口（Worker / Node）</option>
-        </select>
-      </div>
-      <div class="field">
-        <label>家庭同步口令（双方填同一个）</label>
-        <input class="input" id="cfgCode" value="${state.cloudConfig.familyCode}" onchange="updateCloudConfigFromUI()" />
-      </div>
-      ${state.cloudConfig.mode === 'custom' ? `
-        <div class="field">
-          <label>HTTPS 同步地址</label>
-          <input class="input" id="cfgUrl" placeholder="https://xxx.workers.dev" value="${state.cloudConfig.endpointURL}" onchange="updateCloudConfigFromUI()" />
+    <div class="section-label"><span>家庭云同步</span><span>${db.lastSyncAt}</span></div>
+    <div class="tx-list">
+      <div class="acc-row" style="cursor:pointer" onclick="openCloudSettingsSheet()">
+        <div>
+          <div class="acc-name">${db.online ? '🟢 已连接私有云' : '🟠 当前离线'} · ${MEMBERS[state.perspective].name}</div>
+          <div class="acc-keywords">NAS 地址、API Key 与口令已隐藏保护 · 点击管理</div>
         </div>
-        <div class="field">
-          <label>API Key（可选）</label>
-          <input class="input" id="cfgKey" value="${state.cloudConfig.apiKey}" onchange="updateCloudConfigFromUI()" />
-        </div>
-      ` : ''}
-      <button class="btn btn-primary" style="width:100%" onclick="syncCurrentPhone('手动同步')">保存并立即同步</button>
+        <button class="btn" onclick="event.stopPropagation();syncCurrentPhone('手动同步')">同步</button>
+      </div>
     </div>
 
     <div class="section-label"><span>零操作无感通道（锁屏后台自动记）</span></div>
@@ -2775,6 +2759,37 @@ function renderAuto() {
   `;
 }
 
+function openCloudSettingsSheet() {
+  openSheet(`
+    <div class="sheet-head">
+      <div class="sheet-title">私有云同步配置（已隐藏保护）</div>
+      <button class="btn" onclick="closeSheet()">完成</button>
+    </div>
+    <div class="field">
+      <label>同步模式</label>
+      <select class="input" id="cfgMode" onchange="updateCloudConfigFromUI();openCloudSettingsSheet()">
+        <option value="simulated" ${state.cloudConfig.mode === 'simulated' ? 'selected' : ''}>内置 4G/5G 云房间模拟</option>
+        <option value="custom" ${state.cloudConfig.mode === 'custom' ? 'selected' : ''}>真实自建 NAS HTTPS 接口</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>家庭同步口令（默认掩码）</label>
+      <input class="input" type="password" id="cfgCode" value="${state.cloudConfig.familyCode}" onchange="updateCloudConfigFromUI()" />
+    </div>
+    ${state.cloudConfig.mode === 'custom' ? `
+      <div class="field">
+        <label>NAS HTTPS 地址（默认掩码）</label>
+        <input class="input" type="password" id="cfgUrl" placeholder="https://xxx.ts.net" value="${state.cloudConfig.endpointURL}" onchange="updateCloudConfigFromUI()" />
+      </div>
+      <div class="field">
+        <label>API Key（默认掩码）</label>
+        <input class="input" type="password" id="cfgKey" value="${state.cloudConfig.apiKey}" onchange="updateCloudConfigFromUI()" />
+      </div>
+    ` : ''}
+    <button class="btn btn-primary" style="width:100%" onclick="updateCloudConfigFromUI();syncCurrentPhone('保存并同步');closeSheet()">保存并立即同步</button>
+  `);
+}
+
 function openShortcutWizardSheet(selfCheckHtml = '') {
   openSheet(`
     <div class="sheet-head">
@@ -2782,11 +2797,8 @@ function openShortcutWizardSheet(selfCheckHtml = '') {
       <button class="btn" onclick="closeSheet()">完成</button>
     </div>
     <div class="field">
-      <label>方式一：一键拉起 iPhone 系统「快捷指令」新建页</label>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn btn-primary" style="flex:1" onclick="simulateOpenShortcutScheme('shortcuts://create-shortcut')">一键新建截屏指令</button>
-        <button class="btn" style="flex:1" onclick="simulateOpenShortcutScheme('shortcuts://')">打开自动化页</button>
-      </div>
+      <label>首台手机 20 秒自建（① 截屏 → ② 家账·截屏自动记账），保存下方 iCloud 链接后自动同步给配偶一键安装</label>
+      <button class="btn" style="width:100%" onclick="simulateOpenShortcutScheme('shortcuts://')">打开苹果「快捷指令」App</button>
     </div>
     <div class="field">
       <label>方式二：粘贴夫妻共享 iCloud 快捷指令链接（1 秒导入）</label>

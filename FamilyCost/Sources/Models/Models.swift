@@ -421,6 +421,7 @@ struct FamilySyncPacket: Codable {
     var familyBudgetUpdatedAt: Int64? = nil
     var recurringItems: [RecurringItem]? = nil
     var savingsGoals: [SavingsGoal]? = nil
+    var sharedShortcutURL: String? = nil
 }
 
 struct FullBackupArchive: Codable {

@@ -10,7 +10,7 @@ enum BankTextParser {
     ]
 
     private static let actionAnchors = [
-        "消费", "支出", "扣款", "快捷支付", "网上支付", "银联消费", "入账", "工资", "退款", "退货", "转出", "转账", "还款", "人民币", "RMB"
+        "消费", "支出", "支取", "扣款", "快捷支付", "网上支付", "银联消费", "入账", "转入", "代发", "工资", "退款", "退货", "转出", "转账", "还款", "人民币", "RMB"
     ]
 
     static func parse(content raw: String, sender: String? = nil) -> ParsedBill? {
@@ -111,7 +111,7 @@ enum BankTextParser {
         if text.contains("还款") || text.contains("信用卡还") || text.contains("提现") {
             return .transfer
         }
-        if text.contains("工资") || text.contains("入账") || text.contains("收入") || text.contains("存入") {
+        if text.contains("工资") || text.contains("代发") || text.contains("他行转入") || text.contains("转入") || text.contains("入账") || text.contains("收入") || text.contains("存入") {
             return .income
         }
         return .expense
@@ -119,8 +119,10 @@ enum BankTextParser {
 
     private static func extractMerchant(from text: String, bank: String) -> String {
         let patterns = [
-            #"(?:商户|收款方|交易对方|在)\s*[：:【\[]?\s*([^，。,；;\s】\]]{2,20})"#,
-            #"(?:财付通|微信支付|支付宝|美团|京东|拼多多)[\-—(（]([^，。,；;)）]{2,18})"#
+            #"(?:商户|收款方|交易对方)\s*[：:【\[]?\s*([^，。,；;\s】\]]{2,20})"#,
+            #"元\s*[（(]([^）)，。,；;]{2,20})[）)]"#,
+            #"(?:财付通|微信支付|支付宝|美团|京东|拼多多)[\-—(（]([^，。,；;)）]{2,18}?)(?:快捷支付|网上支付|消费|支出|扣款|人民币|RMB|$)"#,
+            #"在\s*([^，。,；;\s]{2,20}?)(?:快捷支付|网上支付|消费|支出|扣款|人民币|RMB)"#
         ]
         for p in patterns {
             if let regex = try? NSRegularExpression(pattern: p),
