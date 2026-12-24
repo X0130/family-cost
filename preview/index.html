@@ -2803,7 +2803,7 @@ function openShortcutWizardSheet(selfCheckHtml = '') {
     <div class="field">
       <label>方式二：粘贴夫妻共享 iCloud 快捷指令链接（1 秒导入）</label>
       <div style="display:flex;gap:6px">
-        <input class="input" id="icloudShortcutInput" placeholder="https://www.icloud.com/shortcuts/..." value="${state.icloudShortcutUrl || ''}" oninput="state.icloudShortcutUrl=this.value" />
+        <input class="input" id="icloudShortcutInput" placeholder="https://www.icloud.com/shortcuts/..." value="${state.icloudShortcutUrl || 'https://www.icloud.com/shortcuts/a3aedddf07dd46398c426a7e22ebbb09'}" oninput="state.icloudShortcutUrl=this.value" />
         <button class="btn" onclick="simulateImportIcloudShortcut()">一键导入</button>
       </div>
     </div>
@@ -2823,7 +2823,7 @@ function simulateOpenShortcutScheme(url) {
 }
 
 function simulateImportIcloudShortcut() {
-  const val = (state.icloudShortcutUrl || '').trim();
+  const val = (state.icloudShortcutUrl || 'https://www.icloud.com/shortcuts/a3aedddf07dd46398c426a7e22ebbb09').trim();
   const box = document.getElementById('wizardStatusBox');
   if (!box) return;
   if (val.startsWith('https://')) {

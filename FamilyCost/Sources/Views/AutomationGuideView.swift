@@ -29,6 +29,7 @@ struct ShortcutSelfCheckResult: Identifiable {
 
 struct AutomationGuideView: View {
     @EnvironmentObject private var viewModel: AppViewModel
+    @Environment(\.openURL) private var openURL
 
     @State private var showExporter: Bool = false
     @State private var showImporter: Bool = false
@@ -38,7 +39,7 @@ struct AutomationGuideView: View {
     @State private var csvReportMessage: String?
     @State private var showShortcutWizard: Bool = false
 
-    @AppStorage("shortcut_icloud_link") private var savedShortcutURL: String = ""
+    @AppStorage("shortcut_icloud_link") private var savedShortcutURL: String = "https://www.icloud.com/shortcuts/a3aedddf07dd46398c426a7e22ebbb09"
 
     var body: some View {
         NavigationStack {
@@ -87,8 +88,38 @@ struct AutomationGuideView: View {
                     Text("我的家庭")
                 }
 
-                // 2. Honest, Working Apple Shortcuts Configuration & Self-Check
+                // 2. Built-in One-Tap Apple Shortcuts Installer & Self-Check
                 Section("自动记账与快捷指令") {
+                    Button {
+                        let target = savedShortcutURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let finalStr = target.hasPrefix("https://") ? target : "https://www.icloud.com/shortcuts/a3aedddf07dd46398c426a7e22ebbb09"
+                        if let url = URL(string: finalStr) {
+                            openURL(url)
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "icloud.and.arrow.down.fill")
+                                .font(.title3)
+                                .foregroundStyle(Color.white)
+                                .frame(width: 36, height: 36)
+                                .background(Color.teal, in: RoundedRectangle(cornerRadius: 9))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("一键安装「截屏自动记账」快捷指令")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.primary)
+                                Text("已内置官方预配动作，点一下直接添加（再绑定轻点背面即可）")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "arrow.up.forward")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.teal)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+
                     Button {
                         showShortcutWizard = true
                     } label: {
@@ -99,10 +130,10 @@ struct AutomationGuideView: View {
                                 .frame(width: 36, height: 36)
                                 .background(Color.teal, in: RoundedRectangle(cornerRadius: 9))
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("配置苹果快捷指令与银行短信无感")
+                                Text("招行短信无感引导 · 链接管理与引擎自检")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(Color.primary)
-                                Text(savedShortcutURL.isEmpty ? "30 秒建好后自动共享给另一半一键导入" : "已保存家庭共享快捷指令 · 点此一键导入")
+                                Text("查看 95555 短信无感步骤、替换自定义链接或运行 4 项引擎自检")
                                     .font(.caption)
                                     .foregroundStyle(Color.secondary)
                             }
