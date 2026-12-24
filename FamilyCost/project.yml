@@ -21,6 +21,8 @@ targets:
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
         PRODUCT_NAME: FamilyCost
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "1.0.0"
     dependencies:
       - package: GRDB
         product: GRDB
@@ -38,6 +40,8 @@ targets:
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
         PRODUCT_NAME: FamilyCost
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "1.0.0"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) ENABLE_CLOUDKIT"
     dependencies:
       - package: GRDB
