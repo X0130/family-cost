@@ -1,4 +1,4 @@
-name: Build iOS IPA (FamilyCostVerify)
+name: Build & Auto-Sign iOS IPA
 
 on:
   workflow_dispatch:
@@ -27,7 +27,11 @@ jobs:
       - name: Verify Swift Parsers & Shortcuts
         working-directory: FamilyCost
         run: |
-          swiftc -parse-as-library             Sources/Parser/PaymentLayoutParser.swift             Sources/Parser/BankTextParser.swift             Tests/ParserSelfVerify.swift             -o /tmp/parser_verify
+          swiftc -parse-as-library \
+            Sources/Parser/PaymentLayoutParser.swift \
+            Sources/Parser/BankTextParser.swift \
+            Tests/ParserSelfVerify.swift \
+            -o /tmp/parser_verify
           /tmp/parser_verify
           plutil -lint Sources/Resources/Info.plist
           grep -q "<string>shortcuts</string>" Sources/Resources/Info.plist
@@ -36,7 +40,7 @@ jobs:
         working-directory: FamilyCost
         run: xcodegen generate
 
-      - name: Build unsigned iOS app
+      - name: Build iOS app bundle
         working-directory: FamilyCost
         run: |
           xcodebuild \
@@ -45,19 +49,108 @@ jobs:
             -configuration Debug \
             -sdk iphoneos \
             -derivedDataPath build \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             build
 
-      - name: Package IPA
+      - name: Auto-Sign IPA & Push to ZSpace Z4S OTA (when secrets configured)
         working-directory: FamilyCost
+        env:
+          IOS_P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
+          IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          IOS_MOBILEPROVISION_BASE64: ${{ secrets.IOS_MOBILEPROVISION_BASE64 }}
+          Z4S_OTA_URL: ${{ secrets.Z4S_OTA_URL }}
+          Z4S_API_KEY: ${{ secrets.Z4S_API_KEY }}
+          BUILD_NUM: ${{ github.run_number }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Debug-iphoneos/FamilyCost.app Payload/
-          zip -r FamilyCostVerify.ipa Payload
 
-      - name: Upload IPA Artifact
+          if [ -n "$IOS_P12_BASE64" ] && [ -n "$IOS_MOBILEPROVISION_BASE64" ]; then
+            echo "Signing secrets detected: running automated iOS code signing..."
+            echo "$IOS_P12_BASE64" | base64 --decode > /tmp/cert.p12
+            echo "$IOS_MOBILEPROVISION_BASE64" | base64 --decode > /tmp/profile.mobileprovision
+
+            # Create temporary keychain and import p12
+            KEYCHAIN_PATH=/tmp/familycost-signing.keychain-db
+            KEYCHAIN_PASS="fc_ci_temp_pass"
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import /tmp/cert.p12 -P "$IOS_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH"
+
+            SIGN_IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+            if [ -z "$SIGN_IDENTITY" ]; then
+              echo "ERROR: No valid codesigning identity found in IOS_P12_BASE64"
+              exit 1
+            fi
+            echo "Using signing identity: $SIGN_IDENTITY"
+
+            # Extract entitlements & matching Bundle ID from mobileprovision
+            security cms -D -i /tmp/profile.mobileprovision > /tmp/profile.plist
+            /usr/libexec/PlistBuddy -x -c "Print :Entitlements" /tmp/profile.plist > /tmp/entitlements.plist
+            APP_ID=$(/usr/libexec/PlistBuddy -c "Print :Entitlements:application-identifier" /tmp/profile.plist)
+            TEAM_PREFIX=$(/usr/libexec/PlistBuddy -c "Print :TeamIdentifier:0" /tmp/profile.plist)
+            PROFILE_BUNDLE_ID="${APP_ID#${TEAM_PREFIX}.}"
+
+            TARGET_BUNDLE_ID="com.familycost.verify"
+            if [ "$PROFILE_BUNDLE_ID" != "*" ] && [[ "$PROFILE_BUNDLE_ID" != *"*"* ]]; then
+              TARGET_BUNDLE_ID="$PROFILE_BUNDLE_ID"
+            fi
+            echo "Resolved Bundle ID: $TARGET_BUNDLE_ID"
+
+            # Update Info.plist Bundle ID & Build Number and embed mobileprovision
+            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $TARGET_BUNDLE_ID" Payload/FamilyCost.app/Info.plist
+            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUM" Payload/FamilyCost.app/Info.plist
+            cp /tmp/profile.mobileprovision Payload/FamilyCost.app/embedded.mobileprovision
+
+            # Sign any embedded frameworks/dylibs first, then main app bundle
+            if [ -d "Payload/FamilyCost.app/Frameworks" ]; then
+              find Payload/FamilyCost.app/Frameworks -type f \( -name "*.dylib" -o -perm +111 \) -exec codesign --force --sign "$SIGN_IDENTITY" --keychain "$KEYCHAIN_PATH" --timestamp=none {} \;
+            fi
+            codesign --force --sign "$SIGN_IDENTITY" --keychain "$KEYCHAIN_PATH" --entitlements /tmp/entitlements.plist --timestamp=none Payload/FamilyCost.app
+            codesign --verify --deep --strict Payload/FamilyCost.app
+
+            zip -qr FamilyCostSigned.ipa Payload
+            echo "SIGNED_IPA=true" >> "$GITHUB_ENV"
+
+            # Push signed IPA directly to ZSpace Z4S OTA server if configured
+            if [ -n "$Z4S_OTA_URL" ] && [ -n "$Z4S_API_KEY" ]; then
+              CLEAN_URL="${Z4S_OTA_URL%/}"
+              SAFE_NOTES=$(python3 -c 'import urllib.parse, os; print(urllib.parse.quote((os.environ.get("COMMIT_MSG") or "自动更新").splitlines()[0][:80]))')
+              echo "Uploading signed IPA to $CLEAN_URL/v1/ota/upload ..."
+              curl -fsSL -X POST "$CLEAN_URL/v1/ota/upload" \
+                -H "X-API-Key: $Z4S_API_KEY" \
+                -H "X-App-Version: 1.0.0" \
+                -H "X-Build-Number: $BUILD_NUM" \
+                -H "X-Bundle-Id: $TARGET_BUNDLE_ID" \
+                -H "X-Release-Notes: $SAFE_NOTES" \
+                --data-binary "@FamilyCostSigned.ipa"
+              echo ""
+              echo "OTA Ready: $CLEAN_URL/install"
+            fi
+
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          else
+            echo "No signing secrets found: packaging unsigned FamilyCostVerify.ipa"
+            zip -qr FamilyCostVerify.ipa Payload
+            echo "SIGNED_IPA=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Upload Signed IPA Artifact
+        if: env.SIGNED_IPA == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: FamilyCostSigned-IPA
+          path: FamilyCost/FamilyCostSigned.ipa
+
+      - name: Upload Unsigned IPA Artifact
+        if: env.SIGNED_IPA != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: FamilyCostVerify-IPA
