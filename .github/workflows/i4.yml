@@ -1,0 +1,28 @@
+name: FamilyCost i4 trial
+on:
+  push:
+    branches: ["i4-trial-*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build unsigned iPhone trial
+        working-directory: FamilyCost
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project FamilyCost.xcodeproj -scheme FamilyCostVerify -configuration Debug -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          mkdir Payload
+          cp -R build/Build/Products/Debug-iphoneos/FamilyCost.app Payload/
+          test "$(plutil -extract CFBundleIdentifier raw Payload/FamilyCost.app/Info.plist)" = "com.familycost.i4trial"
+          zip -qr FamilyCost-i4.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FamilyCost-i4
+          path: FamilyCost/FamilyCost-i4.ipa
+          if-no-files-found: error
+          retention-days: 7

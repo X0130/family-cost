@@ -1,0 +1,28 @@
+include:
+  - project.yml
+targets:
+  LedgerTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/LedgerTests.swift
+    dependencies:
+      - target: FamilyCostVerify
+      - package: GRDB
+        product: GRDB
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.familycost.ledger-tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/FamilyCost.app/FamilyCost"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  LedgerChecks:
+    build:
+      targets:
+        FamilyCostVerify: all
+        LedgerTests: [test]
+    test:
+      targets:
+        - LedgerTests

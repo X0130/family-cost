@@ -1,0 +1,30 @@
+name: FamilyCost
+options:
+  bundleIdPrefix: com.familycost
+  deploymentTarget:
+    iOS: "18.0"
+  xcodeVersion: "15.4"
+packages:
+  GRDB:
+    url: https://github.com/groue/GRDB.swift.git
+    from: "6.29.0"
+targets:
+  FamilyCostVerify:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.familycost.i4trial
+        INFOPLIST_FILE: Sources/Resources/Info.plist
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        PRODUCT_NAME: FamilyCost
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "1.0.0"
+    dependencies:
+      - package: GRDB
+        product: GRDB
+
+

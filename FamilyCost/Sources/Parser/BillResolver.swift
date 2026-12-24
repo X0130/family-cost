@@ -1,0 +1,194 @@
+import Foundation
+import NaturalLanguage
+
+struct ResolvedBill {
+    let record: TransactionRecord
+    let matchedAccount: Account?
+    let routingReason: String
+}
+
+enum BillResolver {
+    private static let familyHeuristicKeywords = [
+        "山姆", "盒马", "叮咚", "美团买菜", "朴朴", "永辉", "大润发", "物美", "超市", "菜市场", "果蔬", "生鲜",
+        "国家电网", "电费", "水费", "燃气", "物业", "宽带", "房贷", "房租", "宜家", "母婴", "药房", "医院", "猫粮", "狗粮"
+    ]
+
+    /// Weighted lexicon used together with NaturalLanguage Chinese word tokenization
+    private static let weightedCategoryLexicon: [(categoryId: String, strong: [String], soft: [String])] = [
+        ("groceries",
+         ["山姆", "盒马", "叮咚", "朴朴", "买菜", "永辉", "大润发", "超市", "菜市场", "生鲜", "果蔬"],
+         ["水果", "蔬菜", "牛奶", "鸡蛋", "排骨", "猪肉", "牛肉", "日用", "纸巾", "便利店", "粮油", "母婴", "猫粮"]),
+        ("dining",
+         ["瑞幸", "星巴克", "霸王茶姬", "喜茶", "麦当劳", "肯德基", "美团外卖", "饿了么", "外卖", "火锅", "烧烤", "面馆", "咖啡", "奶茶"],
+         ["餐", "饭", "汉堡", "鸡腿", "披萨", "寿司", "包子", "早餐", "午餐", "晚餐", "食堂", "小吃", "粉", "粥", "茶", "甜品", "烘焙"]),
+        ("utilities",
+         ["国家电网", "电费", "水费", "燃气", "物业", "暖气", "供暖"],
+         ["能源", "自来水", "电网", "煤气", "物业费"]),
+        ("transport",
+         ["滴滴", "高德打车", "地铁", "公交", "铁路", "12306", "中石化", "中石油", "加油", "充电桩", "停车", "ETC"],
+         ["出行", "打车", "高速", "航空", "机票", "火车", "车费", "洗车", "保养"]),
+        ("housing",
+         ["房贷", "房租", "链家", "自如", "贝壳", "公积金"],
+         ["租金", "按揭", "租房", "装修", "家具"]),
+        ("medical",
+         ["医院", "诊所", "药房", "大药房", "体检", "牙科", "口腔"],
+         ["门诊", "挂号", "药", "疫苗", "医疗", "保健", "眼科"]),
+        ("telecom",
+         ["中国移动", "中国联通", "中国电信", "话费", "宽带", "Apple", "iCloud", "会员"],
+         ["流量", "订阅", "网费", "月卡", "年卡", "VIP"]),
+        ("shopping",
+         ["淘宝", "京东", "拼多多", "天猫", "唯品会", "优衣库", "迪卡侬", "宜家", "无印良品"],
+         ["旗舰店", "服饰", "鞋", "衣", "百货", "数码", "家电", "家居", "护肤"]),
+        ("entertainment",
+         ["电影", "猫眼", "淘票票", "大麦", "乐园", "KTV", "健身"],
+         ["门票", "演出", "游戏", "球馆", "游泳", "旅游", "酒店", "民宿"])
+    ]
+
+    static func normalizeMerchantKey(_ merchant: String) -> String {
+        merchant
+            .lowercased()
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "(", with: "")
+            .replacingOccurrences(of: ")", with: "")
+            .replacingOccurrences(of: "（", with: "")
+            .replacingOccurrences(of: "）", with: "")
+    }
+
+    /// Resolves account, ledger (family vs personal), and category using local rules + NaturalLanguage NLP:
+    /// 1) Account keyword matching (shared account -> automatically routes to family ledger)
+    /// 2) User's past merchant_rules memory
+    /// 3) Local NLP weighted category + household heuristic
+    static func resolve(_ bill: ParsedBill, now: Date = Date()) throws -> ResolvedBill {
+        let db = DatabaseManager.shared
+        let accounts = try db.fetchActiveAccounts()
+        let merchantKey = normalizeMerchantKey(bill.merchant)
+        let memoryRule = try db.fetchMerchantRule(for: merchantKey)
+        let semanticText = "\(bill.merchant) \(bill.suggestedNote)"
+
+        let matchedAccount = matchAccount(paymentMethod: bill.paymentMethod, accounts: accounts)
+
+        let ledgerId: String
+        let reason: String
+        if let rule = memoryRule {
+            ledgerId = rule.defaultLedgerId
+            reason = "命中历史商户偏好"
+        } else if let acc = matchedAccount, acc.scope == .shared {
+            ledgerId = DatabaseManager.familyLedgerID
+            reason = "命中家庭共享账户「\(acc.name)」"
+        } else if isLikelyFamilyExpense(text: semanticText) {
+            ledgerId = DatabaseManager.familyLedgerID
+            reason = "本地语义识别为家庭共同开支"
+        } else {
+            ledgerId = DatabaseManager.personalLedgerID
+            reason = "默认归入个人账本"
+        }
+
+        let categoryId: String
+        if bill.type == .transfer {
+            categoryId = "transfer"
+        } else if bill.type == .refund {
+            categoryId = "refund"
+        } else if bill.type == .income {
+            categoryId = semanticText.contains("工资") ? "salary" : "other_income"
+        } else if let rule = memoryRule {
+            categoryId = BillCategory.find(rule.categoryId).type == .expense ? rule.categoryId : "other_expense"
+        } else {
+            categoryId = classifyCategoryNLP(merchant: bill.merchant, note: bill.suggestedNote)
+        }
+
+        let paymentLabel: String
+        if let acc = matchedAccount {
+            paymentLabel = acc.name
+        } else if !bill.paymentMethod.isEmpty {
+            paymentLabel = bill.paymentMethod
+        } else {
+            paymentLabel = bill.channel.rawValue
+        }
+
+        let epoch = Int64(now.timeIntervalSince1970)
+        let minuteBucket = epoch / 60
+        let fingerprint = "\(minuteBucket)_\(bill.amountCents)_\(merchantKey)"
+
+        let record = TransactionRecord(
+            id: UUID().uuidString,
+            ledgerId: ledgerId,
+            accountId: matchedAccount?.id,
+            targetAccountId: nil,
+            type: bill.type,
+            amountCents: bill.amountCents,
+            categoryId: categoryId,
+            merchant: bill.merchant,
+            note: bill.suggestedNote,
+            occurredAt: epoch,
+            paidByMemberId: db.currentMemberId,
+            paidByName: db.currentMemberName,
+            paymentLabel: paymentLabel,
+            fingerprint: fingerprint,
+            isDeleted: false,
+            movedOutOfFamilyAt: nil,
+            eventTag: "",
+            partnerAckBy: "",
+            partnerComment: "",
+            needsReview: (bill.type == .transfer || bill.confidence < 0.85 || (bill.type == .expense && categoryId == "other_expense")),
+            updatedAt: Int64(Date().timeIntervalSince1970)
+        )
+
+        return ResolvedBill(record: record, matchedAccount: matchedAccount, routingReason: reason)
+    }
+
+    private static func matchAccount(paymentMethod: String, accounts: [Account]) -> Account? {
+        guard !paymentMethod.isEmpty else { return nil }
+        let normalized = paymentMethod.lowercased()
+        let ordered = accounts.sorted { ($0.scope == .shared ? 0 : 1) < ($1.scope == .shared ? 0 : 1) }
+        for acc in ordered {
+            for keyword in acc.matchKeywords where !keyword.isEmpty {
+                if normalized.contains(keyword.lowercased()) {
+                    return acc
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func isLikelyFamilyExpense(text: String) -> Bool {
+        familyHeuristicKeywords.contains { text.contains($0) }
+    }
+
+    /// Uses Apple's on-device NaturalLanguage Chinese word tokenizer + weighted scoring.
+    /// Zero extra binary size and safe inside background AppIntent memory limits.
+    private static func classifyCategoryNLP(merchant: String, note: String) -> String {
+        let combined = "\(merchant) \(note)"
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.string = combined
+        tokenizer.setLanguage(.simplifiedChinese)
+
+        var tokens: Set<String> = []
+        tokenizer.enumerateTokens(in: combined.startIndex..<combined.endIndex) { range, _ in
+            let token = String(combined[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !token.isEmpty { tokens.insert(token) }
+            return true
+        }
+
+        var bestCategory = "other_expense"
+        var bestScore = 0
+
+        for entry in weightedCategoryLexicon {
+            var score = 0
+            for kw in entry.strong {
+                if merchant.contains(kw) { score += 5 }
+                else if note.contains(kw) { score += 3 }
+                if tokens.contains(kw) { score += 2 }
+            }
+            for kw in entry.soft {
+                if merchant.contains(kw) { score += 2 }
+                else if note.contains(kw) { score += 2 }
+                if tokens.contains(kw) { score += 2 }
+            }
+            if score > bestScore {
+                bestScore = score
+                bestCategory = entry.categoryId
+            }
+        }
+        return bestCategory
+    }
+}

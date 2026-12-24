@@ -1,0 +1,488 @@
+import Foundation
+import GRDB
+
+enum LedgerKind: String, Codable, DatabaseValueConvertible {
+    case personal
+    case family
+}
+
+enum AccountScope: String, Codable, DatabaseValueConvertible {
+    case shared
+    case `private`
+}
+
+enum AccountType: String, Codable, DatabaseValueConvertible, CaseIterable {
+    case debit
+    case credit
+    case wallet
+    case sharedPot = "shared_pot"
+
+    var displayName: String {
+        switch self {
+        case .debit: return "储蓄卡"
+        case .credit: return "信用卡"
+        case .wallet: return "电子钱包"
+        case .sharedPot: return "家庭共同账户"
+        }
+    }
+}
+
+enum TransactionType: String, Codable, DatabaseValueConvertible, CaseIterable {
+    case expense
+    case income
+    case transfer
+    case refund
+
+    var displayName: String {
+        switch self {
+        case .expense: return "支出"
+        case .income: return "收入"
+        case .transfer: return "转账"
+        case .refund: return "退款"
+        }
+    }
+}
+
+enum RecurringCycle: String, Codable, DatabaseValueConvertible, CaseIterable {
+    case monthly
+    case yearly
+
+    var displayName: String {
+        switch self {
+        case .monthly: return "每月"
+        case .yearly: return "每年"
+        }
+    }
+}
+
+enum ViewScope: String, CaseIterable, Identifiable {
+    case family = "家庭"
+    case personal = "我的"
+    case all = "全部"
+
+    var id: String { rawValue }
+}
+
+struct Ledger: Codable, FetchableRecord, PersistableRecord, Identifiable, Hashable {
+    static let databaseTableName = "ledgers"
+
+    var id: String
+    var name: String
+    var kind: LedgerKind
+    var ckZoneName: String?
+    var monthlyBudgetCents: Int
+    var updatedAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, kind
+        case ckZoneName = "ck_zone_name"
+        case monthlyBudgetCents = "monthly_budget_cents"
+        case updatedAt = "updated_at"
+    }
+}
+
+struct Account: Codable, FetchableRecord, PersistableRecord, Identifiable, Hashable {
+    static let databaseTableName = "accounts"
+
+    var id: String
+    var ledgerId: String
+    var name: String
+    var scope: AccountScope
+    var type: AccountType
+    var matchKeywordsJSON: String
+    var initialBalanceCents: Int
+    var anchorAt: Int64
+    var isDeleted: Bool
+    var updatedAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case ledgerId = "ledger_id"
+        case name, scope, type
+        case matchKeywordsJSON = "match_keywords"
+        case initialBalanceCents = "initial_balance_cents"
+        case anchorAt = "anchor_at"
+        case isDeleted = "is_deleted"
+        case updatedAt = "updated_at"
+    }
+
+    var matchKeywords: [String] {
+        get {
+            guard let data = matchKeywordsJSON.data(using: .utf8),
+                  let list = try? JSONDecoder().decode([String].self, from: data) else {
+                return []
+            }
+            return list
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue),
+               let str = String(data: data, encoding: .utf8) {
+                matchKeywordsJSON = str
+            }
+        }
+    }
+}
+
+struct TransactionRecord: Codable, FetchableRecord, PersistableRecord, Identifiable, Hashable {
+    static let databaseTableName = "transactions"
+
+    var id: String
+    var ledgerId: String
+    var accountId: String?
+    var targetAccountId: String?
+    var type: TransactionType
+    var amountCents: Int
+    var categoryId: String
+    var merchant: String
+    var note: String
+    var occurredAt: Int64
+    var paidByMemberId: String
+    var paidByName: String
+    var paymentLabel: String
+    var fingerprint: String
+    var isDeleted: Bool
+    var movedOutOfFamilyAt: Int64?
+    var eventTag: String
+    var partnerAckBy: String
+    var partnerComment: String
+    var needsReview: Bool
+    var ackRevision: Int64 = 0
+    var detailsRevision: Int64 = 0
+    var categoryRevision: Int64 = 0
+    var refundOf: String? = nil
+    var feeCents: Int = 0
+    var duplicateOf: String? = nil
+    var unresolvedTransfer: Bool = false
+    var netCost: Int {
+        switch type {
+        case .expense: return amountCents
+        case .refund: return -amountCents
+        case .transfer: return feeCents
+        case .income: return 0
+        }
+    }
+    var costCategory: String { type == .transfer ? "bank_fee" : categoryId }
+    var updatedAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case ledgerId = "ledger_id"
+        case accountId = "account_id"
+        case targetAccountId = "target_account_id"
+        case type
+        case amountCents = "amount_cents"
+        case categoryId = "category_id"
+        case merchant, note
+        case occurredAt = "occurred_at"
+        case paidByMemberId = "paid_by_member_id"
+        case paidByName = "paid_by_name"
+        case paymentLabel = "payment_label"
+        case fingerprint
+        case isDeleted = "is_deleted"
+        case categoryRevision = "category_revision"
+        case detailsRevision = "details_revision"
+        case ackRevision = "ack_revision"
+        case refundOf = "refund_of"
+        case feeCents = "fee_cents"
+        case duplicateOf = "duplicate_of"
+        case unresolvedTransfer = "unresolved_transfer"
+        case movedOutOfFamilyAt = "moved_out_of_family_at"
+        case eventTag = "event_tag"
+        case partnerAckBy = "partner_ack_by"
+        case partnerComment = "partner_comment"
+        case needsReview = "needs_review"
+        case updatedAt = "updated_at"
+    }
+
+    init(
+        id: String,
+        ledgerId: String,
+        accountId: String?,
+        targetAccountId: String?,
+        type: TransactionType,
+        amountCents: Int,
+        categoryId: String,
+        merchant: String,
+        note: String,
+        occurredAt: Int64,
+        paidByMemberId: String,
+        paidByName: String,
+        paymentLabel: String,
+        fingerprint: String,
+        isDeleted: Bool,
+        movedOutOfFamilyAt: Int64? = nil,
+        eventTag: String = "",
+        partnerAckBy: String = "",
+        partnerComment: String = "",
+        needsReview: Bool = false,
+        updatedAt: Int64
+    ) {
+        self.id = id
+        self.ledgerId = ledgerId
+        self.accountId = accountId
+        self.targetAccountId = targetAccountId
+        self.type = type
+        self.amountCents = amountCents
+        self.categoryId = categoryId
+        self.merchant = merchant
+        self.note = note
+        self.occurredAt = occurredAt
+        self.paidByMemberId = paidByMemberId
+        self.paidByName = paidByName
+        self.paymentLabel = paymentLabel
+        self.fingerprint = fingerprint
+        self.isDeleted = isDeleted
+        self.movedOutOfFamilyAt = movedOutOfFamilyAt
+        self.eventTag = eventTag
+        self.partnerAckBy = partnerAckBy
+        self.partnerComment = partnerComment
+        self.needsReview = needsReview
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        ledgerId = try c.decode(String.self, forKey: .ledgerId)
+        accountId = try c.decodeIfPresent(String.self, forKey: .accountId)
+        targetAccountId = try c.decodeIfPresent(String.self, forKey: .targetAccountId)
+        type = try c.decode(TransactionType.self, forKey: .type)
+        amountCents = try c.decode(Int.self, forKey: .amountCents)
+        categoryId = try c.decode(String.self, forKey: .categoryId)
+        merchant = try c.decode(String.self, forKey: .merchant)
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        occurredAt = try c.decode(Int64.self, forKey: .occurredAt)
+        paidByMemberId = try c.decode(String.self, forKey: .paidByMemberId)
+        paidByName = try c.decode(String.self, forKey: .paidByName)
+        paymentLabel = try c.decode(String.self, forKey: .paymentLabel)
+        fingerprint = try c.decode(String.self, forKey: .fingerprint)
+        isDeleted = try c.decodeIfPresent(Bool.self, forKey: .isDeleted) ?? false
+        categoryRevision = try c.decodeIfPresent(Int64.self, forKey: .categoryRevision) ?? 0
+        detailsRevision = try c.decodeIfPresent(Int64.self, forKey: .detailsRevision) ?? 0
+        ackRevision = try c.decodeIfPresent(Int64.self, forKey: .ackRevision) ?? 0
+        refundOf = try c.decodeIfPresent(String.self, forKey: .refundOf)
+        feeCents = try c.decodeIfPresent(Int.self, forKey: .feeCents) ?? 0
+        duplicateOf = try c.decodeIfPresent(String.self, forKey: .duplicateOf)
+        let explicitPending = try c.decodeIfPresent(Bool.self, forKey: .unresolvedTransfer)
+        unresolvedTransfer = explicitPending ?? false
+        movedOutOfFamilyAt = try c.decodeIfPresent(Int64.self, forKey: .movedOutOfFamilyAt)
+        eventTag = try c.decodeIfPresent(String.self, forKey: .eventTag) ?? ""
+        partnerAckBy = try c.decodeIfPresent(String.self, forKey: .partnerAckBy) ?? ""
+        partnerComment = try c.decodeIfPresent(String.self, forKey: .partnerComment) ?? ""
+        needsReview = try c.decodeIfPresent(Bool.self, forKey: .needsReview) ?? false
+        
+        updatedAt = try c.decode(Int64.self, forKey: .updatedAt)
+        if explicitPending == nil && type == .transfer && (accountId == nil || targetAccountId == nil) { unresolvedTransfer = true }
+        if unresolvedTransfer || duplicateOf != nil { needsReview = true }
+    }
+
+    var occurredDate: Date {
+        Date(timeIntervalSince1970: TimeInterval(occurredAt))
+    }
+
+    var formattedAmount: String {
+        MoneyFormat.yuan(fromCents: amountCents)
+    }
+}
+
+struct RecurringItem: Codable, FetchableRecord, PersistableRecord, Identifiable, Hashable {
+    static let databaseTableName = "recurring_items"
+
+    var id: String
+    var name: String
+    var amountCents: Int
+    var cycle: RecurringCycle
+    var billingDay: Int // 1...31
+    var categoryId: String
+    var ownerName: String
+    var isDeleted: Bool
+    var updatedAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, cycle
+        case amountCents = "amount_cents"
+        case billingDay = "billing_day"
+        case categoryId = "category_id"
+        case ownerName = "owner_name"
+        case isDeleted = "is_deleted"
+        case updatedAt = "updated_at"
+    }
+
+    var monthlyEquivalentCents: Int {
+        cycle == .monthly ? amountCents : Int((Double(amountCents) / 12.0).rounded())
+    }
+
+    /// Days until the next billing date (0 means due today).
+    func daysUntilNextDue(from now: Date = Date()) -> Int {
+        let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: now)
+        let comps = cal.dateComponents([.year, .month, .day], from: todayStart)
+        let currentDay = comps.day ?? 1
+        let clampedDay = min(max(billingDay, 1), 28)
+
+        if clampedDay >= currentDay {
+            return clampedDay - currentDay
+        }
+        guard let nextMonth = cal.date(byAdding: .month, value: 1, to: todayStart),
+              let nextDue = cal.date(from: DateComponents(
+                year: cal.component(.year, from: nextMonth),
+                month: cal.component(.month, from: nextMonth),
+                day: clampedDay
+              )) else {
+            return 30
+        }
+        return cal.dateComponents([.day], from: todayStart, to: nextDue).day ?? 30
+    }
+}
+
+struct SavingsGoal: Codable, FetchableRecord, PersistableRecord, Identifiable, Hashable {
+    static let databaseTableName = "savings_goals"
+
+    var id: String
+    var name: String
+    var targetCents: Int
+    var currentCents: Int
+    var deadlineText: String
+    var isDeleted: Bool
+    var updatedAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case id, name
+        case targetCents = "target_cents"
+        case currentCents = "current_cents"
+        case deadlineText = "deadline_text"
+        case isDeleted = "is_deleted"
+        case updatedAt = "updated_at"
+    }
+
+    var progress: Double {
+        guard targetCents > 0 else { return 0 }
+        return min(Double(currentCents) / Double(targetCents), 1.0)
+    }
+}
+
+struct EventTagSummary: Identifiable, Hashable {
+    var id: String { tag }
+    let tag: String
+    let totalExpenseCents: Int
+    let count: Int
+}
+
+struct FamilyHealthInsight {
+    let thisMonthExpenseCents: Int
+    let lastMonthExpenseCents: Int
+    let fixedMonthlyCents: Int
+    let dailyRemainingCents: Int
+    let topCategoryName: String
+    let topCategoryCents: Int
+    let summaryHeadline: String
+}
+
+struct MerchantRule: Codable, FetchableRecord, PersistableRecord, Identifiable, Hashable {
+    static let databaseTableName = "merchant_rules"
+
+    var id: String { merchantKey }
+    var merchantKey: String
+    var categoryId: String
+    var defaultLedgerId: String
+    var hitCount: Int
+    var updatedAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case merchantKey = "merchant_key"
+        case categoryId = "category_id"
+        case defaultLedgerId = "default_ledger_id"
+        case hitCount = "hit_count"
+        case updatedAt = "updated_at"
+    }
+}
+
+struct AccountBalanceSummary: Identifiable, Hashable {
+    var id: String { account.id }
+    let account: Account
+    let currentBalanceCents: Int
+}
+
+struct BillCategory: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let symbol: String
+    let type: TransactionType
+
+    static let all: [BillCategory] = [
+        BillCategory(id: "dining", name: "餐饮", symbol: "fork.knife", type: .expense),
+        BillCategory(id: "groceries", name: "买菜日用", symbol: "basket", type: .expense),
+        BillCategory(id: "utilities", name: "水电物业", symbol: "bolt.fill", type: .expense),
+        BillCategory(id: "transport", name: "交通出行", symbol: "car.fill", type: .expense),
+        BillCategory(id: "shopping", name: "购物服饰", symbol: "bag.fill", type: .expense),
+        BillCategory(id: "housing", name: "房贷房租", symbol: "house.fill", type: .expense),
+        BillCategory(id: "medical", name: "医疗健康", symbol: "cross.case.fill", type: .expense),
+        BillCategory(id: "entertainment", name: "休闲娱乐", symbol: "film.fill", type: .expense),
+        BillCategory(id: "telecom", name: "通讯订阅", symbol: "wifi", type: .expense),
+        BillCategory(id: "other_expense", name: "其他支出", symbol: "ellipsis.circle", type: .expense),
+        BillCategory(id: "salary", name: "工资收入", symbol: "banknote.fill", type: .income),
+        BillCategory(id: "bonus", name: "奖金理财", symbol: "chart.line.uptrend.xyaxis", type: .income),
+        BillCategory(id: "bank_fee", name: "手续费", symbol: "creditcard", type: .expense),
+        BillCategory(id: "other_income", name: "其他收入", symbol: "plus.circle", type: .income),
+        BillCategory(id: "transfer", name: "账户互转", symbol: "arrow.left.arrow.right", type: .transfer),
+        BillCategory(id: "refund", name: "退款冲销", symbol: "arrow.uturn.backward.circle", type: .refund)
+    ]
+
+    static let presetEventTags: [String] = [
+        "房子装修", "国庆旅游", "宝宝成长", "过年开销", "爱车养护", "宠物专项"
+    ]
+
+    static func find(_ id: String) -> BillCategory {
+        all.first(where: { $0.id == id }) ?? all[9]
+    }
+}
+
+struct LedgerError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+enum MoneyFormat {
+    static func parse(_ text: String) -> Int? {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.range(of: #"^[0-9]{1,10}([.][0-9]{0,2})?$"#, options: .regularExpression) != nil,
+              let amount = Decimal(string: value, locale: Locale(identifier: "en_US_POSIX")) else { return nil }
+        return NSDecimalNumber(decimal: amount * 100).intValue
+    }
+    static func yuan(fromCents cents: Int, signed: Bool = false) -> String {
+        let absVal = Double(abs(cents)) / 100.0
+        let formatted = String(format: "%.2f", absVal)
+        if cents < 0 {
+            return "-¥\(formatted)"
+        }
+        return signed && cents > 0 ? "+¥\(formatted)" : "¥\(formatted)"
+    }
+}
+
+struct FamilySyncPacket: Codable {
+    let senderMemberId: String
+    let senderName: String
+    let sharedAccounts: [Account]
+    let familyTransactions: [TransactionRecord]
+    let familyBudgetCents: Int
+    var familyBudgetUpdatedAt: Int64? = nil
+    var recurringItems: [RecurringItem]? = nil
+    var savingsGoals: [SavingsGoal]? = nil
+    var sharedShortcutURL: String? = nil
+}
+
+struct FullBackupArchive: Codable {
+    let version: Int
+    let exportedAt: Int64
+    let memberName: String
+    let ledgers: [Ledger]
+    let accounts: [Account]
+    let transactions: [TransactionRecord]
+    let merchantRules: [MerchantRule]
+    var recurringItems: [RecurringItem]? = nil
+    var savingsGoals: [SavingsGoal]? = nil
+    let remoteProvider: String
+    let remoteEndpointURL: String
+    let remoteApiKey: String
+    let remoteFamilyCode: String
+}
