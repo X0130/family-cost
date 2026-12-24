@@ -17,7 +17,7 @@ struct RecordScreenshotIntent: AppIntent {
     var screenshot: IntentFile
 
     static var parameterSummary: some ParameterSummary {
-        Summary("识别 \(.$screenshot) 并自动记账")
+        Summary("识别 \(\.$screenshot) 并自动记账")
     }
 
     func perform() async throws -> some IntentResult & ShowsSnippetView {
@@ -64,7 +64,7 @@ struct RecordBankSMSIntent: AppIntent {
     var content: String
 
     static var parameterSummary: some ParameterSummary {
-        Summary("解析 \(.$content) 并无感记账")
+        Summary("解析 \(\.$content) 并无感记账")
     }
 
     @Parameter(title: "发件人（可选）")
