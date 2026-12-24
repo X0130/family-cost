@@ -230,4 +230,19 @@ struct FamilySyncPacket: Codable {
     let sharedAccounts: [Account]
     let familyTransactions: [TransactionRecord]
     let familyBudgetCents: Int
+    var familyBudgetUpdatedAt: Int64? = nil
+}
+
+struct FullBackupArchive: Codable {
+    let version: Int
+    let exportedAt: Int64
+    let memberName: String
+    let ledgers: [Ledger]
+    let accounts: [Account]
+    let transactions: [TransactionRecord]
+    let merchantRules: [MerchantRule]
+    let remoteProvider: String
+    let remoteEndpointURL: String
+    let remoteApiKey: String
+    let remoteFamilyCode: String
 }

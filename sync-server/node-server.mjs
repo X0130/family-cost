@@ -74,7 +74,14 @@ const server = http.createServer((req, res) => {
             senderName: incoming.senderName,
             sharedAccounts: mergeByIdLWW(existing.sharedAccounts, incoming.sharedAccounts),
             familyTransactions: mergeByIdLWW(existing.familyTransactions, incoming.familyTransactions),
-            familyBudgetCents: incoming.familyBudgetCents ?? existing.familyBudgetCents
+            familyBudgetCents:
+              (incoming.familyBudgetUpdatedAt ?? 0) >= (existing.familyBudgetUpdatedAt ?? 0)
+                ? (incoming.familyBudgetCents ?? existing.familyBudgetCents)
+                : existing.familyBudgetCents,
+            familyBudgetUpdatedAt: Math.max(
+              incoming.familyBudgetUpdatedAt ?? 0,
+              existing.familyBudgetUpdatedAt ?? 0
+            )
           }
         : incoming;
       fs.writeFileSync(tmpPath, JSON.stringify(merged));

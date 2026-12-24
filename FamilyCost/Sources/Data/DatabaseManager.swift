@@ -38,6 +38,11 @@ final class DatabaseManager {
             try db.execute(sql: "PRAGMA foreign_keys = ON")
         }
         do {
+            if FileManager.default.fileExists(atPath: url.path) {
+                let backupURL = url.deletingLastPathComponent().appendingPathComponent("familycost.pre-migration.sqlite")
+                try? FileManager.default.removeItem(at: backupURL)
+                try? FileManager.default.copyItem(at: url, to: backupURL)
+            }
             dbPool = try DatabasePool(path: url.path, configuration: config)
             try migrator.migrate(dbPool)
             try seedIfNeeded()
@@ -123,7 +128,8 @@ final class DatabaseManager {
     }
 
     private func seedIfNeeded() throws {
-        let now = Int64(Date().timeIntervalSince1970)
+        // Use epoch 1 for starter seeds so any real user edit or NAS cloud record always wins during sync/reinstall.
+        let seedEpoch: Int64 = 1
         try dbPool.write { db in
             let ledgerCount = try Ledger.fetchCount(db)
             guard ledgerCount == 0 else { return }
@@ -134,7 +140,7 @@ final class DatabaseManager {
                 kind: .family,
                 ckZoneName: CloudKitSyncManager.familyZoneName,
                 monthlyBudgetCents: 800_000,
-                updatedAt: now
+                updatedAt: seedEpoch
             )
             let personal = Ledger(
                 id: Self.personalLedgerID,
@@ -142,7 +148,7 @@ final class DatabaseManager {
                 kind: .personal,
                 ckZoneName: nil,
                 monthlyBudgetCents: 300_000,
-                updatedAt: now
+                updatedAt: seedEpoch
             )
             try family.insert(db)
             try personal.insert(db)
@@ -156,9 +162,9 @@ final class DatabaseManager {
                     type: .sharedPot,
                     matchKeywordsJSON: #"["小荷包","家庭基金"]"#,
                     initialBalanceCents: 1_500_000,
-                    anchorAt: now,
+                    anchorAt: seedEpoch,
                     isDeleted: false,
-                    updatedAt: now
+                    updatedAt: seedEpoch
                 ),
                 Account(
                     id: "acc_shared_debit",
@@ -168,9 +174,9 @@ final class DatabaseManager {
                     type: .debit,
                     matchKeywordsJSON: #"["6019","家庭卡"]"#,
                     initialBalanceCents: 4_200_000,
-                    anchorAt: now,
+                    anchorAt: seedEpoch,
                     isDeleted: false,
-                    updatedAt: now
+                    updatedAt: seedEpoch
                 ),
                 Account(
                     id: "acc_shared_kin",
@@ -180,9 +186,9 @@ final class DatabaseManager {
                     type: .sharedPot,
                     matchKeywordsJSON: #"["亲属卡","亲情卡"]"#,
                     initialBalanceCents: 300_000,
-                    anchorAt: now,
+                    anchorAt: seedEpoch,
                     isDeleted: false,
-                    updatedAt: now
+                    updatedAt: seedEpoch
                 ),
                 Account(
                     id: "acc_private_cmb",
@@ -192,9 +198,9 @@ final class DatabaseManager {
                     type: .credit,
                     matchKeywordsJSON: #"["8821","招商银行","招行"]"#,
                     initialBalanceCents: 0,
-                    anchorAt: now,
+                    anchorAt: seedEpoch,
                     isDeleted: false,
-                    updatedAt: now
+                    updatedAt: seedEpoch
                 ),
                 Account(
                     id: "acc_private_wechat",
@@ -204,9 +210,9 @@ final class DatabaseManager {
                     type: .wallet,
                     matchKeywordsJSON: #"["零钱","零钱通"]"#,
                     initialBalanceCents: 245_000,
-                    anchorAt: now,
+                    anchorAt: seedEpoch,
                     isDeleted: false,
-                    updatedAt: now
+                    updatedAt: seedEpoch
                 )
             ]
             for account in starterAccounts {
@@ -457,13 +463,14 @@ final class DatabaseManager {
                     sanitized.paymentLabel = "\(tx.paidByName)个人支付"
                     return sanitized
                 }
-            let budget = (try Ledger.fetchOne(db, key: Self.familyLedgerID))?.monthlyBudgetCents ?? 800_000
+            let familyLedger = try Ledger.fetchOne(db, key: Self.familyLedgerID)
             return FamilySyncPacket(
                 senderMemberId: currentMemberId,
                 senderName: currentMemberName,
                 sharedAccounts: sharedAccounts,
                 familyTransactions: familyTxs,
-                familyBudgetCents: budget
+                familyBudgetCents: familyLedger?.monthlyBudgetCents ?? 800_000,
+                familyBudgetUpdatedAt: familyLedger?.updatedAt ?? 1
             )
         }
     }
@@ -499,13 +506,85 @@ final class DatabaseManager {
                 }
             }
 
+            let remoteBudgetTs = packet.familyBudgetUpdatedAt ?? Int64(Date().timeIntervalSince1970)
             if var family = try Ledger.fetchOne(db, key: Self.familyLedgerID),
+               remoteBudgetTs > family.updatedAt,
                family.monthlyBudgetCents != packet.familyBudgetCents {
                 family.monthlyBudgetCents = packet.familyBudgetCents
+                family.updatedAt = remoteBudgetTs
                 try family.update(db)
+                merged += 1
             }
         }
         return merged
+    }
+
+    func exportFullBackupData() throws -> Data {
+        let cfg = RemoteCloudSyncManager.shared.loadConfig()
+        let archive = try dbPool.read { db in
+            FullBackupArchive(
+                version: 1,
+                exportedAt: Int64(Date().timeIntervalSince1970),
+                memberName: currentMemberName,
+                ledgers: try Ledger.fetchAll(db),
+                accounts: try Account.fetchAll(db),
+                transactions: try TransactionRecord.fetchAll(db),
+                merchantRules: try MerchantRule.fetchAll(db),
+                remoteProvider: cfg.provider.rawValue,
+                remoteEndpointURL: cfg.endpointURL,
+                remoteApiKey: cfg.apiKey,
+                remoteFamilyCode: cfg.familyCode
+            )
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(archive)
+    }
+
+    func importFullBackupData(_ data: Data) throws -> (txCount: Int, accountCount: Int) {
+        let archive = try JSONDecoder().decode(FullBackupArchive.self, from: data)
+        if !archive.memberName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            currentMemberName = archive.memberName
+        }
+
+        try dbPool.write { db in
+            for ledger in archive.ledgers {
+                if let local = try Ledger.fetchOne(db, key: ledger.id), local.updatedAt > ledger.updatedAt {
+                    continue
+                }
+                try ledger.save(db)
+            }
+            for acc in archive.accounts {
+                if let local = try Account.fetchOne(db, key: acc.id), local.updatedAt > acc.updatedAt {
+                    continue
+                }
+                try acc.save(db)
+            }
+            for tx in archive.transactions {
+                if let local = try TransactionRecord.fetchOne(db, key: tx.id), local.updatedAt > tx.updatedAt {
+                    continue
+                }
+                try tx.save(db)
+            }
+            for rule in archive.merchantRules {
+                if let local = try MerchantRule.fetchOne(db, key: rule.merchantKey), local.updatedAt > rule.updatedAt {
+                    continue
+                }
+                try rule.save(db)
+            }
+        }
+
+        let provider = RemoteSyncProvider(rawValue: archive.remoteProvider) ?? .customHTTP
+        let restoredConfig = RemoteSyncConfig(
+            provider: provider,
+            endpointURL: archive.remoteEndpointURL,
+            apiKey: archive.remoteApiKey,
+            familyCode: archive.remoteFamilyCode
+        )
+        Task {
+            await RemoteCloudSyncManager.shared.saveConfig(restoredConfig)
+        }
+        return (archive.transactions.count, archive.accounts.count)
     }
 
     private func upsertMerchantRule(db: Database, key: String, categoryId: String, ledgerId: String, now: Int64) throws {
