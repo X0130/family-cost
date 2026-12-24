@@ -13,8 +13,15 @@ struct LedgerHomeView: View {
             ZStack(alignment: .bottom) {
                 VStack(spacing: 0) {
                     scopeAndMonthBar
-                    summaryHeader
-                    transactionList
+
+                    TabView(selection: $viewModel.scope) {
+                        ForEach(ViewScope.allCases) { pageScope in
+                            ledgerPage(for: pageScope)
+                                .tag(pageScope)
+                        }
+                    }
+                    .tabViewStyle(.page(indexDisplayMode: .never))
+                    .animation(.spring(response: 0.34, dampingFraction: 0.86), value: viewModel.scope)
                 }
 
                 if let toast = viewModel.undoToastMessage {
@@ -24,6 +31,7 @@ struct LedgerHomeView: View {
                         .padding(.bottom, 12)
                 }
             }
+            .background(Color(.systemGroupedBackground))
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: viewModel.undoToastMessage)
             .navigationTitle("家账")
             .navigationBarTitleDisplayMode(.inline)
@@ -38,13 +46,13 @@ struct LedgerHomeView: View {
                 }
             }
             .sheet(isPresented: $showAddSheet) {
-                QuickAddTransactionSheet(onSaved: { hapticSaveTick += 1 })
+                QuickAddTransactionSheet(initialScope: viewModel.scope, onSaved: { hapticSaveTick += 1 })
                     .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
             }
             .sheet(item: $editingTransaction) { tx in
                 EditTransactionSheet(tx: tx, onChanged: { hapticSaveTick += 1 }, onDeleted: { hapticWarnTick += 1 })
-                    .presentationDetents([.medium])
+                    .presentationDetents([.medium, .large])
                     .presentationDragIndicator(.visible)
             }
             .sensoryFeedback(.selection, trigger: viewModel.scope)
@@ -62,7 +70,6 @@ struct LedgerHomeView: View {
                     Button {
                         withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
                             viewModel.scope = scope
-                            viewModel.reload()
                         }
                     } label: {
                         Text(scope.rawValue)
@@ -84,6 +91,7 @@ struct LedgerHomeView: View {
             }
             .padding(3)
             .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 9))
+            .animation(.spring(response: 0.32, dampingFraction: 0.82), value: viewModel.scope)
 
             HStack(spacing: 4) {
                 Button {
@@ -117,59 +125,109 @@ struct LedgerHomeView: View {
         .background(Color(.systemBackground))
     }
 
-    private var transactionList: some View {
-        List {
-            if viewModel.transactions.isEmpty {
-                ContentUnavailableView(
-                    "本月暂无账单",
-                    systemImage: "doc.text",
-                    description: Text("双击手机背面截屏或点右上角快捷记一笔")
-                )
-            } else {
-                ForEach(groupedByDay, id: \.0) { dayTitle, items in
-                    Section(dayTitle) {
-                        ForEach(items) { tx in
-                            transactionItemRow(tx)
+    private func ledgerPage(for pageScope: ViewScope) -> some View {
+        let pageTxs = viewModel.transactions(for: pageScope)
+        let groups = groupedByDay(for: pageTxs)
+
+        return ScrollView {
+            VStack(spacing: 0) {
+                summaryHeader(for: pageScope)
+
+                if pageTxs.isEmpty {
+                    ContentUnavailableView(
+                        "本月暂无\(pageScope.rawValue)账单",
+                        systemImage: "doc.text",
+                        description: Text("左右滑动可切换账本，双击背面截屏或点右上角记一笔")
+                    )
+                    .padding(.top, 56)
+                } else {
+                    LazyVStack(spacing: 14) {
+                        ForEach(groups, id: \.0) { dayTitle, items in
+                            dayCard(dayTitle: dayTitle, items: items, pageScope: pageScope)
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 14)
+                    .padding(.bottom, 28)
+                    .animation(.snappy(duration: 0.28), value: pageTxs.map(\.id))
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .background(Color(.systemGroupedBackground))
         .refreshable {
             await viewModel.refreshFromCloud()
             hapticSaveTick += 1
         }
-        .animation(.snappy(duration: 0.28), value: viewModel.transactions.map(\.id))
     }
 
-    private func transactionItemRow(_ tx: TransactionRecord) -> some View {
+    private func dayCard(dayTitle: String, items: [TransactionRecord], pageScope: ViewScope) -> some View {
+        let dayExp = max(
+            0,
+            items.filter { $0.type == .expense }.reduce(0) { $0 + $1.amountCents }
+                - items.filter { $0.type == .refund }.reduce(0) { $0 + $1.amountCents }
+        )
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(dayTitle)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.secondary)
+                Spacer()
+                if dayExp > 0 {
+                    Text("支出 \(MoneyFormat.yuan(fromCents: dayExp))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(Color.secondary)
+                }
+            }
+            .padding(.horizontal, 4)
+
+            VStack(spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, tx in
+                    transactionItemRow(tx, pageScope: pageScope)
+                    if index < items.count - 1 {
+                        Divider()
+                            .padding(.leading, 58)
+                    }
+                }
+            }
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
+
+    private func transactionItemRow(_ tx: TransactionRecord, pageScope: ViewScope) -> some View {
         let isFamily = tx.ledgerId == DatabaseManager.familyLedgerID
         return Button {
             editingTransaction = tx
         } label: {
-            TransactionRow(tx: tx)
+            TransactionRow(tx: tx, showLedgerPrefix: pageScope == .all)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+        .contextMenu {
+            Button {
+                editingTransaction = tx
+            } label: {
+                Label("编辑备注与详情", systemImage: "square.and.pencil")
+            }
+
             Button {
                 withAnimation(.snappy(duration: 0.28)) {
                     viewModel.toggleLedger(for: tx)
                 }
                 hapticSaveTick += 1
             } label: {
-                Label(isFamily ? "转个人" : "转家庭", systemImage: "arrow.left.arrow.right")
+                Label(isFamily ? "转入个人账本" : "转入家庭账本", systemImage: "arrow.left.arrow.right")
             }
-            .tint(.teal)
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+
             Button(role: .destructive) {
                 withAnimation(.snappy(duration: 0.28)) {
                     viewModel.deleteTransaction(tx)
                 }
                 hapticWarnTick += 1
             } label: {
-                Label("删除", systemImage: "trash")
+                Label("删除账单", systemImage: "trash")
             }
         }
     }
@@ -201,18 +259,20 @@ struct LedgerHomeView: View {
         .shadow(color: Color.black.opacity(0.12), radius: 12, y: 4)
     }
 
-    private var summaryHeader: some View {
+    private func summaryHeader(for pageScope: ViewScope) -> some View {
+        let expenseCents = viewModel.totalExpenseCents(for: pageScope)
+        let incomeCents = viewModel.totalIncomeCents(for: pageScope)
         let budgetProgress = viewModel.familyBudgetCents > 0
-            ? min(Double(viewModel.totalExpenseCents) / Double(viewModel.familyBudgetCents), 1.0)
+            ? min(Double(expenseCents) / Double(viewModel.familyBudgetCents), 1.0)
             : 0
 
         return VStack(spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("本月净支出")
+                    Text("\(pageScope.rawValue)本月净支出")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text(MoneyFormat.yuan(fromCents: viewModel.totalExpenseCents))
+                        .foregroundStyle(Color.secondary)
+                    Text(MoneyFormat.yuan(fromCents: expenseCents))
                         .font(.title2.weight(.bold).monospacedDigit())
                         .contentTransition(.numericText())
                 }
@@ -220,20 +280,20 @@ struct LedgerHomeView: View {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("本月收入")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text(MoneyFormat.yuan(fromCents: viewModel.totalIncomeCents))
+                        .foregroundStyle(Color.secondary)
+                    Text(MoneyFormat.yuan(fromCents: incomeCents))
                         .font(.headline.weight(.semibold).monospacedDigit())
                         .foregroundStyle(Color.green)
                         .contentTransition(.numericText())
                 }
             }
 
-            if viewModel.scope == .family {
+            if pageScope == .family {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("家庭月预算 \(MoneyFormat.yuan(fromCents: viewModel.familyBudgetCents))")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                         Spacer()
                         Text("已用 \(Int(budgetProgress * 100))%")
                             .font(.caption2.monospacedDigit())
@@ -247,16 +307,20 @@ struct LedgerHomeView: View {
             }
         }
         .padding(.horizontal)
+        .padding(.top, 8)
         .padding(.bottom, 12)
         .background(Color(.systemBackground))
-        .animation(.snappy(duration: 0.3), value: viewModel.totalExpenseCents)
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+        .animation(.snappy(duration: 0.3), value: expenseCents)
     }
 
-    private var groupedByDay: [(String, [TransactionRecord])] {
+    private func groupedByDay(for list: [TransactionRecord]) -> [(String, [TransactionRecord])] {
         let formatter = DateFormatter()
         formatter.dateFormat = "MM月dd日 EEEE"
         formatter.locale = Locale(identifier: "zh_CN")
-        let dict = Dictionary(grouping: viewModel.transactions) { tx in
+        let dict = Dictionary(grouping: list) { tx in
             formatter.string(from: tx.occurredDate)
         }
         return dict.sorted { lhs, rhs in
@@ -267,17 +331,36 @@ struct LedgerHomeView: View {
 
 private struct TransactionRow: View {
     let tx: TransactionRecord
+    var showLedgerPrefix: Bool = false
+
+    private var amountText: String {
+        switch tx.type {
+        case .expense: return "-\(tx.formattedAmount)"
+        case .transfer: return "⇄ \(tx.formattedAmount)"
+        case .income, .refund: return "+\(tx.formattedAmount)"
+        }
+    }
+
+    private var amountColor: Color {
+        switch tx.type {
+        case .expense: return Color.primary
+        case .transfer: return Color.secondary
+        case .income: return Color.green
+        case .refund: return Color.teal
+        }
+    }
 
     var body: some View {
         let cat = BillCategory.find(tx.categoryId)
         let isFamily = tx.ledgerId == DatabaseManager.familyLedgerID
+        let prefix = showLedgerPrefix ? (isFamily ? "家庭 · " : "个人 · ") : ""
 
-        HStack(spacing: 12) {
+        HStack(alignment: .center, spacing: 12) {
             Image(systemName: cat.symbol)
                 .font(.body)
                 .frame(width: 34, height: 34)
                 .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 8))
-                .foregroundStyle(.primary)
+                .foregroundStyle(Color.primary)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
@@ -290,21 +373,33 @@ private struct TransactionRow: View {
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
                             .background(Color.teal.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
-                            .foregroundStyle(.teal)
+                            .foregroundStyle(Color.teal)
                     }
                 }
-                Text("\(cat.name) · \(tx.paymentLabel)")
+                Text("\(prefix)\(cat.name) · \(tx.paymentLabel)")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
+                    .lineLimit(1)
+
+                if !tx.note.isEmpty {
+                    HStack(spacing: 4) {
+                        Image(systemName: "text.bubble")
+                            .font(.caption2)
+                        Text(tx.note)
+                            .font(.caption)
+                            .lineLimit(2)
+                    }
+                    .foregroundStyle(Color.teal)
+                    .padding(.top, 1)
+                }
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            Text(tx.type == .expense ? "-\(tx.formattedAmount)" : "+\(tx.formattedAmount)")
+            Text(amountText)
                 .font(.subheadline.weight(.semibold).monospacedDigit())
-                .foregroundStyle(tx.type == .expense ? Color.primary : Color.green)
+                .foregroundStyle(amountColor)
         }
-        .padding(.vertical, 2)
     }
 }
 
@@ -318,112 +413,166 @@ private struct EditTransactionSheet: View {
 
     @State private var isFamily: Bool = true
     @State private var selectedCategoryId: String = "groceries"
+    @State private var merchantText: String = ""
+    @State private var noteText: String = ""
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 16) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(tx.merchant)
-                            .font(.headline)
-                        Text(tx.paymentLabel)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Text(tx.formattedAmount)
-                        .font(.title2.weight(.bold).monospacedDigit())
-                }
-                .padding(.horizontal)
-
-                Picker("归属账本", selection: $isFamily) {
-                    Text("家庭共同账本").tag(true)
-                    Text("个人私密账本").tag(false)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
-                .onChange(of: isFamily) { _, newValue in
-                    let currentIsFamily = tx.ledgerId == DatabaseManager.familyLedgerID
-                    if newValue != currentIsFamily {
-                        viewModel.toggleLedger(for: tx)
-                        onChanged()
-                    }
-                }
-
-                LazyVGrid(columns: columns, spacing: 10) {
-                    ForEach(BillCategory.all.filter { $0.type == .expense }) { cat in
-                        let active = selectedCategoryId == cat.id
-                        Button {
-                            withAnimation(.snappy(duration: 0.2)) {
-                                selectedCategoryId = cat.id
-                            }
-                            viewModel.updateCategory(for: tx, categoryId: cat.id)
-                            onChanged()
-                        } label: {
-                            VStack(spacing: 5) {
-                                Image(systemName: cat.symbol)
-                                    .font(.body)
-                                Text(cat.name)
-                                    .font(.caption2.weight(.medium))
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(
-                                active ? Color.teal : Color(.secondarySystemFill),
-                                in: RoundedRectangle(cornerRadius: 8)
-                            )
-                            .foregroundStyle(active ? Color.white : Color.primary)
+            ScrollView {
+                VStack(spacing: 16) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(merchantText.isEmpty ? tx.merchant : merchantText)
+                                .font(.headline)
+                            Text(tx.paymentLabel)
+                                .font(.caption)
+                                .foregroundStyle(Color.secondary)
                         }
-                        .buttonStyle(.plain)
+                        Spacer()
+                        Text(tx.formattedAmount)
+                            .font(.title2.weight(.bold).monospacedDigit())
                     }
-                }
-                .padding(.horizontal)
+                    .padding(.horizontal)
 
-                Spacer()
+                    VStack(spacing: 10) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "storefront")
+                                .foregroundStyle(Color.secondary)
+                                .frame(width: 20)
+                            TextField("商户或账单标题", text: $merchantText)
+                                .font(.subheadline)
+                                .submitLabel(.next)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
 
-                Button(role: .destructive) {
-                    viewModel.deleteTransaction(tx)
-                    onDeleted()
-                    dismiss()
-                } label: {
-                    Label("删除这笔账单", systemImage: "trash")
-                        .frame(maxWidth: .infinity)
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "pencil.line")
+                                .foregroundStyle(Color.teal)
+                                .frame(width: 20)
+                                .padding(.top, 2)
+                            TextField("备注：具体干了什么（如：周末买菜、给爸妈买水果）", text: $noteText, axis: .vertical)
+                                .font(.subheadline)
+                                .lineLimit(1...3)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .padding(.horizontal)
+
+                    Picker("归属账本", selection: $isFamily) {
+                        Text("家庭共同账本").tag(true)
+                        Text("个人私密账本").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal)
+                    .onChange(of: isFamily) { _, newValue in
+                        let currentIsFamily = tx.ledgerId == DatabaseManager.familyLedgerID
+                        if newValue != currentIsFamily {
+                            viewModel.toggleLedger(for: tx)
+                            onChanged()
+                        }
+                    }
+
+                    LazyVGrid(columns: columns, spacing: 10) {
+                        ForEach(BillCategory.all.filter { $0.type == .expense }) { cat in
+                            let active = selectedCategoryId == cat.id
+                            Button {
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    selectedCategoryId = cat.id
+                                }
+                                viewModel.updateCategory(for: tx, categoryId: cat.id)
+                                onChanged()
+                            } label: {
+                                VStack(spacing: 5) {
+                                    Image(systemName: cat.symbol)
+                                        .font(.body)
+                                    Text(cat.name)
+                                        .font(.caption2.weight(.medium))
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(
+                                    active ? Color.teal : Color(.secondarySystemFill),
+                                    in: RoundedRectangle(cornerRadius: 8)
+                                )
+                                .foregroundStyle(active ? Color.white : Color.primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal)
+
+                    Button(role: .destructive) {
+                        viewModel.deleteTransaction(tx)
+                        onDeleted()
+                        dismiss()
+                    } label: {
+                        Label("删除这笔账单", systemImage: "trash")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .padding(.horizontal)
+                    .padding(.top, 4)
                 }
-                .buttonStyle(.bordered)
-                .padding(.horizontal)
+                .padding(.top, 12)
+                .padding(.bottom, 20)
             }
-            .padding(.top, 12)
-            .padding(.bottom, 16)
             .navigationTitle("账单详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                    Button("保存") {
+                        saveDetailsIfNeeded()
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
                 }
             }
             .onAppear {
                 isFamily = tx.ledgerId == DatabaseManager.familyLedgerID
                 selectedCategoryId = tx.categoryId
+                merchantText = tx.merchant
+                noteText = tx.note
             }
+        }
+    }
+
+    private func saveDetailsIfNeeded() {
+        let cleanMerchant = merchantText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanNote = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanMerchant != tx.merchant || cleanNote != tx.note {
+            viewModel.updateTransactionDetails(for: tx, merchant: cleanMerchant, note: cleanNote)
+            onChanged()
         }
     }
 }
 
 private struct QuickAddTransactionSheet: View {
+    private enum InputField {
+        case note
+        case merchant
+    }
+
     @EnvironmentObject private var viewModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
 
+    let initialScope: ViewScope
     let onSaved: () -> Void
 
     @State private var merchant = ""
+    @State private var note = ""
     @State private var amountString = ""
     @State private var type: TransactionType = .expense
     @State private var categoryId = "groceries"
     @State private var isFamily = true
     @State private var selectedAccountId: String = "acc_shared_pot"
     @State private var keypadTick = 0
+    @FocusState private var focusedField: InputField?
 
     private let catColumns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
     private let padRows = [
@@ -439,7 +588,7 @@ private struct QuickAddTransactionSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 HStack(spacing: 10) {
                     Picker("类型", selection: $type) {
                         Text("支出").tag(TransactionType.expense)
@@ -468,24 +617,52 @@ private struct QuickAddTransactionSheet: View {
                 }
                 .padding(.horizontal)
 
-                VStack(spacing: 6) {
-                    Text("¥\(amountString.isEmpty ? "0.00" : amountString)")
-                        .font(.system(size: 36, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(type == .expense ? Color.primary : Color.green)
-                        .contentTransition(.numericText())
-                        .animation(.snappy(duration: 0.16), value: amountString)
+                Text("¥\(amountString.isEmpty ? "0.00" : amountString)")
+                    .font(.system(size: 34, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(type == .expense ? Color.primary : Color.green)
+                    .contentTransition(.numericText())
+                    .animation(.snappy(duration: 0.16), value: amountString)
+                    .onTapGesture {
+                        focusedField = nil
+                    }
 
-                    TextField("备注或商户名（可选）", text: $merchant)
-                        .font(.subheadline)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "pencil.line")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.teal)
+                        TextField("备注：具体干了什么（如：周末买菜、给爸妈买水果）", text: $note)
+                            .font(.subheadline)
+                            .focused($focusedField, equals: .note)
+                            .submitLabel(.done)
+                            .onSubmit { focusedField = nil }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 9))
+
+                    HStack(spacing: 8) {
+                        Image(systemName: "storefront")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.secondary)
+                        TextField("商户或标题（可选，如：山姆、盒马）", text: $merchant)
+                            .font(.subheadline)
+                            .focused($focusedField, equals: .merchant)
+                            .submitLabel(.done)
+                            .onSubmit { focusedField = nil }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 9))
                 }
+                .padding(.horizontal)
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(viewModel.accountSummaries) { item in
                             let active = selectedAccountId == item.account.id
                             Button {
+                                focusedField = nil
                                 withAnimation(.snappy(duration: 0.2)) {
                                     selectedAccountId = item.account.id
                                     isFamily = item.account.scope == .shared
@@ -512,6 +689,7 @@ private struct QuickAddTransactionSheet: View {
                     ForEach(BillCategory.all.filter { $0.type == type || (type == .refund && $0.id == "refund") }) { cat in
                         let active = categoryId == cat.id
                         Button {
+                            focusedField = nil
                             withAnimation(.snappy(duration: 0.18)) {
                                 categoryId = cat.id
                             }
@@ -524,7 +702,7 @@ private struct QuickAddTransactionSheet: View {
                                     .font(.caption2.weight(.medium))
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
+                            .padding(.vertical, 7)
                             .background(
                                 active ? Color.teal.opacity(0.16) : Color(.secondarySystemFill),
                                 in: RoundedRectangle(cornerRadius: 8)
@@ -536,51 +714,57 @@ private struct QuickAddTransactionSheet: View {
                 }
                 .padding(.horizontal)
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 2)
 
-                VStack(spacing: 8) {
-                    ForEach(padRows, id: \.self) { row in
-                        HStack(spacing: 8) {
-                            ForEach(row, id: \.self) { key in
-                                Button {
-                                    handleKey(key)
-                                    keypadTick += 1
-                                } label: {
-                                    Text(key)
-                                        .font(.title3.weight(.semibold).monospacedDigit())
-                                        .frame(maxWidth: .infinity, minHeight: 46)
-                                        .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 8))
-                                        .foregroundStyle(Color.primary)
+                if focusedField == nil {
+                    VStack(spacing: 7) {
+                        ForEach(padRows, id: \.self) { row in
+                            HStack(spacing: 7) {
+                                ForEach(row, id: \.self) { key in
+                                    Button {
+                                        handleKey(key)
+                                        keypadTick += 1
+                                    } label: {
+                                        Text(key)
+                                            .font(.title3.weight(.semibold).monospacedDigit())
+                                            .frame(maxWidth: .infinity, minHeight: 42)
+                                            .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 8))
+                                            .foregroundStyle(Color.primary)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
-                    }
 
-                    Button {
-                        let acc = viewModel.accountSummaries.first(where: { $0.account.id == selectedAccountId })?.account
-                        viewModel.addManualTransaction(
-                            merchant: merchant,
-                            amountYuan: parsedYuan,
-                            type: type,
-                            categoryId: categoryId,
-                            ledgerId: isFamily ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID,
-                            account: acc
-                        )
-                        onSaved()
-                        dismiss()
-                    } label: {
-                        Text("完成记账")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity, minHeight: 46)
+                        Button {
+                            commitSave()
+                        } label: {
+                            Text("完成记账")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.teal)
+                        .disabled(parsedYuan <= 0)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .padding(.horizontal)
+                    .padding(.bottom, 10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else {
+                    Button {
+                        focusedField = nil
+                    } label: {
+                        Text("收起文字键盘 · 输入金额")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                    }
+                    .buttonStyle(.bordered)
                     .tint(.teal)
-                    .disabled(parsedYuan <= 0)
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
                 }
-                .padding(.horizontal)
-                .padding(.bottom, 12)
             }
+            .animation(.snappy(duration: 0.22), value: focusedField)
             .padding(.top, 8)
             .navigationTitle("快捷记一笔")
             .navigationBarTitleDisplayMode(.inline)
@@ -588,14 +772,42 @@ private struct QuickAddTransactionSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
                 }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        commitSave()
+                    }
+                    .disabled(parsedYuan <= 0)
+                }
             }
             .sensoryFeedback(.selection, trigger: keypadTick)
+            .onAppear {
+                isFamily = (initialScope != .personal)
+                if let match = viewModel.accountSummaries.first(where: { $0.account.scope == (isFamily ? .shared : .private) }) {
+                    selectedAccountId = match.account.id
+                }
+            }
             .onChange(of: type) { _, newType in
                 if let first = BillCategory.all.first(where: { $0.type == newType }) {
                     categoryId = first.id
                 }
             }
         }
+    }
+
+    private func commitSave() {
+        guard parsedYuan > 0 else { return }
+        let acc = viewModel.accountSummaries.first(where: { $0.account.id == selectedAccountId })?.account
+        viewModel.addManualTransaction(
+            merchant: merchant,
+            note: note,
+            amountYuan: parsedYuan,
+            type: type,
+            categoryId: categoryId,
+            ledgerId: isFamily ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID,
+            account: acc
+        )
+        onSaved()
+        dismiss()
     }
 
     private func handleKey(_ key: String) {

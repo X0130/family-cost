@@ -5,7 +5,7 @@ import Foundation
 final class AppViewModel: ObservableObject {
     @Published var scope: ViewScope = .family
     @Published var selectedMonth: Date = Date()
-    @Published var transactions: [TransactionRecord] = []
+    @Published var allMonthTransactions: [TransactionRecord] = []
     @Published var accountSummaries: [AccountBalanceSummary] = []
     @Published var merchantRules: [MerchantRule] = []
     @Published var familyBudgetCents: Int = 800_000
@@ -93,14 +93,38 @@ final class AppViewModel: ObservableObject {
         return formatter.string(from: selectedMonth)
     }
 
-    var totalExpenseCents: Int {
-        let expenses = transactions.filter { $0.type == .expense }.reduce(0) { $0 + $1.amountCents }
-        let refunds = transactions.filter { $0.type == .refund }.reduce(0) { $0 + $1.amountCents }
+    var transactions: [TransactionRecord] {
+        transactions(for: scope)
+    }
+
+    func transactions(for targetScope: ViewScope) -> [TransactionRecord] {
+        switch targetScope {
+        case .family:
+            return allMonthTransactions.filter { $0.ledgerId == DatabaseManager.familyLedgerID }
+        case .personal:
+            return allMonthTransactions.filter { $0.ledgerId == DatabaseManager.personalLedgerID }
+        case .all:
+            return allMonthTransactions
+        }
+    }
+
+    func totalExpenseCents(for targetScope: ViewScope) -> Int {
+        let list = transactions(for: targetScope)
+        let expenses = list.filter { $0.type == .expense }.reduce(0) { $0 + $1.amountCents }
+        let refunds = list.filter { $0.type == .refund }.reduce(0) { $0 + $1.amountCents }
         return max(0, expenses - refunds)
     }
 
+    func totalIncomeCents(for targetScope: ViewScope) -> Int {
+        transactions(for: targetScope).filter { $0.type == .income }.reduce(0) { $0 + $1.amountCents }
+    }
+
+    var totalExpenseCents: Int {
+        totalExpenseCents(for: scope)
+    }
+
     var totalIncomeCents: Int {
-        transactions.filter { $0.type == .income }.reduce(0) { $0 + $1.amountCents }
+        totalIncomeCents(for: scope)
     }
 
     var sharedAccounts: [AccountBalanceSummary] {
@@ -121,7 +145,7 @@ final class AppViewModel: ObservableObject {
 
     func reload() {
         let db = DatabaseManager.shared
-        transactions = (try? db.fetchTransactions(scope: scope, month: selectedMonth)) ?? []
+        allMonthTransactions = (try? db.fetchTransactions(scope: .all, month: selectedMonth)) ?? []
         accountSummaries = (try? db.fetchAccountBalanceSummaries()) ?? []
         merchantRules = (try? db.fetchAllMerchantRules()) ?? []
         if let ledgers = try? db.fetchLedgers(),
@@ -132,6 +156,7 @@ final class AppViewModel: ObservableObject {
 
     func addManualTransaction(
         merchant: String,
+        note: String = "",
         amountYuan: Double,
         type: TransactionType,
         categoryId: String,
@@ -142,6 +167,9 @@ final class AppViewModel: ObservableObject {
         guard cents > 0 else { return }
         let now = Int64(Date().timeIntervalSince1970)
         let db = DatabaseManager.shared
+        let cleanMerchant = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayMerchant = cleanMerchant.isEmpty ? BillCategory.find(categoryId).name : cleanMerchant
         let record = TransactionRecord(
             id: UUID().uuidString,
             ledgerId: ledgerId,
@@ -150,13 +178,13 @@ final class AppViewModel: ObservableObject {
             type: type,
             amountCents: cents,
             categoryId: categoryId,
-            merchant: merchant.isEmpty ? BillCategory.find(categoryId).name : merchant,
-            note: "",
+            merchant: displayMerchant,
+            note: cleanNote,
             occurredAt: now,
             paidByMemberId: db.currentMemberId,
             paidByName: db.currentMemberName,
             paymentLabel: account?.name ?? "手动记账",
-            fingerprint: "\(now / 60)_\(cents)_\(BillResolver.normalizeMerchantKey(merchant))",
+            fingerprint: "\(now / 60)_\(cents)_\(BillResolver.normalizeMerchantKey(displayMerchant))",
             isDeleted: false,
             movedOutOfFamilyAt: nil,
             updatedAt: now
@@ -183,6 +211,16 @@ final class AppViewModel: ObservableObject {
             if updated.ledgerId == DatabaseManager.familyLedgerID {
                 Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(updated) }
                 triggerRemoteSync(reason: "修改分类")
+            }
+            reload()
+        }
+    }
+
+    func updateTransactionDetails(for tx: TransactionRecord, merchant: String, note: String) {
+        if let updated = try? DatabaseManager.shared.updateTransactionDetails(id: tx.id, merchant: merchant, note: note) {
+            if updated.ledgerId == DatabaseManager.familyLedgerID {
+                Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(updated) }
+                triggerRemoteSync(reason: "修改备注")
             }
             reload()
         }

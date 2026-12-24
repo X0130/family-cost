@@ -522,6 +522,20 @@
     text-overflow: ellipsis;
   }
 
+  .tx-note {
+    margin-top: 3px;
+    font-size: 11px;
+    color: var(--accent);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .page-slide-left { animation: pageInLeft 0.28s cubic-bezier(0.22, 1.08, 0.36, 1); }
+  .page-slide-right { animation: pageInRight 0.28s cubic-bezier(0.22, 1.08, 0.36, 1); }
+  @keyframes pageInLeft { from { opacity: 0.45; transform: translateX(28px); } to { opacity: 1; transform: translateX(0); } }
+  @keyframes pageInRight { from { opacity: 0.45; transform: translateX(-28px); } to { opacity: 1; transform: translateX(0); } }
+
   .tx-amount {
     font-size: 14px;
     font-weight: 700;
@@ -1355,7 +1369,7 @@ const nowSeed = Date.now();
 const SEED_FAMILY_TXS = [
   {
     id: 'tx_1', ledger: 'family', accountId: 'acc_shared_pot', targetAccountId: null, type: 'expense', amountCents: 18640,
-    categoryId: 'groceries', merchant: '盒马鲜生', occurredAt: nowSeed - 3600 * 1000 * 2,
+    categoryId: 'groceries', merchant: '盒马鲜生', note: '周末买排骨、青菜和水果', occurredAt: nowSeed - 3600 * 1000 * 2,
     paidBy: 'spouse', paymentLabel: '支付宝小荷包', fingerprint: 'seed_1', isDeleted: false, updatedAt: nowSeed - 3600 * 1000 * 2
   },
   {
@@ -1448,11 +1462,13 @@ const state = {
   undoTxId: null,
   latestTxId: null,
   lastExpenseRendered: 0,
+  pageSlideDir: '',
   quickAdd: {
     type: 'expense',
     ledger: 'family',
     amountStr: '',
     merchant: '',
+    note: '',
     categoryId: 'groceries',
     accountId: 'acc_shared_pot'
   }
@@ -1751,6 +1767,7 @@ function updateCloudInspector(who, packet, metaText) {
       .map(t => ({
         id: t.id,
         merchant: t.merchant,
+        note: t.note || '',
         type: t.type,
         amountYuan: (t.amountCents / 100).toFixed(2),
         accountId: t.accountId,
@@ -1813,8 +1830,12 @@ function setPerspective(who) {
 }
 
 function setScope(scope) {
+  const order = { family: 0, personal: 1, all: 2 };
+  const prevIdx = order[state.scope] || 0;
+  const nextIdx = order[scope] || 0;
+  state.pageSlideDir = nextIdx > prevIdx ? 'page-slide-left' : (nextIdx < prevIdx ? 'page-slide-right' : '');
   state.scope = scope;
-  const idx = { family: 0, personal: 1, all: 2 }[scope] || 0;
+  const idx = nextIdx;
   const thumb = document.getElementById('segThumb');
   if (thumb) thumb.style.transform = `translateX(${idx * 100}%)`;
   document.querySelectorAll('#scopeBar .seg-btn').forEach(btn => {
@@ -1868,12 +1889,13 @@ function animateCounter(el, fromCents, toCents) {
 function render() {
   const body = document.getElementById('appBody');
   if (state.tab === 'bills') {
-    body.innerHTML = renderBills();
+    body.innerHTML = `<div class="${state.pageSlideDir}">${renderBills()}</div>`;
+    state.pageSlideDir = '';
     const expEl = document.getElementById('rollingExpenseVal');
     const target = Number(expEl?.dataset.cents || 0);
     animateCounter(expEl, state.lastExpenseRendered, target);
     state.lastExpenseRendered = target;
-    bindSwipeRows();
+    bindPageSwipe();
   }
   else if (state.tab === 'accounts') body.innerHTML = renderAccounts();
   else if (state.tab === 'stats') body.innerHTML = renderStats();
@@ -1962,6 +1984,7 @@ function renderBills() {
                       ${payerTag}
                     </div>
                     <div class="tx-sub">${ledgerNote}${cat.name} · ${tx.paymentLabel}</div>
+                    ${tx.note ? `<div class="tx-note">备注：${tx.note}</div>` : ''}
                   </div>
                   <div class="tx-amount ${tx.type}">
                     ${sign}${fmtMoney(tx.amountCents)}
@@ -1975,6 +1998,37 @@ function renderBills() {
     `;
   }
   return html;
+}
+
+function bindPageSwipe() {
+  const body = document.getElementById('appBody');
+  const scopes = ['family', 'personal', 'all'];
+  let sx = 0, sy = 0, dragging = false, moved = false;
+
+  body.onpointerdown = e => {
+    if (e.target.closest('button, input, select')) return;
+    dragging = true; moved = false; sx = e.clientX; sy = e.clientY;
+  };
+  body.onpointermove = e => {
+    if (!dragging) return;
+    if (Math.abs(e.clientX - sx) > 10) moved = true;
+  };
+  body.onpointerup = e => {
+    if (!dragging) return;
+    dragging = false;
+    const dx = e.clientX - sx;
+    const dy = e.clientY - sy;
+    if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      const idx = scopes.indexOf(state.scope);
+      if (dx < 0 && idx < scopes.length - 1) setScope(scopes[idx + 1]);
+      else if (dx > 0 && idx > 0) setScope(scopes[idx - 1]);
+      return;
+    }
+    if (!moved) {
+      const row = e.target.closest('.tx-row[data-tx-id]');
+      if (row) openEditTx(row.dataset.txId);
+    }
+  };
 }
 
 function bindSwipeRows() {
@@ -2498,7 +2552,15 @@ function openEditTx(txId) {
   openSheet(`
     <div class="sheet-head">
       <div class="sheet-title">${tx.merchant} · ${fmtMoney(tx.amountCents)}</div>
-      <button class="btn" onclick="closeSheet()">关闭</button>
+      <button class="btn btn-primary" onclick="saveEditTxDetails('${tx.id}')">保存</button>
+    </div>
+    <div class="field">
+      <label>商户或标题</label>
+      <input class="input" id="editMerchantInput" value="${tx.merchant || ''}" />
+    </div>
+    <div class="field">
+      <label>备注（具体干了什么）</label>
+      <input class="input" id="editNoteInput" placeholder="如：周末买菜、给爸妈买水果" value="${tx.note || ''}" />
     </div>
     <div class="field">
       <label>归属账本</label>
@@ -2519,6 +2581,19 @@ function openEditTx(txId) {
       <button class="btn btn-danger" onclick="deleteTx('${tx.id}')">删除账单</button>
     </div>
   `);
+}
+
+function saveEditTxDetails(txId) {
+  const tx = currentPhone().transactions.find(t => t.id === txId);
+  if (!tx) return;
+  const m = document.getElementById('editMerchantInput')?.value.trim();
+  const n = document.getElementById('editNoteInput')?.value.trim() || '';
+  if (m) tx.merchant = m;
+  tx.note = n;
+  tx.updatedAt = Date.now();
+  if (tx.ledger === 'family') syncCurrentPhone('修改备注');
+  closeSheet();
+  render();
 }
 
 function editTxLedger(txId, ledger) {
@@ -2563,6 +2638,7 @@ function openAddTxSheet() {
     ledger: state.scope === 'personal' ? 'personal' : 'family',
     amountStr: '',
     merchant: '',
+    note: '',
     categoryId: 'groceries',
     accountId: (accs.find(a => a.scope === (state.scope === 'personal' ? 'private' : 'shared')) || accs[0]).id
   };
@@ -2588,7 +2664,8 @@ function renderQuickAddSheet() {
       <button class="btn" onclick="closeSheet()">取消</button>
     </div>
     <div class="quick-amt" id="qaAmtDisplay" style="color:${q.type === 'expense' ? 'var(--text-primary)' : 'var(--income)'}">¥${q.amountStr || '0.00'}</div>
-    <input class="input" style="margin-bottom:8px;text-align:center" placeholder="商户或备注（可选）" value="${q.merchant}" oninput="state.quickAdd.merchant=this.value" />
+    <input class="input" style="margin-bottom:6px" placeholder="备注：具体干了什么（如：周末买菜、买水果）" value="${q.note}" oninput="state.quickAdd.note=this.value" />
+    <input class="input" style="margin-bottom:8px" placeholder="商户或标题（可选，如：山姆、盒马）" value="${q.merchant}" oninput="state.quickAdd.merchant=this.value" />
     <div class="pill-scroll">
       ${accs.map(a => `
         <button class="cat-chip ${q.accountId === a.id ? 'active' : ''}" style="flex-shrink:0" onclick="qaPickAccount('${a.id}')">${a.name}</button>
@@ -2674,6 +2751,7 @@ function saveManualTx() {
     amountCents: Math.round(amount * 100),
     categoryId,
     merchant,
+    note: (q.note || '').trim(),
     occurredAt: now,
     paidBy: state.perspective,
     paymentLabel: acc ? acc.name : '手动记账',

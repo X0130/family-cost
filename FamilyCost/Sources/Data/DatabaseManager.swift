@@ -357,6 +357,21 @@ final class DatabaseManager {
         }
     }
 
+    func updateTransactionDetails(id: String, merchant: String, note: String) throws -> TransactionRecord? {
+        let now = Int64(Date().timeIntervalSince1970)
+        return try dbPool.write { db in
+            guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
+            let trimmedMerchant = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedMerchant.isEmpty {
+                tx.merchant = trimmedMerchant
+            }
+            tx.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            tx.updatedAt = now
+            try tx.update(db)
+            return tx
+        }
+    }
+
     func softDeleteTransaction(id: String) throws -> TransactionRecord? {
         let now = Int64(Date().timeIntervalSince1970)
         return try dbPool.write { db in
