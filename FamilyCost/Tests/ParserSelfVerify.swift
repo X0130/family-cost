@@ -76,6 +76,20 @@ struct ParserSelfVerify {
             fputs("FAIL: CMB debit transfer-in SMS parse\n", stderr); exit(1)
         }
 
-        print("ALL_7_SWIFT_PARSER_CHECKS_PASSED")
+        let cmbQuickPayNoYuan = "您账户8821于12月24日20:15快捷支付32.50，余额1234.56[招商银行]"
+        guard let r8 = BankTextParser.parse(content: cmbQuickPayNoYuan, sender: "106980095555"),
+              r8.amountCents == 3250,
+              r8.paymentMethod == "招商银行(8821)" else {
+            fputs("FAIL: CMB quick pay without yuan parse\n", stderr); exit(1)
+        }
+
+        let cmbWithdrawNoYuan = "您账户8821于12月24日20:15支取100.00，余额1134.56[招商银行]"
+        guard let r9 = BankTextParser.parse(content: cmbWithdrawNoYuan, sender: "106980095555"),
+              r9.amountCents == 10000,
+              r9.paymentMethod == "招商银行(8821)" else {
+            fputs("FAIL: CMB withdraw without yuan parse\n", stderr); exit(1)
+        }
+
+        print("ALL_9_SWIFT_PARSER_CHECKS_PASSED")
     }
 }

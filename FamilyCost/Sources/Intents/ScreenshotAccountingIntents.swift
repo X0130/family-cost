@@ -70,12 +70,14 @@ struct RecordBankSMSIntent: AppIntent {
     @Parameter(title: "发件人（可选）")
     var sender: String?
 
-    func perform() async throws -> some IntentResult & ShowsSnippetView {
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
         guard let parsed = BankTextParser.parse(content: content, sender: sender) else {
-            return .result(view: BillSnippetView(state: .ignored))
+            SMSDebugLogStore.append(raw: content, outcome: "已忽略（未匹配到动账金额或关键词）")
+            return .result(value: "已忽略：非动账短信")
         }
-        let state = try await persistAndBuildState(parsed: parsed)
-        return .result(view: BillSnippetView(state: state))
+        let summary = try await persistSilently(parsed: parsed)
+        SMSDebugLogStore.append(raw: content, outcome: summary)
+        return .result(value: summary)
     }
 }
 
@@ -94,10 +96,10 @@ struct RecordApplePayIntent: AppIntent {
     @Parameter(title: "卡片名称")
     var cardName: String
 
-    func perform() async throws -> some IntentResult & ShowsSnippetView {
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
         let cents = Int((abs(amount) * 100.0).rounded())
         guard cents > 0 else {
-            return .result(view: BillSnippetView(state: .ignored))
+            return .result(value: "已忽略：金额为 0")
         }
         let parsed = ParsedBill(
             channel: .applePay,
@@ -108,9 +110,27 @@ struct RecordApplePayIntent: AppIntent {
             suggestedNote: "Apple Pay 无感入账",
             confidence: 0.98
         )
-        let state = try await persistAndBuildState(parsed: parsed)
-        return .result(view: BillSnippetView(state: state))
+        let summary = try await persistSilently(parsed: parsed)
+        SMSDebugLogStore.append(raw: "Apple Pay \(merchant) \(cardName) ¥\(amount)", outcome: summary)
+        return .result(value: summary)
     }
+}
+
+private func persistSilently(parsed: ParsedBill) async throws -> String {
+    let resolved = try BillResolver.resolve(parsed)
+    let (saved, isDuplicate) = try DatabaseManager.shared.insertTransaction(resolved.record)
+    if !isDuplicate && saved.ledgerId == DatabaseManager.familyLedgerID {
+        await CloudKitSyncManager.shared.enqueueTransactionUpload(saved)
+        await RemoteCloudSyncManager.shared.syncNow(reason: "无感入账")
+    }
+    await MainActor.run {
+        NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
+    }
+    if isDuplicate {
+        return "已去重：\(saved.merchant) \(saved.formattedAmount)"
+    }
+    let ledgerName = saved.ledgerId == DatabaseManager.familyLedgerID ? "家庭账本" : "个人账本"
+    return "已记账：\(saved.merchant) \(saved.formattedAmount) -> \(ledgerName)"
 }
 
 private func persistAndBuildState(parsed: ParsedBill) async throws -> BillSnippetView.State {

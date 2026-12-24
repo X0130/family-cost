@@ -1,5 +1,47 @@
 import Foundation
 
+/// Stores the last 10 incoming bank SMS/email automation payloads for instant on-device diagnostics.
+struct SMSDebugLogEntry: Codable, Identifiable {
+    let id: String
+    let timestamp: Int64
+    let rawPreview: String
+    let outcome: String
+}
+
+enum SMSDebugLogStore {
+    private static let key = "fc_sms_debug_logs_v1"
+
+    static func append(raw: String, outcome: String) {
+        let store = UserDefaults(suiteName: "group.com.familycost.shared") ?? .standard
+        var list = fetch()
+        let entry = SMSDebugLogEntry(
+            id: UUID().uuidString,
+            timestamp: Int64(Date().timeIntervalSince1970),
+            rawPreview: String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120)),
+            outcome: outcome
+        )
+        list.insert(entry, at: 0)
+        if list.count > 10 { list = Array(list.prefix(10)) }
+        if let data = try? JSONEncoder().encode(list) {
+            store.set(data, forKey: key)
+        }
+    }
+
+    static func fetch() -> [SMSDebugLogEntry] {
+        let store = UserDefaults(suiteName: "group.com.familycost.shared") ?? .standard
+        guard let data = store.data(forKey: key),
+              let list = try? JSONDecoder().decode([SMSDebugLogEntry].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    static func clear() {
+        let store = UserDefaults(suiteName: "group.com.familycost.shared") ?? .standard
+        store.removeObject(forKey: key)
+    }
+}
+
 /// Parses Chinese bank transaction SMS and real-time bank email alerts
 /// for 100% zero-touch background accounting via iOS Shortcuts "Message" / "Email" automations.
 enum BankTextParser {
@@ -10,7 +52,8 @@ enum BankTextParser {
     ]
 
     private static let actionAnchors = [
-        "消费", "支出", "支取", "扣款", "快捷支付", "网上支付", "银联消费", "入账", "转入", "代发", "工资", "退款", "退货", "转出", "转账", "还款", "人民币", "RMB"
+        "消费", "支出", "支取", "扣款", "支付", "快捷支付", "网上支付", "银联",
+        "入账", "转入", "代发", "工资", "退款", "退货", "转出", "转账", "还款", "人民币", "RMB"
     ]
 
     static func parse(content raw: String, sender: String? = nil) -> ParsedBill? {
@@ -86,22 +129,39 @@ enum BankTextParser {
     }
 
     private static func extractAmountCents(from text: String) -> Int? {
+        // Strip balance / credit-limit clauses first so we never accidentally pick remaining balance
+        let withoutBalance = stripBalanceClauses(from: text)
+
         let patterns = [
-            #"(?:人民币|RMB|CNY|支出|消费|扣款|入账|退款|转出|金额|¥|￥)\s*[:：]?\s*(\d{1,7}(?:,\d{3})*(?:\.\d{1,2})?)\s*元?"#,
-            #"(\d{1,7}(?:,\d{3})*\.\d{2})\s*元"#
+            #"(?:人民币|RMB|CNY|支出|支取|消费|扣款|快捷支付|网上支付|支付|交易|入账|转入|代发|退款|退货|转出|转账|金额|¥|￥)\s*[:：]?\s*[+-]?\s*(\d{1,7}(?:,\d{3})*(?:\.\d{1,2})?)\s*元?"#,
+            #"(\d{1,7}(?:,\d{3})*\.\d{2})\s*元?"#
         ]
         for p in patterns {
             if let regex = try? NSRegularExpression(pattern: p, options: .caseInsensitive),
-               let m = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+               let m = regex.firstMatch(in: withoutBalance, range: NSRange(withoutBalance.startIndex..., in: withoutBalance)),
                m.numberOfRanges >= 2,
-               let range = Range(m.range(at: 1), in: text) {
-                let cleaned = String(text[range]).replacingOccurrences(of: ",", with: "")
+               let range = Range(m.range(at: 1), in: withoutBalance) {
+                let cleaned = String(withoutBalance[range]).replacingOccurrences(of: ",", with: "")
                 if let val = Double(cleaned), val > 0, val < 1_000_000 {
                     return Int((val * 100.0).rounded())
                 }
             }
         }
         return nil
+    }
+
+    private static func stripBalanceClauses(from text: String) -> String {
+        guard let regex = try? NSRegularExpression(
+            pattern: #"(?:余额|可用余额|当前余额|可用额度|剩余额度|活期余额)\s*(?:为|是|:|：|人民币|RMB)?\s*[\d,\.]+\s*元?"#,
+            options: .caseInsensitive
+        ) else {
+            return text
+        }
+        return regex.stringByReplacingMatches(
+            in: text,
+            range: NSRange(text.startIndex..., in: text),
+            withTemplate: ""
+        )
     }
 
     private static func detectType(in text: String) -> TransactionType {

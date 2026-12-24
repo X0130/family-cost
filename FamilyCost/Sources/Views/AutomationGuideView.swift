@@ -427,6 +427,7 @@ private struct OneTapShortcutSetupSheet: View {
     @AppStorage("step_applepay_done") private var stepApplePayDone = false
 
     @State private var selfCheckResults: [ShortcutSelfCheckResult] = []
+    @State private var smsLogs: [SMSDebugLogEntry] = []
     @State private var hintText: String?
 
     private var hasValidIcloudLink: Bool {
@@ -497,10 +498,36 @@ private struct OneTapShortcutSetupSheet: View {
                     .tint(.teal)
                 }
 
-                Section("招商银行 95555 短信无感记账（3 步）") {
-                    Text("① 快捷指令 -> 自动化 -> + -> 信息\n② 发件人填 95555（或信息包含填 人民币）-> 务必选「立即运行」\n③ 添加动作「家账 · 银行短信/邮件无感记账」-> 正文选「快捷指令输入」")
+                Section("招商银行短信无感记账（避坑版 3 步）") {
+                    Text("① 快捷指令 -> 自动化 -> + -> 信息\n② 发件人留空不要填（招行实际号码常为 106980095555），只在「信息包含」填 招商银行 -> 下方务必选「立即运行」\n③ 添加动作「家账 · 银行短信/邮件无感记账」-> 选「快捷指令输入」后再点一下蓝色标签把类型改为「内容」")
                         .font(.caption)
                         .foregroundStyle(Color.secondary)
+                }
+
+                Section("最近短信自动记账触发日志") {
+                    if smsLogs.isEmpty {
+                        Text("暂无触发记录。如果已收到招行短信但此处为空，说明系统自动化尚未触发（请确认发件人已留空、且选了「立即运行」）。")
+                            .font(.caption)
+                            .foregroundStyle(Color.secondary)
+                    } else {
+                        ForEach(smsLogs) { log in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(log.outcome)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(log.outcome.hasPrefix("已记账") ? Color.teal : Color.orange)
+                                Text(log.rawPreview.isEmpty ? "(收到空正文：请把快捷指令输入改为“内容”)" : log.rawPreview)
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.secondary)
+                                    .lineLimit(2)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        Button("清空日志", role: .destructive) {
+                            SMSDebugLogStore.clear()
+                            smsLogs = []
+                        }
+                        .font(.caption)
+                    }
                 }
 
                 Section("配置完成清单") {
@@ -546,6 +573,9 @@ private struct OneTapShortcutSetupSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
                 }
+            }
+            .onAppear {
+                smsLogs = SMSDebugLogStore.fetch()
             }
         }
     }
