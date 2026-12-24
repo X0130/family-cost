@@ -15,11 +15,11 @@
       "versions": [
         {
           "version": "1.0.0",
-          "buildVersion": "14",
-          "date": "2026-12-24T10:52:47Z",
-          "localizedDescription": "新增固定支出雷达、专项事件标签、家庭目标存钱罐、伴侣已阅留言、官方 CSV 查漏去重与财务体检",
+          "buildVersion": "19",
+          "date": "2026-12-24T11:27:18Z",
+          "localizedDescription": "make bottom tabs clickable + swipeable, hide cloud sync secrets in secondary page, and sync iCloud s",
           "downloadURL": "https://github.com/X0130/family-cost/releases/download/latest/FamilyCostVerify.ipa",
-          "size": 2677353,
+          "size": 2688275,
           "minOSVersion": "17.0"
         }
       ],
