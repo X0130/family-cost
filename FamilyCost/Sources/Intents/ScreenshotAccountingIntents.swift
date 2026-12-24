@@ -227,6 +227,34 @@ struct UndoTransactionIntent: AppIntent {
     }
 }
 
+struct QuickCheckFamilyBudgetIntent: AppIntent {
+    static var title: LocalizedStringResource = "查看本月家庭预算"
+    static var description = IntentDescription("快速查看家庭共同账本本月支出与剩余预算。")
+    static var openAppWhenRun: Bool = false
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let txs = (try? DatabaseManager.shared.fetchTransactions(scope: .family, month: Date())) ?? []
+        let expenses = txs.filter { $0.type == .expense }.reduce(0) { $0 + $1.amountCents }
+        let refunds = txs.filter { $0.type == .refund }.reduce(0) { $0 + $1.amountCents }
+        let netCents = max(0, expenses - refunds)
+        let budget = (try? DatabaseManager.shared.fetchLedgers())?
+            .first(where: { $0.id == DatabaseManager.familyLedgerID })?.monthlyBudgetCents ?? 800_000
+        let remaining = max(0, budget - netCents)
+        return .result(dialog: IntentDialog("本月家庭净支出 \(MoneyFormat.yuan(fromCents: netCents))，预算剩余 \(MoneyFormat.yuan(fromCents: remaining))。"))
+    }
+}
+
+struct FamilyCostShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: QuickCheckFamilyBudgetIntent(),
+            phrases: ["用\(.applicationName)查家庭预算", "\(.applicationName)本月花了多少"],
+            shortTitle: "查家庭预算",
+            systemImageName: "chart.pie.fill"
+        )
+    }
+}
+
 // MARK: - Enhanced Top Snippet Banner (Category Pills + Inline Note + Ledger Switch + Undo)
 
 struct BillSnippetView: View {

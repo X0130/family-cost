@@ -1,0 +1,64 @@
+import CoreGraphics
+import Foundation
+
+// Minimal TransactionType shim matching Models.swift for standalone parser verification
+enum TransactionType: String {
+    case expense, income, transfer, refund
+}
+
+// Re-import real PaymentLayoutParser & BankTextParser via swiftc multi-file compilation
+@main
+struct ParserSelfVerify {
+    static func main() {
+        // 1. Standard WeChat Pay screenshot
+        let wx = [
+            OCRLine(text: "支付成功", box: CGRect(x: 0.35, y: 0.80, width: 0.30, height: 0.035)),
+            OCRLine(text: "山姆会员商店", box: CGRect(x: 0.30, y: 0.72, width: 0.40, height: 0.030)),
+            OCRLine(text: "¥328.50", box: CGRect(x: 0.25, y: 0.62, width: 0.50, height: 0.068)),
+            OCRLine(text: "支付方式", box: CGRect(x: 0.08, y: 0.44, width: 0.22, height: 0.025)),
+            OCRLine(text: "微信亲属卡", box: CGRect(x: 0.65, y: 0.44, width: 0.27, height: 0.025))
+        ]
+        guard let r1 = PaymentLayoutParser.parse(wx), r1.amountCents == 32850, r1.merchant == "山姆会员商店", r1.paymentMethod == "微信亲属卡" else {
+            fputs("FAIL: standard WeChat Pay parse\n", stderr); exit(1)
+        }
+
+        // 2. Non-standard Meituan takeaway order (must pick 实付款 46.80, not discount, and extract item note)
+        let takeaway = [
+            OCRLine(text: "老乡鸡(软件园店)", box: CGRect(x: 0.18, y: 0.82, width: 0.60, height: 0.030)),
+            OCRLine(text: "肥西老母鸡汤", box: CGRect(x: 0.10, y: 0.66, width: 0.40, height: 0.025)),
+            OCRLine(text: "满减优惠 -¥11.20", box: CGRect(x: 0.10, y: 0.52, width: 0.50, height: 0.025)),
+            OCRLine(text: "配送费 ¥3.00", box: CGRect(x: 0.10, y: 0.45, width: 0.40, height: 0.025)),
+            OCRLine(text: "实付款", box: CGRect(x: 0.10, y: 0.34, width: 0.20, height: 0.030)),
+            OCRLine(text: "¥46.80", box: CGRect(x: 0.70, y: 0.34, width: 0.22, height: 0.038))
+        ]
+        guard let r2 = PaymentLayoutParser.parse(takeaway), r2.amountCents == 4680, r2.suggestedNote.contains("肥西老母鸡汤") else {
+            fputs("FAIL: takeaway fallback parse\n", stderr); exit(1)
+        }
+
+        // 3. Accidental chat screenshot must be ignored
+        let chat = [
+            OCRLine(text: "家庭群 (3)", box: CGRect(x: 0.30, y: 0.85, width: 0.40, height: 0.03)),
+            OCRLine(text: "晚上回家吃什么", box: CGRect(x: 0.10, y: 0.60, width: 0.50, height: 0.03))
+        ]
+        guard PaymentLayoutParser.parse(chat) == nil else {
+            fputs("FAIL: accidental chat screenshot was not ignored\n", stderr); exit(1)
+        }
+
+        // 4. Zero-touch Bank SMS parsing
+        let sms = "【工商银行】您尾号6019储蓄卡04月12日微信快捷支付支出人民币264.00元，交易对方：山姆会员商店。"
+        guard let r4 = BankTextParser.parse(content: sms, sender: "95588"),
+              r4.amountCents == 26400,
+              r4.paymentMethod == "工商银行(6019)",
+              r4.merchant == "山姆会员商店" else {
+            fputs("FAIL: bank SMS parse\n", stderr); exit(1)
+        }
+
+        // 5. Verification code SMS must be ignored
+        let otp = "【招商银行】您的动态密码验证码为882190，切勿泄露。"
+        guard BankTextParser.parse(content: otp, sender: "95555") == nil else {
+            fputs("FAIL: OTP SMS was not ignored\n", stderr); exit(1)
+        }
+
+        print("ALL_5_SWIFT_PARSER_CHECKS_PASSED")
+    }
+}

@@ -29,6 +29,10 @@
         <string>_famcost-sync._tcp</string>
         <string>_famcost-sync._udp</string>
     </array>
+    <key>LSApplicationQueriesSchemes</key>
+    <array>
+        <string>shortcuts</string>
+    </array>
     <key>UIBackgroundModes</key>
     <array>
         <string>remote-notification</string>

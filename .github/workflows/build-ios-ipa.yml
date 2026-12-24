@@ -24,6 +24,14 @@ jobs:
           sudo ln -sf "$XCG_BIN" /usr/local/bin/xcodegen
           xcodegen --version
 
+      - name: Verify Swift Parsers & Shortcuts
+        working-directory: FamilyCost
+        run: |
+          swiftc -parse-as-library             Sources/Parser/PaymentLayoutParser.swift             Sources/Parser/BankTextParser.swift             Tests/ParserSelfVerify.swift             -o /tmp/parser_verify
+          /tmp/parser_verify
+          plutil -lint Sources/Resources/Info.plist
+          grep -q "<string>shortcuts</string>" Sources/Resources/Info.plist
+
       - name: Generate Xcode project
         working-directory: FamilyCost
         run: xcodegen generate

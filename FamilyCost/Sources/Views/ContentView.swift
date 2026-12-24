@@ -1,10 +1,10 @@
 import SwiftUI
 
-enum AppTab: String, Hashable {
-    case bills
-    case accounts
-    case stats
-    case auto
+enum AppTab: Int, CaseIterable, Hashable {
+    case bills = 0
+    case accounts = 1
+    case stats = 2
+    case my = 3
 }
 
 struct ContentView: View {
@@ -18,19 +18,21 @@ struct ContentView: View {
     private let accentColor = Color(red: 0.06, green: 0.46, blue: 0.43)
 
     var body: some View {
-        Group {
-            switch selectedTab {
-            case .bills:
-                LedgerHomeView()
-            case .accounts:
-                AccountsView()
-            case .stats:
-                StatsView()
-            case .auto:
-                AutomationGuideView()
-            }
+        TabView(selection: $selectedTab) {
+            LedgerHomeView()
+                .tag(AppTab.bills)
+
+            AccountsView()
+                .tag(AppTab.accounts)
+
+            StatsView()
+                .tag(AppTab.stats)
+
+            AutomationGuideView()
+                .tag(AppTab.my)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .ignoresSafeArea(.container, edges: .bottom)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             floatingTabBar
         }
@@ -50,8 +52,8 @@ struct ContentView: View {
 
     private var floatingTabBar: some View {
         HStack(spacing: 4) {
-            tabButton(.bills, title: "账单", icon: "list.bullet.rectangle")
-            tabButton(.accounts, title: "账户", icon: "creditcard")
+            tabIndicator(.bills, title: "账单", icon: "list.bullet.rectangle")
+            tabIndicator(.accounts, title: "账户", icon: "creditcard")
 
             Button {
                 addTapTick += 1
@@ -68,8 +70,8 @@ struct ContentView: View {
             .accessibilityLabel("快捷记一笔")
             .padding(.horizontal, 4)
 
-            tabButton(.stats, title: "统计", icon: "chart.bar")
-            tabButton(.auto, title: "自动", icon: "bolt.circle")
+            tabIndicator(.stats, title: "统计", icon: "chart.bar")
+            tabIndicator(.my, title: "我的", icon: "person.circle")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -81,33 +83,28 @@ struct ContentView: View {
         .shadow(color: Color.black.opacity(0.12), radius: 16, y: 6)
         .padding(.horizontal, 14)
         .padding(.bottom, 6)
+        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: selectedTab)
     }
 
-    private func tabButton(_ tab: AppTab, title: String, icon: String) -> some View {
+    private func tabIndicator(_ tab: AppTab, title: String, icon: String) -> some View {
         let active = selectedTab == tab
-        return Button {
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                selectedTab = tab
-            }
-        } label: {
-            VStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 17, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 10, weight: .semibold))
-            }
-            .foregroundStyle(active ? accentColor : Color.secondary)
-            .frame(maxWidth: .infinity)
-            .frame(height: 48)
-            .background {
-                if active {
-                    Capsule()
-                        .fill(accentColor.opacity(0.13))
-                        .matchedGeometryEffect(id: "floatingTabPill", in: tabNS)
-                }
-            }
-            .contentShape(Capsule())
+        return VStack(spacing: 3) {
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .semibold))
+            Text(title)
+                .font(.system(size: 10, weight: .semibold))
         }
-        .buttonStyle(.plain)
+        .foregroundStyle(active ? accentColor : Color.secondary)
+        .frame(maxWidth: .infinity)
+        .frame(height: 48)
+        .background {
+            if active {
+                Capsule()
+                    .fill(accentColor.opacity(0.13))
+                    .matchedGeometryEffect(id: "floatingTabPill", in: tabNS)
+            }
+        }
+        .contentShape(Capsule())
+        .accessibilityLabel(title)
     }
 }

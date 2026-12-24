@@ -13,14 +13,10 @@ struct LedgerHomeView: View {
                 VStack(spacing: 0) {
                     scopeAndMonthBar
 
-                    TabView(selection: $viewModel.scope) {
-                        ForEach(ViewScope.allCases) { pageScope in
-                            ledgerPage(for: pageScope)
-                                .tag(pageScope)
-                        }
-                    }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
-                    .animation(.spring(response: 0.34, dampingFraction: 0.86), value: viewModel.scope)
+                    ledgerPage(for: viewModel.scope)
+                        .id(viewModel.scope)
+                        .transition(.opacity)
+                        .animation(.snappy(duration: 0.24), value: viewModel.scope)
                 }
 
                 if let toast = viewModel.undoToastMessage {
@@ -121,7 +117,7 @@ struct LedgerHomeView: View {
                     ContentUnavailableView(
                         "本月暂无\(pageScope.rawValue)账单",
                         systemImage: "doc.text",
-                        description: Text("左右滑动可切换账本，双击背面截屏或点右上角记一笔")
+                        description: Text("左右滑动可切换页面，双击背面截屏或点底部 + 记一笔")
                     )
                     .padding(.top, 56)
                 } else {
