@@ -3,7 +3,6 @@ import SwiftUI
 struct LedgerHomeView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Namespace private var scopeNS
-    @State private var showAddSheet = false
     @State private var editingTransaction: TransactionRecord?
     @State private var hapticSaveTick = 0
     @State private var hapticWarnTick = 0
@@ -35,21 +34,6 @@ struct LedgerHomeView: View {
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: viewModel.undoToastMessage)
             .navigationTitle("家账")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showAddSheet = true
-                    } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.title3)
-                    }
-                }
-            }
-            .sheet(isPresented: $showAddSheet) {
-                QuickAddTransactionSheet(initialScope: viewModel.scope, onSaved: { hapticSaveTick += 1 })
-                    .presentationDetents([.large])
-                    .presentationDragIndicator(.visible)
-            }
             .sheet(item: $editingTransaction) { tx in
                 EditTransactionSheet(tx: tx, onChanged: { hapticSaveTick += 1 }, onDeleted: { hapticWarnTick += 1 })
                     .presentationDetents([.medium, .large])
@@ -552,7 +536,7 @@ private struct EditTransactionSheet: View {
     }
 }
 
-private struct QuickAddTransactionSheet: View {
+struct QuickAddTransactionSheet: View {
     private enum InputField {
         case note
         case merchant

@@ -89,10 +89,16 @@ struct AutomationGuideView: View {
                     }
                 }
 
-                Section("快捷指令触发配置") {
-                    Label("1. 新建快捷指令：截屏 -> 调用「家账 · 截屏自动记账」", systemImage: "1.circle.fill")
+                Section("零操作无感通道（推荐优先配置）") {
+                    Label("银行短信：快捷指令 -> 自动化 -> 信息（含“消费/支出/扣款”）-> 立即运行 ->「银行短信/邮件无感记账」", systemImage: "message.badge.filled.fill")
+                    Label("动账邮件：快捷指令 -> 自动化 -> 电子邮件（银行消费提醒）-> 立即运行 ->「银行短信/邮件无感记账」", systemImage: "envelope.badge.fill")
+                    Label("Apple Pay：快捷指令 -> 自动化 -> 交易 -> 立即运行 ->「Apple Pay 无感记账」", systemImage: "wave.3.right.circle.fill")
+                }
+
+                Section("微信/支付宝零钱与小票兜底（轻点背面）") {
+                    Label("1. 新建快捷指令：截屏 -> 调用「家账 · 截屏自动记账」（支持支付页/外卖订单/纸质小票）", systemImage: "1.circle.fill")
                     Label("2. 设置 -> 辅助功能 -> 触控 -> 轻点背面 -> 轻点两下 -> 绑定该快捷指令", systemImage: "2.circle.fill")
-                    Label("3. 可选：同步绑定 iPhone 操作按钮或控制中心按钮", systemImage: "3.circle.fill")
+                    Label("3. 识别后可在顶部横幅直接一键换分类、补备注、切家庭/个人", systemImage: "3.circle.fill")
                 }
 
                 Section("本地截屏识别测试") {

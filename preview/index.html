@@ -531,10 +531,59 @@
     text-overflow: ellipsis;
   }
 
-  .page-slide-left { animation: pageInLeft 0.28s cubic-bezier(0.22, 1.08, 0.36, 1); }
-  .page-slide-right { animation: pageInRight 0.28s cubic-bezier(0.22, 1.08, 0.36, 1); }
-  @keyframes pageInLeft { from { opacity: 0.45; transform: translateX(28px); } to { opacity: 1; transform: translateX(0); } }
-  @keyframes pageInRight { from { opacity: 0.45; transform: translateX(-28px); } to { opacity: 1; transform: translateX(0); } }
+  .bills-pager-viewport {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: grab;
+    position: relative;
+    touch-action: pan-y;
+  }
+
+  .bills-pager-viewport.grabbing {
+    cursor: grabbing;
+  }
+
+  .bills-pager-track {
+    display: flex;
+    width: 300%;
+    height: 100%;
+    will-change: transform;
+    transition: transform 0.36s cubic-bezier(0.22, 1.08, 0.36, 1);
+  }
+
+  .bills-pager-track.dragging {
+    transition: none;
+  }
+
+  .bills-page {
+    width: 33.333333%;
+    height: 100%;
+    overflow-y: auto;
+    padding-bottom: 92px;
+    flex-shrink: 0;
+  }
+
+  .touch-cursor {
+    position: absolute;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 2px solid rgba(13, 115, 109, 0.65);
+    background: rgba(13, 115, 109, 0.16);
+    pointer-events: none;
+    z-index: 50;
+    transform: translate(-50%, -50%) scale(0.6);
+    opacity: 0;
+    transition: opacity 0.12s ease, transform 0.12s ease;
+  }
+
+  .touch-cursor.visible {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
 
   .tx-amount {
     font-size: 14px;
@@ -609,30 +658,51 @@
     left: 14px;
     right: 14px;
     bottom: 14px;
-    height: 58px;
-    padding: 4px;
-    border-radius: 29px;
-    background: rgba(255, 255, 255, 0.78);
+    height: 60px;
+    padding: 5px 6px;
+    border-radius: 30px;
+    background: rgba(255, 255, 255, 0.82);
     backdrop-filter: blur(22px) saturate(190%);
     -webkit-backdrop-filter: blur(22px) saturate(190%);
-    border: 1px solid rgba(255, 255, 255, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.88);
     box-shadow: 0 10px 28px rgba(20, 23, 31, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.9);
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: 1fr 1fr 56px 1fr 1fr;
+    align-items: center;
     z-index: 20;
   }
 
   .tab-thumb {
     position: absolute;
-    top: 4px;
-    bottom: 4px;
-    left: 4px;
-    width: calc((100% - 8px) / 4);
+    top: 5px;
+    bottom: 5px;
+    left: 6px;
+    width: 72px;
     border-radius: 25px;
     background: rgba(13, 115, 109, 0.12);
-    transition: transform 0.36s cubic-bezier(0.22, 1.14, 0.36, 1);
+    transition: transform 0.36s cubic-bezier(0.22, 1.14, 0.36, 1), width 0.25s ease;
     pointer-events: none;
   }
+
+  .fab-center {
+    width: 46px;
+    height: 46px;
+    margin: 0 auto;
+    border-radius: 50%;
+    border: none;
+    background: var(--accent);
+    color: #ffffff;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    position: relative;
+    z-index: 2;
+    box-shadow: 0 6px 16px rgba(13, 115, 109, 0.36);
+    transition: transform 0.16s cubic-bezier(0.22, 1.15, 0.36, 1), background 0.15s ease;
+  }
+
+  .fab-center:hover { background: #0a5e59; }
+  .fab-center:active { transform: scale(0.9); }
 
   .tab-btn {
     border: none;
@@ -778,10 +848,41 @@
     margin-bottom: 10px;
   }
 
+  .snippet-cats {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+
+  .snippet-cat-btn {
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .snippet-cat-btn.active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+
+  .snippet-note-box {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+
   .snippet-actions {
     display: grid;
-    grid-template-columns: 1fr auto auto;
-    gap: 8px;
+    grid-template-columns: 1fr auto auto auto;
+    gap: 6px;
   }
 
   .workbench {
@@ -1211,7 +1312,7 @@
             <button class="icon-btn" id="pullRefreshBtn" title="下拉刷新云同步" onclick="triggerPullRefresh()">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
             </button>
-            <button class="icon-btn" id="headerAddBtn" title="新增" onclick="openPrimaryAdd()">
+            <button class="icon-btn" id="headerAddBtn" title="新增账户" style="display:none" onclick="openPrimaryAdd()">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
             </button>
           </div>
@@ -1226,6 +1327,7 @@
 
       <div class="pull-indicator" id="pullIndicator">正在通过 5G 同步家庭云账本...</div>
       <div class="app-body" id="appBody"></div>
+      <div class="touch-cursor" id="touchCursor"></div>
 
       <div class="undo-toast" id="undoToast">
         <span id="undoToastText">已删除账单</span>
@@ -1241,6 +1343,9 @@
         <button class="tab-btn" data-tab="accounts" onclick="setTab('accounts')">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>
           <span>账户</span>
+        </button>
+        <button class="fab-center" title="快捷记一笔" aria-label="快捷记一笔" onclick="openAddTxSheet()">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
         </button>
         <button class="tab-btn" data-tab="stats" onclick="setTab('stats')">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
@@ -1268,14 +1373,18 @@
 
       <div class="panel">
         <div class="panel-head">
-          <h2 class="panel-title">自定义支付截屏测试</h2>
+          <h2 class="panel-title">自定义截屏 / 银行短信无感测试</h2>
           <span class="pill pill-gray">支持 3 分钟指纹去重</span>
         </div>
-        <div class="form-row">
+        <div class="form-row" style="margin-bottom:10px">
           <input class="input" id="customMerchant" placeholder="商户名，如：叮咚买菜" value="叮咚买菜" />
           <input class="input" id="customAmount" type="number" step="0.01" placeholder="金额" value="68.50" />
           <input class="input" id="customPay" placeholder="付款方式，如：6019 / 小荷包 / 8821" value="家庭储蓄卡(6019)" />
           <button class="btn btn-primary" onclick="triggerCustomScreenshot()">触发截屏</button>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr auto;gap:8px">
+          <input class="input" id="customSmsInput" placeholder="粘贴任意银行动账短信或消费邮件测试无感解析..." value="【招商银行】您尾号8821的信用卡04月12日19:22支付宝快捷支付消费人民币156.80元，商户：盒马鲜生。" />
+          <button class="btn" onclick="triggerCustomSMS()">模拟无感短信</button>
         </div>
       </div>
 
@@ -1535,6 +1644,55 @@ const PRESETS = [
     ]
   },
   {
+    id: 'p7', channel: '外卖/电商订单', merchant: '老乡鸡(软件园店)', amount: 46.80, payMethod: '微信亲属卡',
+    suggestedNote: '肥西老母鸡汤、梅菜扣肉',
+    tag: '非标外卖页（抓实付款 + 自动填菜品备注）', isPayment: true,
+    lines: [
+      { text: '老乡鸡(软件园店)', x: 18, y: 12, w: 64, h: 8 },
+      { text: '肥西老母鸡汤  ¥28', x: 10, y: 26, w: 66, h: 7 },
+      { text: '梅菜扣肉  ¥30', x: 10, y: 36, w: 56, h: 7 },
+      { text: '满减优惠  -¥11.20', x: 10, y: 48, w: 60, h: 7 },
+      { text: '实付款 ¥46.80', x: 24, y: 60, w: 58, h: 13, isAmount: true },
+      { text: '微信亲属卡', x: 56, y: 76, w: 36, h: 7 }
+    ]
+  },
+  {
+    id: 'p8', channel: '纸质小票', merchant: '社区果蔬生鲜店', amount: 118.60, payMethod: '零钱',
+    suggestedNote: '排骨、西红柿',
+    tag: '纸质小票兜底（NLP 识别家庭买菜）', isPayment: true,
+    lines: [
+      { text: '社区果蔬生鲜店 小票', x: 14, y: 12, w: 72, h: 8 },
+      { text: '排骨  62.00', x: 12, y: 26, w: 54, h: 7 },
+      { text: '西红柿  8.60', x: 12, y: 36, w: 54, h: 7 },
+      { text: '合计 ¥118.60', x: 22, y: 52, w: 56, h: 13, isAmount: true },
+      { text: '收银员03  找零0.00', x: 14, y: 70, w: 70, h: 7 }
+    ]
+  },
+  {
+    id: 'p9', channel: '银行短信无感', mode: 'sms',
+    merchant: '山姆会员商店', amount: 264.00, payMethod: '工商银行(6019)',
+    suggestedNote: '短信/邮件无感入账',
+    tag: '零操作锁屏无感（iOS 短信自动化）', isPayment: true,
+    lines: [
+      { text: '信息 · 95588', x: 28, y: 12, w: 44, h: 8 },
+      { text: '尾号6019 支出 ¥264.00', x: 12, y: 34, w: 76, h: 13, isAmount: true },
+      { text: '商户：山姆会员商店', x: 18, y: 56, w: 64, h: 8 },
+      { text: 'Shortcuts 立即运行 · 静默入账', x: 10, y: 74, w: 80, h: 7 }
+    ]
+  },
+  {
+    id: 'p10', channel: 'Apple Pay 无感', mode: 'applepay',
+    merchant: '星巴克咖啡', amount: 38.00, payMethod: '招行信用卡(8821)',
+    suggestedNote: 'Apple Pay 无感入账',
+    tag: '零操作刷卡无感（iOS 交易自动化）', isPayment: true,
+    lines: [
+      { text: 'Apple Pay 交易触发', x: 20, y: 14, w: 60, h: 8 },
+      { text: '星巴克咖啡', x: 28, y: 28, w: 44, h: 8 },
+      { text: '¥38.00', x: 26, y: 40, w: 48, h: 14, isAmount: true },
+      { text: '招行信用卡(8821)', x: 22, y: 64, w: 56, h: 8 }
+    ]
+  },
+  {
     id: 'p5', channel: '非支付页', merchant: '微信聊天误触截屏', amount: 0, payMethod: '',
     tag: '防误触过滤，静默丢弃', isPayment: false,
     lines: [
@@ -1592,12 +1750,12 @@ function computeDerivedBalance(account) {
   return account.initialCents + delta;
 }
 
-function visibleTransactions() {
+function visibleTransactions(targetScope = state.scope) {
   return currentPhone().transactions
     .filter(tx => !tx.isDeleted)
     .filter(tx => {
-      if (state.scope === 'family') return tx.ledger === 'family';
-      if (state.scope === 'personal') return tx.ledger === 'personal';
+      if (targetScope === 'family') return tx.ledger === 'family';
+      if (targetScope === 'personal') return tx.ledger === 'personal';
       return true;
     })
     .sort((a, b) => b.occurredAt - a.occurredAt);
@@ -1829,33 +1987,47 @@ function setPerspective(who) {
   render();
 }
 
-function setScope(scope) {
+function setScope(scope, skipRebuild = false) {
   const order = { family: 0, personal: 1, all: 2 };
-  const prevIdx = order[state.scope] || 0;
-  const nextIdx = order[scope] || 0;
-  state.pageSlideDir = nextIdx > prevIdx ? 'page-slide-left' : (nextIdx < prevIdx ? 'page-slide-right' : '');
+  const idx = order[scope] ?? 0;
   state.scope = scope;
-  const idx = nextIdx;
   const thumb = document.getElementById('segThumb');
-  if (thumb) thumb.style.transform = `translateX(${idx * 100}%)`;
+  if (thumb) {
+    thumb.style.transition = '';
+    thumb.style.transform = `translateX(${idx * 100}%)`;
+  }
   document.querySelectorAll('#scopeBar .seg-btn').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.scope === scope);
   });
+  const track = document.getElementById('billsPagerTrack');
+  if (state.tab === 'bills' && track) {
+    track.classList.remove('dragging');
+    track.style.transform = `translateX(-${idx * (100 / 3)}%)`;
+    if (skipRebuild) return;
+    return;
+  }
   render();
+}
+
+function updateTabThumb() {
+  const activeBtn = document.querySelector(`.tab-btn[data-tab="${state.tab}"]`);
+  const tabThumb = document.getElementById('tabThumb');
+  if (activeBtn && tabThumb) {
+    tabThumb.style.width = `${activeBtn.offsetWidth}px`;
+    tabThumb.style.transform = `translateX(${activeBtn.offsetLeft - 6}px)`;
+  }
 }
 
 function setTab(tab) {
   state.tab = tab;
   const titles = { bills: '账单', accounts: '账户', stats: '统计', auto: '自动记账' };
-  const idx = { bills: 0, accounts: 1, stats: 2, auto: 3 }[tab] || 0;
-  const tabThumb = document.getElementById('tabThumb');
-  if (tabThumb) tabThumb.style.transform = `translateX(${idx * 100}%)`;
   document.getElementById('navTitle').textContent = titles[tab];
   document.getElementById('scopeBar').style.display = (tab === 'bills' || tab === 'stats') ? 'grid' : 'none';
-  document.getElementById('headerAddBtn').style.visibility = (tab === 'bills' || tab === 'accounts') ? 'visible' : 'hidden';
+  document.getElementById('headerAddBtn').style.display = tab === 'accounts' ? 'grid' : 'none';
   document.querySelectorAll('.tab-btn').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.tab === tab);
   });
+  updateTabThumb();
   render();
 }
 
@@ -1889,21 +2061,35 @@ function animateCounter(el, fromCents, toCents) {
 function render() {
   const body = document.getElementById('appBody');
   if (state.tab === 'bills') {
-    body.innerHTML = `<div class="${state.pageSlideDir}">${renderBills()}</div>`;
-    state.pageSlideDir = '';
-    const expEl = document.getElementById('rollingExpenseVal');
-    const target = Number(expEl?.dataset.cents || 0);
-    animateCounter(expEl, state.lastExpenseRendered, target);
+    const scopes = ['family', 'personal', 'all'];
+    const idx = scopes.indexOf(state.scope);
+    body.style.overflowY = 'hidden';
+    body.style.paddingBottom = '0';
+    body.innerHTML = `
+      <div class="bills-pager-viewport" id="billsPagerViewport">
+        <div class="bills-pager-track" id="billsPagerTrack" style="transform:translateX(-${idx * (100 / 3)}%)">
+          <div class="bills-page" data-page-scope="family">${renderBillsForScope('family')}</div>
+          <div class="bills-page" data-page-scope="personal">${renderBillsForScope('personal')}</div>
+          <div class="bills-page" data-page-scope="all">${renderBillsForScope('all')}</div>
+        </div>
+      </div>
+    `;
+    const activeExpEl = body.querySelector(`.bills-page[data-page-scope="${state.scope}"] .rolling-exp`);
+    const target = Number(activeExpEl?.dataset.cents || 0);
+    animateCounter(activeExpEl, state.lastExpenseRendered, target);
     state.lastExpenseRendered = target;
     bindPageSwipe();
+  } else {
+    body.style.overflowY = 'auto';
+    body.style.paddingBottom = '92px';
+    if (state.tab === 'accounts') body.innerHTML = renderAccounts();
+    else if (state.tab === 'stats') body.innerHTML = renderStats();
+    else body.innerHTML = renderAuto();
   }
-  else if (state.tab === 'accounts') body.innerHTML = renderAccounts();
-  else if (state.tab === 'stats') body.innerHTML = renderStats();
-  else body.innerHTML = renderAuto();
 }
 
-function renderBills() {
-  const list = visibleTransactions();
+function renderBillsForScope(targetScope) {
+  const list = visibleTransactions(targetScope);
   const rawExpense = list.filter(t => t.type === 'expense').reduce((s, t) => s + t.amountCents, 0);
   const refunds = list.filter(t => t.type === 'refund').reduce((s, t) => s + t.amountCents, 0);
   const expense = Math.max(0, rawExpense - refunds);
@@ -1911,20 +2097,21 @@ function renderBills() {
   const budgetCents = currentPhone().familyBudgetCents;
   const ratio = budgetCents > 0 ? Math.min(expense / budgetCents, 1) : 0;
   const pct = Math.round(ratio * 100);
+  const scopeLabel = { family: '家庭', personal: '我的', all: '全部' }[targetScope];
 
   let html = `
     <div class="summary-band">
       <div class="summary-grid">
         <div>
-          <div class="metric-label">本月净支出（含退款冲销）</div>
-          <div class="metric-val" id="rollingExpenseVal" data-cents="${expense}">${fmtMoney(state.lastExpenseRendered)}</div>
+          <div class="metric-label">${scopeLabel}本月净支出（含退款冲销）</div>
+          <div class="metric-val rolling-exp" data-cents="${expense}">${fmtMoney(expense)}</div>
         </div>
         <div style="text-align:right">
           <div class="metric-label">本月收入</div>
           <div class="metric-val income">${fmtMoney(income)}</div>
         </div>
       </div>
-      ${state.scope === 'family' ? `
+      ${targetScope === 'family' ? `
         <div class="budget-row">
           <div class="budget-meta">
             <span>家庭月预算 ${fmtMoney(budgetCents)}</span>
@@ -1939,7 +2126,7 @@ function renderBills() {
   `;
 
   if (!list.length) {
-    return html + `<div class="empty-state">当前视图暂无账单</div>`;
+    return html + `<div class="empty-state">暂无${scopeLabel}账单 · 鼠标按住左右拖动可切换页面</div>`;
   }
 
   const groups = new Map();
@@ -1967,15 +2154,11 @@ function renderBills() {
             const payerTag = tx.ledger === 'family'
               ? `<span class="payer-tag ${tx.paidBy !== state.perspective ? 'spouse' : ''}">${tx.paidBy === state.perspective ? '我' : MEMBERS[tx.paidBy].name}</span>`
               : '';
-            const ledgerNote = state.scope === 'all' ? (tx.ledger === 'family' ? '家庭 · ' : '个人 · ') : '';
+            const ledgerNote = targetScope === 'all' ? (tx.ledger === 'family' ? '家庭 · ' : '个人 · ') : '';
             const sign = tx.type === 'expense' ? '-' : (tx.type === 'transfer' ? '⇄ ' : '+');
             const isPop = state.latestTxId === tx.id;
             return `
               <div class="swipe-wrap">
-                <div class="swipe-actions-bg">
-                  <button class="swipe-btn left-act" onclick="quickSwipeToggle('${tx.id}')">${tx.ledger === 'family' ? '转个人' : '转家庭'}</button>
-                  <button class="swipe-btn right-act" onclick="deleteTx('${tx.id}')">删除</button>
-                </div>
                 <div class="tx-row ${isPop ? 'new-pop' : ''}" data-tx-id="${tx.id}">
                   <div class="cat-icon">${catSvg(cat.icon)}</div>
                   <div class="tx-main">
@@ -2000,35 +2183,132 @@ function renderBills() {
   return html;
 }
 
+let activePagerCleanup = null;
 function bindPageSwipe() {
-  const body = document.getElementById('appBody');
-  const scopes = ['family', 'personal', 'all'];
-  let sx = 0, sy = 0, dragging = false, moved = false;
+  if (activePagerCleanup) activePagerCleanup();
+  const viewport = document.getElementById('billsPagerViewport');
+  const track = document.getElementById('billsPagerTrack');
+  const shell = document.querySelector('.phone-shell');
+  const touchCursor = document.getElementById('touchCursor');
+  if (!viewport || !track) return;
 
-  body.onpointerdown = e => {
+  const scopes = ['family', 'personal', 'all'];
+  let sx = 0, sy = 0, lastDx = 0, startTime = 0;
+  let pointerDown = false;
+  let axis = null; // 'h' | 'v' | null
+  let pressedRowId = null;
+
+  function showCursor(clientX, clientY) {
+    if (!touchCursor || !shell) return;
+    const rect = shell.getBoundingClientRect();
+    touchCursor.style.left = `${clientX - rect.left}px`;
+    touchCursor.style.top = `${clientY - rect.top}px`;
+    touchCursor.classList.add('visible');
+  }
+
+  function hideCursor() {
+    touchCursor?.classList.remove('visible');
+  }
+
+  const onDown = (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
     if (e.target.closest('button, input, select')) return;
-    dragging = true; moved = false; sx = e.clientX; sy = e.clientY;
+    pointerDown = true;
+    axis = null;
+    sx = e.clientX;
+    sy = e.clientY;
+    lastDx = 0;
+    startTime = performance.now();
+    pressedRowId = e.target.closest('.tx-row[data-tx-id]')?.dataset.txId || null;
+    showCursor(e.clientX, e.clientY);
   };
-  body.onpointermove = e => {
-    if (!dragging) return;
-    if (Math.abs(e.clientX - sx) > 10) moved = true;
-  };
-  body.onpointerup = e => {
-    if (!dragging) return;
-    dragging = false;
+
+  const onMove = (e) => {
+    if (!pointerDown) return;
     const dx = e.clientX - sx;
     const dy = e.clientY - sy;
-    if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-      const idx = scopes.indexOf(state.scope);
-      if (dx < 0 && idx < scopes.length - 1) setScope(scopes[idx + 1]);
-      else if (dx > 0 && idx > 0) setScope(scopes[idx - 1]);
-      return;
+    showCursor(e.clientX, e.clientY);
+
+    if (!axis) {
+      if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
+      axis = Math.abs(dx) >= Math.abs(dy) ? 'h' : 'v';
+      if (axis === 'h') {
+        viewport.classList.add('grabbing');
+        track.classList.add('dragging');
+      }
     }
-    if (!moved) {
-      const row = e.target.closest('.tx-row[data-tx-id]');
-      if (row) openEditTx(row.dataset.txId);
+
+    if (axis !== 'h') return;
+    e.preventDefault();
+
+    const idx = scopes.indexOf(state.scope);
+    const width = viewport.clientWidth || 390;
+    let effectiveDx = dx;
+    if ((idx === 0 && dx > 0) || (idx === scopes.length - 1 && dx < 0)) {
+      effectiveDx = dx * 0.28; // iOS edge rubber-band
+    }
+    lastDx = effectiveDx;
+    const basePx = -idx * width;
+    track.style.transform = `translateX(${basePx + effectiveDx}px)`;
+
+    // Follow finger on the top segmented pill
+    const thumb = document.getElementById('segThumb');
+    if (thumb) {
+      thumb.style.transition = 'none';
+      const progress = Math.max(0, Math.min(2, idx - effectiveDx / width));
+      thumb.style.transform = `translateX(${progress * 100}%)`;
     }
   };
+
+  const onUp = () => {
+    if (!pointerDown) return;
+    pointerDown = false;
+    hideCursor();
+    viewport.classList.remove('grabbing');
+
+    if (axis === 'h') {
+      const idx = scopes.indexOf(state.scope);
+      const width = viewport.clientWidth || 390;
+      const dt = Math.max(16, performance.now() - startTime);
+      const velocity = lastDx / dt; // px/ms
+      let targetIdx = idx;
+      if ((lastDx < -width * 0.18 || velocity < -0.35) && idx < scopes.length - 1) {
+        targetIdx = idx + 1;
+      } else if ((lastDx > width * 0.18 || velocity > 0.35) && idx > 0) {
+        targetIdx = idx - 1;
+      }
+      setScope(scopes[targetIdx], true);
+      return;
+    }
+
+    if (!axis && pressedRowId) {
+      openEditTx(pressedRowId);
+    }
+  };
+
+  viewport.addEventListener('pointerdown', onDown);
+  window.addEventListener('pointermove', onMove, { passive: false });
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointercancel', onUp);
+
+  activePagerCleanup = () => {
+    viewport.removeEventListener('pointerdown', onDown);
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointercancel', onUp);
+  };
+}
+
+if (!window._fcKeySwipeBound) {
+  window._fcKeySwipeBound = true;
+  window.addEventListener('keydown', e => {
+    if (state.tab !== 'bills') return;
+    if (document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+    const scopes = ['family', 'personal', 'all'];
+    const idx = scopes.indexOf(state.scope);
+    if (e.key === 'ArrowRight' && idx < scopes.length - 1) setScope(scopes[idx + 1], true);
+    else if (e.key === 'ArrowLeft' && idx > 0) setScope(scopes[idx - 1], true);
+  });
 }
 
 function bindSwipeRows() {
@@ -2249,21 +2529,28 @@ function renderAuto() {
       <button class="btn btn-primary" style="width:100%" onclick="syncCurrentPhone('手动同步')">保存并立即同步</button>
     </div>
 
-    <div class="section-label"><span>快捷指令触发入口</span></div>
+    <div class="section-label"><span>零操作无感通道（锁屏后台自动记）</span></div>
     <div class="tx-list">
       <div class="acc-row">
         <div>
-          <div class="acc-name">轻点背面两下</div>
-          <div class="acc-keywords">截屏 -> 家账 · 截屏自动记账</div>
+          <div class="acc-name">银行动账短信 / 邮件</div>
+          <div class="acc-keywords">微信/支付宝扣绑定的银行卡时静默入账</div>
         </div>
-        <span class="pill pill-green">已绑定</span>
+        <span class="pill pill-green">真无感</span>
       </div>
       <div class="acc-row">
         <div>
-          <div class="acc-name">操作按钮 / 控制中心</div>
-          <div class="acc-keywords">共用同一截屏快捷指令</div>
+          <div class="acc-name">Apple Pay 刷卡交易</div>
+          <div class="acc-keywords">快捷指令「交易」触发器立即运行</div>
         </div>
-        <span class="pill pill-teal">可选</span>
+        <span class="pill pill-green">真无感</span>
+      </div>
+      <div class="acc-row">
+        <div>
+          <div class="acc-name">轻点背面截屏（兜底）</div>
+          <div class="acc-keywords">覆盖零钱/花呗/外卖订单/纸质小票</div>
+        </div>
+        <span class="pill pill-teal">已绑定</span>
       </div>
     </div>
 
@@ -2337,12 +2624,13 @@ function runScreenshotPipeline(preset) {
   } else if (rule) {
     ledger = rule.ledger;
     reason = '命中本地历史商户记忆';
-  } else if (FAMILY_HEURISTICS.some(k => preset.merchant.includes(k))) {
+  } else if (FAMILY_HEURISTICS.some(k => (preset.merchant + ' ' + (preset.suggestedNote || '')).includes(k))) {
     ledger = 'family';
-    reason = '本地识别为家庭共同开支';
+    reason = '本地 NLP 语义识别为家庭共同开支';
   }
 
   let categoryId = 'other_expense';
+  const semanticText = preset.merchant + ' ' + (preset.suggestedNote || '');
   if (txType === 'transfer') {
     categoryId = 'transfer';
   } else if (txType === 'refund') {
@@ -2350,8 +2638,12 @@ function runScreenshotPipeline(preset) {
   } else if (rule) {
     categoryId = rule.categoryId;
   } else {
-    for (const [cid, kws] of CATEGORY_KEYWORDS) {
-      if (kws.some(k => preset.merchant.includes(k))) {
+    const nlpSoft = [
+      ['groceries', ['果蔬', '排骨', '西红柿', '蔬菜', '生鲜', '牛奶', '母婴', '猫粮']],
+      ['dining', ['老乡鸡', '鸡汤', '扣肉', '汉堡', '餐', '饭', '粥', '粉', '奶茶', '烘焙']]
+    ];
+    for (const [cid, kws] of [...CATEGORY_KEYWORDS, ...nlpSoft]) {
+      if (kws.some(k => semanticText.includes(k))) {
         categoryId = cid;
         break;
       }
@@ -2378,6 +2670,7 @@ function runScreenshotPipeline(preset) {
       amountCents,
       categoryId,
       merchant: preset.merchant,
+      note: preset.suggestedNote || '',
       occurredAt: now,
       paidBy: state.perspective,
       paymentLabel: matchedAcc ? matchedAcc.name : (preset.payMethod || preset.channel),
@@ -2437,33 +2730,114 @@ function showSnippetIgnored() {
   state.snippetTimer = setTimeout(hideSnippet, 2200);
 }
 
-function showSnippetTx(tx, reason) {
+function showSnippetTx(tx, reason, editingNote = false) {
   const el = document.getElementById('snippetBanner');
   document.getElementById('dynamicIsland')?.classList.add('active');
   const isFam = tx.ledger === 'family';
   const cat = getCat(tx.categoryId);
+  const quickCats = ['dining', 'groceries', 'transport', 'shopping', 'utilities'];
+  const amtPrefix = tx.type === 'expense' ? '-' : (tx.type === 'transfer' ? '⇄ ' : '+');
   el.innerHTML = `
     <div class="snippet-top">
       <div class="snippet-badges">
         <span class="pill pill-teal">${cat.name}</span>
         <span class="pill ${isFam ? 'pill-green' : 'pill-gray'}">${isFam ? '家庭账本' : '个人账本'}</span>
       </div>
-      <div class="snippet-amount">-${fmtMoney(tx.amountCents)}</div>
+      <div class="snippet-amount" style="color:${tx.type === 'expense' ? 'var(--expense)' : 'var(--accent)'}">${amtPrefix}${fmtMoney(tx.amountCents)}</div>
     </div>
     <div class="snippet-mid">
       <div class="snippet-merchant">${tx.merchant}</div>
       <div class="snippet-pay">${tx.paymentLabel}</div>
     </div>
+    ${tx.note ? `<div style="font-size:11px;color:var(--accent);margin-bottom:4px">备注：${tx.note}</div>` : ''}
     <div class="snippet-reason">${reason}</div>
+    ${tx.type === 'expense' ? `
+      <div class="snippet-cats">
+        ${quickCats.map(cid => `
+          <button class="snippet-cat-btn ${tx.categoryId === cid ? 'active' : ''}" onclick="snippetSetCat('${tx.id}','${cid}')">${getCat(cid).name}</button>
+        `).join('')}
+      </div>
+    ` : ''}
+    ${editingNote ? `
+      <div class="snippet-note-box">
+        <input class="input" id="snippetNoteInput" style="height:32px;font-size:12px" placeholder="备注：具体干了什么..." value="${tx.note || ''}" onkeydown="if(event.key==='Enter') snippetSaveNote('${tx.id}')" />
+        <button class="btn btn-primary" style="height:32px" onclick="snippetSaveNote('${tx.id}')">存备注</button>
+      </div>
+    ` : ''}
     <div class="snippet-actions">
       <button class="btn" onclick="snippetToggleLedger('${tx.id}')">${isFam ? '切至个人' : '转入家庭'}</button>
+      <button class="btn" onclick="snippetOpenNote('${tx.id}')">加备注</button>
       <button class="btn btn-danger" onclick="snippetUndo('${tx.id}')">撤销</button>
       <button class="btn" onclick="hideSnippet()">完成</button>
     </div>
   `;
   el.classList.add('visible');
   clearTimeout(state.snippetTimer);
-  state.snippetTimer = setTimeout(hideSnippet, 6500);
+  if (!editingNote) {
+    state.snippetTimer = setTimeout(hideSnippet, 8000);
+  } else {
+    setTimeout(() => document.getElementById('snippetNoteInput')?.focus(), 40);
+  }
+}
+
+function snippetSetCat(txId, catId) {
+  const tx = currentPhone().transactions.find(t => t.id === txId);
+  if (!tx) return;
+  tx.categoryId = catId;
+  tx.updatedAt = Date.now();
+  learnMerchantRule(tx.merchant, catId, tx.ledger);
+  if (tx.ledger === 'family') syncCurrentPhone('横幅改分类');
+  render();
+  showSnippetTx(tx, `已改为「${getCat(catId).name}」并记住该商户偏好`, false);
+}
+
+function snippetOpenNote(txId) {
+  const tx = currentPhone().transactions.find(t => t.id === txId);
+  if (!tx) return;
+  showSnippetTx(tx, '在顶部横幅直接补填备注，无需打开主 App', true);
+}
+
+function snippetSaveNote(txId) {
+  const tx = currentPhone().transactions.find(t => t.id === txId);
+  if (!tx) return;
+  tx.note = (document.getElementById('snippetNoteInput')?.value || '').trim();
+  tx.updatedAt = Date.now();
+  if (tx.ledger === 'family') syncCurrentPhone('横幅加备注');
+  render();
+  showSnippetTx(tx, '备注已保存并同步到云端', false);
+}
+
+function triggerCustomSMS() {
+  const text = (document.getElementById('customSmsInput')?.value || '').trim();
+  if (!text) return;
+  const amtMatch = text.match(/(?:人民币|RMB|支出|消费|扣款|入账|退款|¥|￥)s*[:：]?s*(d+(?:,d{3})*(?:.d{1,2})?)/i);
+  if (!amtMatch) {
+    runScreenshotPipeline({ channel: '银行短信', merchant: '未识别到金额', amount: 0, payMethod: '', isPayment: false, lines: [{ text: text.slice(0, 26), x: 8, y: 36, w: 84, h: 10 }] });
+    return;
+  }
+  const amount = parseFloat(amtMatch[1].replace(/,/g, ''));
+  const tailMatch = text.match(/(?:尾号|末尾|后四位|[*＊]{2,4})s*(d{4})/);
+  const tail = tailMatch ? tailMatch[1] : '';
+  const bankMatch = text.match(/(招商银行|招行|工商银行|工行|建设银行|建行|农业银行|农行|中国银行|交通银行|中信银行|广发银行|平安银行)/);
+  const bank = bankMatch ? bankMatch[1] : '银行卡';
+  const payMethod = tail ? `${bank}(${tail})` : bank;
+  const mMatch = text.match(/(?:商户|收款方|交易对方|在)s*[：:【[]?s*([^，。,；;s】]]{2,18})/);
+  const merchant = mMatch ? mMatch[1] : (text.includes('支付宝') ? '支付宝消费' : (text.includes('微信') ? '微信支付消费' : bank + '消费'));
+
+  runScreenshotPipeline({
+    channel: '银行短信无感',
+    merchant,
+    amount,
+    payMethod,
+    suggestedNote: '短信/邮件无感入账',
+    isPayment: true,
+    lines: [
+      { text: `信息 · ${bank}`, x: 24, y: 12, w: 52, h: 8 },
+      { text: `${payMethod} ¥${amount.toFixed(2)}`, x: 10, y: 34, w: 80, h: 13, isAmount: true },
+      { text: `商户：${merchant}`, x: 16, y: 56, w: 68, h: 8 },
+      { text: 'Shortcuts 立即运行 · 静默入账', x: 10, y: 74, w: 80, h: 7 }
+    ]
+  });
 }
 
 function hideSnippet() {
@@ -2836,6 +3210,8 @@ function triggerPreset(id) {
 initPresets();
 updateNetBadges();
 render();
+requestAnimationFrame(updateTabThumb);
+window.addEventListener('resize', updateTabThumb);
 </script>
 </body>
 </html>

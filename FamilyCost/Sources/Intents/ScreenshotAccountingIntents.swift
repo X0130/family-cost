@@ -5,7 +5,7 @@ import Vision
 
 struct RecordScreenshotIntent: AppIntent {
     static var title: LocalizedStringResource = "截屏自动记账"
-    static var description = IntentDescription("识别微信/支付宝支付截屏，自动入账并同步家庭共享账本。")
+    static var description = IntentDescription("识别微信/支付宝支付页、外卖订单或小票截图，自动入账并同步家庭账本。")
     static var openAppWhenRun: Bool = false
 
     @Parameter(title: "支付截图")
@@ -22,25 +22,7 @@ struct RecordScreenshotIntent: AppIntent {
             return .result(view: BillSnippetView(state: .ignored))
         }
 
-        let resolved = try BillResolver.resolve(parsed)
-        let (saved, isDuplicate) = try DatabaseManager.shared.insertTransaction(resolved.record)
-
-        if !isDuplicate && saved.ledgerId == DatabaseManager.familyLedgerID {
-            await CloudKitSyncManager.shared.enqueueTransactionUpload(saved)
-            await RemoteCloudSyncManager.shared.syncNow(reason: "截屏入账")
-        }
-        await MainActor.run {
-            NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
-        }
-
-        return .result(
-            view: BillSnippetView(
-                state: .recorded(
-                    transaction: saved,
-                    reason: isDuplicate ? "已自动去重" : resolved.routingReason
-                )
-            )
-        )
+        return try await persistAndRender(parsed: parsed)
     }
 
     private func recognizeTextLines(in cgImage: CGImage) throws -> [OCRLine] {
@@ -57,6 +39,81 @@ struct RecordScreenshotIntent: AppIntent {
             return OCRLine(text: top.string, box: obs.boundingBox)
         }
     }
+}
+
+/// Zero-touch background intent for iOS Shortcuts "Message" (银行短信) & "Email" (动账邮件) automations.
+struct RecordBankSMSIntent: AppIntent {
+    static var title: LocalizedStringResource = "银行短信/邮件无感记账"
+    static var description = IntentDescription("配合快捷指令的「信息」或「电子邮件」自动化（立即运行），收到银行动账通知即后台静默记账。")
+    static var openAppWhenRun: Bool = false
+
+    @Parameter(title: "短信或邮件正文")
+    var content: String
+
+    @Parameter(title: "发件人（可选）")
+    var sender: String?
+
+    func perform() async throws -> some IntentResult & ShowsSnippetView {
+        guard let parsed = BankTextParser.parse(content: content, sender: sender) else {
+            return .result(view: BillSnippetView(state: .ignored))
+        }
+        return try await persistAndRender(parsed: parsed)
+    }
+}
+
+/// Zero-touch background intent for iOS Shortcuts "Transaction" (Apple Pay) automation.
+struct RecordApplePayIntent: AppIntent {
+    static var title: LocalizedStringResource = "Apple Pay 无感记账"
+    static var description = IntentDescription("配合快捷指令「交易」自动化（立即运行），刷 Apple Pay 后自动静默入账并同步家庭账本。")
+    static var openAppWhenRun: Bool = false
+
+    @Parameter(title: "交易金额")
+    var amount: Double
+
+    @Parameter(title: "商户名称")
+    var merchant: String
+
+    @Parameter(title: "卡片名称")
+    var cardName: String
+
+    func perform() async throws -> some IntentResult & ShowsSnippetView {
+        let cents = Int((abs(amount) * 100.0).rounded())
+        guard cents > 0 else {
+            return .result(view: BillSnippetView(state: .ignored))
+        }
+        let parsed = ParsedBill(
+            channel: .applePay,
+            type: .expense,
+            amountCents: cents,
+            merchant: merchant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Apple Pay 消费" : merchant,
+            paymentMethod: cardName,
+            suggestedNote: "Apple Pay 无感入账",
+            confidence: 0.98
+        )
+        return try await persistAndRender(parsed: parsed)
+    }
+}
+
+private func persistAndRender(parsed: ParsedBill) async throws -> some IntentResult & ShowsSnippetView {
+    let resolved = try BillResolver.resolve(parsed)
+    let (saved, isDuplicate) = try DatabaseManager.shared.insertTransaction(resolved.record)
+
+    if !isDuplicate && saved.ledgerId == DatabaseManager.familyLedgerID {
+        await CloudKitSyncManager.shared.enqueueTransactionUpload(saved)
+        await RemoteCloudSyncManager.shared.syncNow(reason: "自动入账")
+    }
+    await MainActor.run {
+        NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
+    }
+
+    return .result(
+        view: BillSnippetView(
+            state: .recorded(
+                transaction: saved,
+                reason: isDuplicate ? "3 分钟内重复记录已自动去重" : "\(parsed.channel.rawValue) · \(resolved.routingReason)"
+            )
+        )
+    )
 }
 
 struct ToggleTransactionLedgerIntent: AppIntent {
@@ -80,8 +137,70 @@ struct ToggleTransactionLedgerIntent: AppIntent {
         await MainActor.run {
             NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
         }
-        let label = updated.ledgerId == DatabaseManager.familyLedgerID ? "已转入家庭共同账本并同步" : "已转入个人账本"
+        let label = updated.ledgerId == DatabaseManager.familyLedgerID ? "已转入家庭共同账本并记住偏好" : "已转入个人账本并记住偏好"
         return .result(view: BillSnippetView(state: .recorded(transaction: updated, reason: label)))
+    }
+}
+
+struct UpdateTransactionCategoryIntent: AppIntent {
+    static var title: LocalizedStringResource = "快捷修改账单分类"
+    static var openAppWhenRun: Bool = false
+
+    @Parameter(title: "账单ID")
+    var transactionId: String
+
+    @Parameter(title: "分类ID")
+    var categoryId: String
+
+    init() {}
+    init(transactionId: String, categoryId: String) {
+        self.transactionId = transactionId
+        self.categoryId = categoryId
+    }
+
+    func perform() async throws -> some IntentResult & ShowsSnippetView {
+        guard let updated = try DatabaseManager.shared.updateTransactionCategory(id: transactionId, categoryId: categoryId) else {
+            return .result(view: BillSnippetView(state: .ignored))
+        }
+        if updated.ledgerId == DatabaseManager.familyLedgerID {
+            await CloudKitSyncManager.shared.enqueueTransactionUpload(updated)
+            await RemoteCloudSyncManager.shared.syncNow(reason: "横幅改分类")
+        }
+        await MainActor.run {
+            NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
+        }
+        let catName = BillCategory.find(categoryId).name
+        return .result(view: BillSnippetView(state: .recorded(transaction: updated, reason: "已改为「\(catName)」并记住该商户")))
+    }
+}
+
+struct AddTransactionNoteIntent: AppIntent {
+    static var title: LocalizedStringResource = "给账单补填备注"
+    static var openAppWhenRun: Bool = false
+
+    @Parameter(title: "账单ID")
+    var transactionId: String
+
+    @Parameter(title: "具体干了什么", requestValueDialog: IntentDialog("请输入这笔账单的备注（如：周末买菜）"))
+    var note: String
+
+    init() {}
+    init(transactionId: String) {
+        self.transactionId = transactionId
+    }
+
+    func perform() async throws -> some IntentResult & ShowsSnippetView {
+        guard let updated = try DatabaseManager.shared.updateTransactionDetails(id: transactionId, merchant: "", note: note) else {
+            return .result(view: BillSnippetView(state: .ignored))
+        }
+        if updated.ledgerId == DatabaseManager.familyLedgerID {
+            await CloudKitSyncManager.shared.enqueueTransactionUpload(updated)
+            await RemoteCloudSyncManager.shared.syncNow(reason: "横幅加备注")
+        }
+        await MainActor.run {
+            NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
+        }
+        return .result(view: BillSnippetView(state: .recorded(transaction: updated, reason: "备注已保存并同步")))
     }
 }
 
@@ -109,7 +228,7 @@ struct UndoTransactionIntent: AppIntent {
     }
 }
 
-// MARK: - Lightweight Top Snippet Banner
+// MARK: - Enhanced Top Snippet Banner (Category Pills + Inline Note + Ledger Switch + Undo)
 
 struct BillSnippetView: View {
     enum State {
@@ -120,22 +239,24 @@ struct BillSnippetView: View {
 
     let state: State
 
+    private let quickCategoryIds = ["dining", "groceries", "transport", "shopping", "utilities"]
+
     var body: some View {
         switch state {
         case .ignored:
             HStack(spacing: 8) {
                 Image(systemName: "eye.slash")
-                    .foregroundStyle(.secondary)
-                Text("未识别到支付页面，已忽略")
+                    .foregroundStyle(Color.secondary)
+                Text("未识别到支付或账单内容，已静默忽略")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
             }
             .padding(.vertical, 10)
 
         case .undone:
             HStack(spacing: 8) {
                 Image(systemName: "arrow.uturn.backward.circle.fill")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Color.orange)
                 Text("已撤销该笔账单")
                     .font(.subheadline.weight(.medium))
             }
@@ -144,14 +265,14 @@ struct BillSnippetView: View {
         case let .recorded(tx, reason):
             let isFamily = tx.ledgerId == DatabaseManager.familyLedgerID
             let category = BillCategory.find(tx.categoryId)
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 9) {
                 HStack(alignment: .center) {
                     Label(category.name, systemImage: category.symbol)
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(Color.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-                        .foregroundStyle(.teal)
+                        .foregroundStyle(Color.teal)
 
                     Text(isFamily ? "家庭账本" : "个人账本")
                         .font(.caption.weight(.semibold))
@@ -177,20 +298,56 @@ struct BillSnippetView: View {
                     Spacer()
                     Text(tx.paymentLabel)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
+                }
+
+                if !tx.note.isEmpty {
+                    Label(tx.note, systemImage: "text.bubble")
+                        .font(.caption)
+                        .foregroundStyle(Color.teal)
+                        .lineLimit(1)
                 }
 
                 Text(reason)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
 
-                HStack(spacing: 10) {
+                // Quick category pills directly inside the top banner
+                if tx.type == .expense {
+                    HStack(spacing: 6) {
+                        ForEach(quickCategoryIds, id: \.self) { cid in
+                            let cat = BillCategory.find(cid)
+                            let active = tx.categoryId == cid
+                            Button(intent: UpdateTransactionCategoryIntent(transactionId: tx.id, categoryId: cid)) {
+                                Text(cat.name)
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        active ? Color.teal : Color(.secondarySystemFill),
+                                        in: RoundedRectangle(cornerRadius: 6)
+                                    )
+                                    .foregroundStyle(active ? Color.white : Color.primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
                     Button(intent: ToggleTransactionLedgerIntent(transactionId: tx.id)) {
                         Text(isFamily ? "切至个人" : "转入家庭")
                             .font(.caption.weight(.semibold))
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
+
+                    Button(intent: AddTransactionNoteIntent(transactionId: tx.id)) {
+                        Label("加备注", systemImage: "pencil.line")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.teal)
 
                     Button(intent: UndoTransactionIntent(transactionId: tx.id)) {
                         Text("撤销")

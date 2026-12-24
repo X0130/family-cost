@@ -9,7 +9,10 @@ struct OCRLine {
 enum PaymentChannel: String {
     case wechatPay = "微信支付"
     case alipay = "支付宝"
-    case bankBill = "银行账单"
+    case bankBill = "银行动账"
+    case applePay = "Apple Pay"
+    case takeawayOrder = "外卖/电商订单"
+    case paperReceipt = "纸质小票"
     case unknown = "其他"
 }
 
@@ -19,13 +22,19 @@ struct ParsedBill {
     let amountCents: Int
     let merchant: String
     let paymentMethod: String
+    var suggestedNote: String = ""
     let confidence: Double
 }
 
 enum PaymentLayoutParser {
-    private static let screenAnchors = [
+    private static let standardAnchors = [
         "支付成功", "付款成功", "付款方式", "支付方式", "扣款方式",
         "账单详情", "交易单号", "商户单号", "收款方", "订单金额", "实付金额"
+    ]
+
+    private static let fallbackReceiptAnchors = [
+        "实付款", "实付", "合计", "总计", "应收", "实收", "应付", "外卖订单",
+        "配送费", "打包费", "餐盒费", "小票", "收银员", "找零", "下单时间", "订单编号"
     ]
 
     private static let transferKeywords = [
@@ -37,10 +46,16 @@ enum PaymentLayoutParser {
     /// Quick check to drop accidental back-tap screenshots (chat, video, browser).
     static func isPaymentScreen(_ lines: [OCRLine]) -> Bool {
         let joined = lines.map(\.text).joined(separator: " ")
-        return screenAnchors.contains { joined.contains($0) }
+        if standardAnchors.contains(where: { joined.contains($0) }) {
+            return true
+        }
+        let fallbackHits = fallbackReceiptAnchors.filter { joined.contains($0) }.count
+        return fallbackHits >= 2
     }
 
-    /// Parses WeChat Pay and Alipay payment result / bill detail screens using Vision coordinates.
+    /// Two-tier parser:
+    /// Tier 1: Standard WeChat/Alipay payment result & bill detail layouts (highest precision).
+    /// Tier 2: Non-standard takeaway orders (Meituan/Ele.me), e-commerce orders, and photographed paper receipts.
     static func parse(_ rawLines: [OCRLine]) -> ParsedBill? {
         let lines = rawLines
             .map { OCRLine(text: $0.text.trimmingCharacters(in: .whitespacesAndNewlines), box: $0.box) }
@@ -49,6 +64,15 @@ enum PaymentLayoutParser {
         guard isPaymentScreen(lines) else { return nil }
 
         let joined = lines.map(\.text).joined(separator: " ")
+        if standardAnchors.contains(where: { joined.contains($0) }) {
+            return parseStandardPayment(lines: lines, joined: joined)
+        }
+        return parseFallbackReceiptOrOrder(lines: lines, joined: joined)
+    }
+
+    // MARK: - Tier 1: Standard WeChat / Alipay Screens
+
+    private static func parseStandardPayment(lines: [OCRLine], joined: String) -> ParsedBill? {
         let channel = detectChannel(joined: joined)
         let txType = detectTransactionType(joined: joined)
 
@@ -58,6 +82,8 @@ enum PaymentLayoutParser {
 
         let merchant = extractMerchant(from: lines, amountLine: amountLine, channel: channel)
         let paymentMethod = extractPaymentMethod(from: lines)
+        let goodsNote = findAdjacentValue(forLabels: ["商品说明", "商品"], in: lines) ?? ""
+        let suggestedNote = (goodsNote == merchant) ? "" : goodsNote
 
         var confidence = 0.65
         if !merchant.isEmpty && merchant != "未知商户" { confidence += 0.2 }
@@ -69,8 +95,87 @@ enum PaymentLayoutParser {
             amountCents: amountCents,
             merchant: merchant.isEmpty ? "未知商户" : merchant,
             paymentMethod: paymentMethod,
+            suggestedNote: suggestedNote,
             confidence: min(confidence, 1.0)
         )
+    }
+
+    // MARK: - Tier 2: Takeaway Orders / E-commerce / Paper Receipts Fallback
+
+    private static func parseFallbackReceiptOrOrder(lines: [OCRLine], joined: String) -> ParsedBill? {
+        let isPaper = joined.contains("小票") || joined.contains("收银") || joined.contains("找零")
+        let channel: PaymentChannel = isPaper ? .paperReceipt : .takeawayOrder
+        let txType = detectTransactionType(joined: joined)
+
+        // Prioritize explicit "实付款 / 实付 / 合计 / 总计 / 实收 / 应付" rows so discounts & delivery fees are ignored.
+        let totalLabels = ["实付款", "实付", "实收", "合计", "总计", "应付金额", "应付"]
+        var amountCents: Int?
+        var amountLine: OCRLine?
+
+        if let valueText = findAdjacentValue(forLabels: totalLabels, in: lines),
+           let parsed = parseFirstMoneyCents(in: valueText) {
+            amountCents = parsed
+        } else if let (cents, line) = extractPrimaryAmount(from: lines) {
+            amountCents = cents
+            amountLine = line
+        }
+
+        guard let finalAmount = amountCents else { return nil }
+
+        // Extract top-most shop/store header line for takeaway orders & receipts
+        let merchant = extractFallbackMerchant(from: lines, amountLine: amountLine, isPaper: isPaper)
+        let paymentMethod = extractPaymentMethod(from: lines)
+        let itemNote = extractReceiptItemSummary(from: lines, merchant: merchant)
+
+        return ParsedBill(
+            channel: channel,
+            type: txType,
+            amountCents: finalAmount,
+            merchant: merchant,
+            paymentMethod: paymentMethod,
+            suggestedNote: itemNote,
+            confidence: 0.78
+        )
+    }
+
+    private static func extractFallbackMerchant(from lines: [OCRLine], amountLine: OCRLine?, isPaper: Bool) -> String {
+        if let explicit = findAdjacentValue(forLabels: ["商家", "店铺", "门店", "收款方"], in: lines) {
+            return cleanMerchant(explicit)
+        }
+        // In takeaway orders and paper receipts, store name is near the top (high y in Vision coords)
+        let skipWords = ["订单", "已完成", "等待", "配送", "美团外卖", "饿了么", "小票", "欢迎光临", "谢谢惠顾", "9:", "1", "2"]
+        let topLines = lines
+            .filter { $0.box.midY >= 0.62 }
+            .sorted { $0.box.midY > $1.box.midY }
+
+        for line in topLines {
+            let t = cleanMerchant(line.text)
+            if t.count >= 2 && t.count <= 22 && !skipWords.contains(where: { t.hasPrefix($0) }) && !t.contains("¥") && !t.contains("￥") {
+                return t
+            }
+        }
+        if let amountLine {
+            let fallback = extractMerchant(from: lines, amountLine: amountLine, channel: isPaper ? .paperReceipt : .takeawayOrder)
+            if !fallback.isEmpty { return fallback }
+        }
+        return isPaper ? "小票消费" : "外卖/订单消费"
+    }
+
+    private static func extractReceiptItemSummary(from lines: [OCRLine], merchant: String) -> String {
+        let noise = ["实付", "合计", "总计", "配送费", "打包费", "餐盒费", "优惠", "满减", "找零", "收银", "时间", "单号", "支付", "付款", "小计", "数量", "单价"]
+        let middleItems = lines
+            .filter { $0.box.midY >= 0.25 && $0.box.midY <= 0.72 }
+            .sorted { $0.box.midY > $1.box.midY }
+            .map(\.text)
+            .filter { t in
+                t != merchant
+                    && t.count >= 2 && t.count <= 18
+                    && !t.contains("¥") && !t.contains("￥")
+                    && Double(t.replacingOccurrences(of: ",", with: "")) == nil
+                    && !noise.contains(where: { t.contains($0) })
+            }
+        let picked = Array(middleItems.prefix(2))
+        return picked.isEmpty ? "" : picked.joined(separator: "、")
     }
 
     private static func detectChannel(joined: String) -> PaymentChannel {
@@ -99,15 +204,23 @@ enum PaymentLayoutParser {
         return .expense
     }
 
-    /// On both WeChat and Alipay result screens, the main transaction amount has the largest boundingBox height
-    /// and sits in the upper-middle vertical band (y between 0.42 and 0.90 in Vision coordinates).
+    private static func parseFirstMoneyCents(in text: String) -> Int? {
+        let regex = try? NSRegularExpression(pattern: #"[¥￥+-]?\s*(\d{1,7}(?:,\d{3})*(?:\.\d{1,2})?)"#)
+        let ns = text as NSString
+        guard let m = regex?.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)),
+              m.numberOfRanges >= 2 else { return nil }
+        let numStr = ns.substring(with: m.range(at: 1)).replacingOccurrences(of: ",", with: "")
+        guard let val = Double(numStr), val > 0, val < 1_000_000 else { return nil }
+        return Int((val * 100.0).rounded())
+    }
+
     private static func extractPrimaryAmount(from lines: [OCRLine]) -> (Int, OCRLine)? {
         let regex = try? NSRegularExpression(pattern: #"[¥￥+-]?\s*(\d{1,7}(?:,\d{3})*(?:\.\d{1,2})?)"#)
         var bestCandidate: (cents: Int, score: Double, line: OCRLine)?
 
         for line in lines {
-            // Skip phone numbers, order IDs, timestamps
             if line.text.contains(":") || line.text.count > 18 { continue }
+            if line.text.contains("优惠") || line.text.contains("满减") || line.text.contains("立减") { continue }
             let ns = line.text as NSString
             let range = NSRange(location: 0, length: ns.length)
             guard let match = regex?.firstMatch(in: line.text, range: range),
@@ -143,7 +256,6 @@ enum PaymentLayoutParser {
             return cleanMerchant(value)
         }
 
-        // Fallback: on payment success pages, merchant name sits directly above the big amount line.
         let candidatesAbove = lines
             .filter { $0.box.midY > amountLine.box.maxY && $0.box.midY < amountLine.box.maxY + 0.14 }
             .filter { line in
@@ -173,12 +285,10 @@ enum PaymentLayoutParser {
         return ""
     }
 
-    /// Finds the right-hand column text aligned on the same horizontal row as a label.
     private static func findAdjacentValue(forLabels labels: [String], in lines: [OCRLine]) -> String? {
         for labelLine in lines {
             guard labels.contains(where: { labelLine.text.contains($0) }) else { continue }
 
-            // Case 1: "付款方式：支付宝小荷包" in the same OCR line
             for key in labels {
                 if let range = labelLine.text.range(of: key) {
                     let suffix = labelLine.text[range.upperBound...]
@@ -189,10 +299,9 @@ enum PaymentLayoutParser {
                 }
             }
 
-            // Case 2: Two-column layout where value is on the right at the same Y band
             let sameRow = lines
                 .filter { $0.box.minX > labelLine.box.maxX - 0.02 }
-                .filter { abs($0.box.midY - labelLine.box.midY) < 0.032 }
+                .filter { abs($0.box.midY - labelLine.box.midY) < 0.036 }
                 .sorted { $0.box.minX < $1.box.minX }
 
             if let rightValue = sameRow.first {
