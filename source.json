@@ -1,0 +1,34 @@
+{
+  "name": "家账 FamilyCost 订阅源",
+  "identifier": "com.familycost.source",
+  "subtitle": "家庭隐私自动共同记账（0元无线更新）",
+  "sourceURL": "https://raw.githubusercontent.com/X0130/family-cost/main/source.json",
+  "apps": [
+    {
+      "name": "家账",
+      "bundleIdentifier": "com.familycost.verify",
+      "developerName": "X0130",
+      "subtitle": "夫妻家庭合并管账 · 极空间 NAS 私有云同步",
+      "localizedDescription": "面向国内家庭的隐私自动共同记账本，支持轻点背面截屏、银行短信/Apple Pay 无感记账、家庭固定支出雷达、跨月专项标签、目标存钱罐、双人轻互动及官方 CSV 查漏补录。",
+      "iconURL": "https://raw.githubusercontent.com/X0130/family-cost/main/FamilyCost/Sources/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+      "tintColor": "#0D736D",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "buildVersion": "14",
+          "date": "2026-12-24T10:52:47Z",
+          "localizedDescription": "新增固定支出雷达、专项事件标签、家庭目标存钱罐、伴侣已阅留言、官方 CSV 查漏去重与财务体检",
+          "downloadURL": "https://github.com/X0130/family-cost/releases/download/latest/FamilyCostVerify.ipa",
+          "size": 2677353,
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSLocalNetworkUsageDescription": "用于与自家 NAS 或局域网同步家庭账本"
+        }
+      }
+    }
+  ]
+}

@@ -8,6 +8,9 @@ on:
       - "FamilyCost/**"
       - ".github/workflows/build-ios-ipa.yml"
 
+permissions:
+  contents: write
+
 jobs:
   build-ipa:
     runs-on: macos-15-intel
@@ -155,3 +158,35 @@ jobs:
         with:
           name: FamilyCostVerify-IPA
           path: FamilyCost/FamilyCostVerify.ipa
+
+      - name: Publish SideStore Source & Release
+        if: env.SIGNED_IPA != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_NUM: ${{ github.run_number }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          IPA_PATH="FamilyCost/FamilyCostVerify.ipa"
+          IPA_SIZE=$(stat -f%z "$IPA_PATH")
+          NOW_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest "$IPA_PATH" --clobber
+          else
+            gh release create latest "$IPA_PATH" --title "家账 FamilyCost 最新版" --notes "自动构建发布"
+          fi
+          python3 - <<PY
+          import json, os
+          with open("source.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          ver = data["apps"][0]["versions"][0]
+          ver["buildVersion"] = os.environ["BUILD_NUM"]
+          ver["date"] = "$NOW_ISO"
+          ver["size"] = int("$IPA_SIZE")
+          ver["localizedDescription"] = (os.environ.get("COMMIT_MSG") or "自动更新").splitlines()[0][:100]
+          with open("source.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add source.json
+          git diff --cached --quiet || (git commit -m "chore: update SideStore source.json build ${BUILD_NUM} [skip ci]" && git push)
