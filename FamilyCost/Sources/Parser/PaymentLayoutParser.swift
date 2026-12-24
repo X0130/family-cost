@@ -286,22 +286,20 @@ enum PaymentLayoutParser {
     }
 
     private static func findAdjacentValue(forLabels labels: [String], in lines: [OCRLine]) -> String? {
+        let sortedLabels = labels.sorted { $0.count > $1.count }
         for labelLine in lines {
-            guard labels.contains(where: { labelLine.text.contains($0) }) else { continue }
+            guard let matchedKey = sortedLabels.first(where: { labelLine.text.contains($0) }),
+                  let range = labelLine.text.range(of: matchedKey) else { continue }
 
-            for key in labels {
-                if let range = labelLine.text.range(of: key) {
-                    let suffix = labelLine.text[range.upperBound...]
-                        .trimmingCharacters(in: CharacterSet(charactersIn: " ：:>\t"))
-                    if !suffix.isEmpty {
-                        return suffix
-                    }
-                }
+            let suffix = labelLine.text[range.upperBound...]
+                .trimmingCharacters(in: CharacterSet(charactersIn: " ：:>\t"))
+            if !suffix.isEmpty {
+                return suffix
             }
 
             let sameRow = lines
                 .filter { $0.box.minX > labelLine.box.maxX - 0.02 }
-                .filter { abs($0.box.midY - labelLine.box.midY) < 0.036 }
+                .filter { abs($0.box.midY - labelLine.box.midY) < 0.04 }
                 .sorted { $0.box.minX < $1.box.minX }
 
             if let rightValue = sameRow.first {
