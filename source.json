@@ -15,11 +15,11 @@
       "versions": [
         {
           "version": "1.0.0",
-          "buildVersion": "19",
-          "date": "2026-12-24T11:27:18Z",
-          "localizedDescription": "make bottom tabs clickable + swipeable, hide cloud sync secrets in secondary page, and sync iCloud s",
+          "buildVersion": "23",
+          "date": "2026-12-24T12:01:54Z",
+          "localizedDescription": "bump iOS deployment target to 18.0 for supportedContentTypes AppIntents API",
           "downloadURL": "https://github.com/X0130/family-cost/releases/download/latest/FamilyCostVerify.ipa",
-          "size": 2688275,
+          "size": 2689682,
           "minOSVersion": "18.0"
         }
       ],
