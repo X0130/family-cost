@@ -8,6 +8,14 @@ struct StatsView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("所选账本 · 当月收支") {
+                    let gross = viewModel.transactions.reduce(0) { $0 + max(0, $1.netCost) }
+                    LabeledContent("消费及手续费", value: MoneyFormat.yuan(fromCents: gross))
+                    LabeledContent("退款", value: MoneyFormat.yuan(fromCents: gross - viewModel.totalExpenseCents))
+                    LabeledContent("净支出", value: MoneyFormat.yuan(fromCents: viewModel.totalExpenseCents))
+                    LabeledContent("收入", value: MoneyFormat.yuan(fromCents: viewModel.totalIncomeCents))
+                    LabeledContent("结余", value: MoneyFormat.yuan(fromCents: viewModel.totalIncomeCents - viewModel.totalExpenseCents))
+                }
                 Section("本月家庭财务体检") {
                     let insight = viewModel.familyHealthInsight
                     VStack(alignment: .leading, spacing: 10) {
@@ -87,6 +95,7 @@ struct StatsView: View {
                                         .font(.subheadline.weight(.semibold).monospacedDigit())
                                     Button("入账") {
                                         viewModel.recordRecurringItemNow(item)
+                        guard viewModel.problem == nil else { return }
                                         recordedToast = "已将「\(item.name)」记入家庭账本"
                                     }
                                     .font(.caption2.weight(.semibold))
@@ -145,7 +154,7 @@ struct StatsView: View {
                     }
                 }
 
-                Section("本月分类支出分布") {
+                Section("分类净支出 · 进度按正向消费额计算") {
                     if categoryTotals.isEmpty {
                         Text("暂无支出数据")
                             .foregroundStyle(Color.secondary)
@@ -168,7 +177,7 @@ struct StatsView: View {
                     }
                 }
 
-                Section("家庭成员付款分布（透明视图）") {
+                Section("所选账本 · 成员净支出") {
                     ForEach(memberTotals, id: \.name) { item in
                         HStack {
                             Text(item.name)
@@ -181,6 +190,7 @@ struct StatsView: View {
             }
             .navigationTitle("统计")
             .navigationBarTitleDisplayMode(.inline)
+            .ledgerAlert(viewModel)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -217,20 +227,20 @@ struct StatsView: View {
     }
 
     private var categoryTotals: [(category: BillCategory, cents: Int, ratio: Double)] {
-        let expenses = viewModel.transactions.filter { $0.type == .expense }
-        let total = max(expenses.reduce(0) { $0 + $1.amountCents }, 1)
-        let grouped = Dictionary(grouping: expenses, by: \.categoryId)
+        let expenses = viewModel.transactions.filter { $0.netCost != 0 }
+        let total = max(expenses.reduce(0) { $0 + max(0, $1.netCost) }, 1)
+        let grouped = Dictionary(grouping: expenses, by: \.costCategory)
         return grouped.map { key, list in
-            let sum = list.reduce(0) { $0 + $1.amountCents }
-            return (BillCategory.find(key), sum, Double(sum) / Double(total))
+            let sum = list.reduce(0) { $0 + $1.netCost }
+            return (BillCategory.find(key), sum, Double(max(0,sum)) / Double(total))
         }
         .sorted { $0.cents > $1.cents }
     }
 
     private var memberTotals: [(name: String, cents: Int)] {
-        let expenses = viewModel.transactions.filter { $0.type == .expense }
+        let expenses = viewModel.transactions.filter { $0.netCost != 0 }
         let grouped = Dictionary(grouping: expenses, by: \.paidByName)
-        return grouped.map { ($0.key, $0.value.reduce(0) { $0 + $1.amountCents }) }
+        return grouped.map { ($0.key, $0.value.reduce(0) { $0 + $1.netCost }) }
             .sorted { $0.cents > $1.cents }
     }
 }
@@ -265,6 +275,7 @@ private struct AddRecurringSheet: View {
             }
             .navigationTitle("新增固定支出 / 订阅")
             .navigationBarTitleDisplayMode(.inline)
+            .ledgerAlert(viewModel)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
@@ -278,6 +289,7 @@ private struct AddRecurringSheet: View {
                             billingDay: billingDay,
                             categoryId: categoryId
                         )
+                        guard viewModel.problem == nil else { return }
                         dismiss()
                     }
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || (Double(amountText) ?? 0) <= 0)

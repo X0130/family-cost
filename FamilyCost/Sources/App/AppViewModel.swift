@@ -3,6 +3,26 @@ import Foundation
 
 @MainActor
 final class AppViewModel: ObservableObject {
+    @Published var problem: String?
+    private func attempt<T>(_ operation: () throws -> T) -> T? {
+        problem = nil
+        do { return try operation() }
+        catch { problem = error.localizedDescription; return nil }
+    }
+    private func change(_ operation: () throws -> TransactionRecord?) -> TransactionRecord? {
+        attempt {
+            guard let result = try operation() else { throw LedgerError("账单已变更，请刷新") }
+            return result
+        }
+    }
+    private func write(_ operation: () throws -> Void) -> Bool {
+        attempt { try operation(); return true } ?? false
+    }
+    private func cents(_ amount: Double) -> Int? {
+        guard amount.isFinite, abs(amount) < 10_000_000_000 else { problem = "金额不合法"; return nil }
+        return NSDecimalNumber(decimal: Decimal(amount) * 100).rounding(accordingToBehavior:
+            NSDecimalNumberHandler(roundingMode: .plain, scale: 0, raiseOnExactness: false, raiseOnOverflow: false, raiseOnUnderflow: false, raiseOnDivideByZero: false)).intValue
+    }
     @Published var scope: ViewScope = .family
     @Published var selectedMonth: Date = Date()
     @Published var allMonthTransactions: [TransactionRecord] = []
@@ -38,8 +58,29 @@ final class AppViewModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 Task { @MainActor in
-                    self?.remoteStatusText = await RemoteCloudSyncManager.shared.lastStatusText
-                    self?.remoteConnected = await RemoteCloudSyncManager.shared.isConnected
+                    let cfg = RemoteCloudSyncManager.shared.loadConfig()
+                    let lanConnected = !MultipeerSyncManager.shared.connectedPeerNames.isEmpty
+                    let lanText = MultipeerSyncManager.shared.lastEventText
+                    let nasConnected = await RemoteCloudSyncManager.shared.isConnected
+                    let nasText = await RemoteCloudSyncManager.shared.lastStatusText
+
+                    switch cfg.syncMode {
+                    case .localWifi:
+                        self?.remoteConnected = lanConnected
+                        self?.remoteStatusText = lanText
+                    case .nasCloud:
+                        self?.remoteConnected = nasConnected
+                        self?.remoteStatusText = nasText
+                    case .hybrid:
+                        self?.remoteConnected = nasConnected || lanConnected
+                        if lanConnected && nasConnected {
+                            self?.remoteStatusText = "双模在线（同 Wi-Fi + NAS 已同步）"
+                        } else if lanConnected {
+                            self?.remoteStatusText = lanText
+                        } else {
+                            self?.remoteStatusText = nasText
+                        }
+                    }
                 }
             }
             .store(in: &cancellables)
@@ -115,9 +156,7 @@ final class AppViewModel: ObservableObject {
 
     func totalExpenseCents(for targetScope: ViewScope) -> Int {
         let list = transactions(for: targetScope)
-        let expenses = list.filter { $0.type == .expense }.reduce(0) { $0 + $1.amountCents }
-        let refunds = list.filter { $0.type == .refund }.reduce(0) { $0 + $1.amountCents }
-        return max(0, expenses - refunds)
+        return list.reduce(0) { $0 + $1.netCost }
     }
 
     func totalIncomeCents(for targetScope: ViewScope) -> Int {
@@ -172,9 +211,9 @@ final class AppViewModel: ObservableObject {
         let remainingBudget = max(0, familyBudgetCents - thisExp)
         let dailyRemaining = remainingBudget / daysLeft
 
-        let famExpenses = transactions(for: .family).filter { $0.type == .expense }
-        let grouped = Dictionary(grouping: famExpenses, by: \.categoryId)
-            .map { (BillCategory.find($0.key).name, $0.value.reduce(0) { $0 + $1.amountCents }) }
+        let famExpenses = transactions(for: .family).filter { $0.type == .expense || $0.type == .refund || $0.feeCents > 0 }
+        let grouped = Dictionary(grouping: famExpenses, by: \.costCategory)
+            .map { (BillCategory.find($0.key).name, $0.value.reduce(0) { $0 + $1.netCost }) }
             .sorted { $0.1 > $1.1 }
         let topName = grouped.first?.0 ?? "暂无支出"
         let topCents = grouped.first?.1 ?? 0
@@ -206,27 +245,29 @@ final class AppViewModel: ObservableObject {
 
     func reload() {
         let db = DatabaseManager.shared
-        allMonthTransactions = (try? db.fetchTransactions(scope: .all, month: selectedMonth)) ?? []
-        accountSummaries = (try? db.fetchAccountBalanceSummaries()) ?? []
-        merchantRules = (try? db.fetchAllMerchantRules()) ?? []
-        recurringItems = (try? db.fetchRecurringItems()) ?? []
-        savingsGoals = (try? db.fetchSavingsGoals()) ?? []
-        eventTagSummaries = (try? db.fetchEventTagSummaries()) ?? []
-        pendingReviewTransactions = (try? db.fetchPendingReviewTransactions()) ?? []
+        do {
+        allMonthTransactions = try db.fetchTransactions(scope: .all, month: selectedMonth)
+        accountSummaries = try db.fetchAccountBalanceSummaries()
+        merchantRules = try db.fetchAllMerchantRules()
+        recurringItems = try db.fetchRecurringItems()
+        savingsGoals = try db.fetchSavingsGoals()
+        eventTagSummaries = try db.fetchEventTagSummaries()
+        pendingReviewTransactions = try db.fetchPendingReviewTransactions()
 
         if let prevMonth = Calendar.current.date(byAdding: .month, value: -1, to: selectedMonth) {
-            let prevTxs = (try? db.fetchTransactions(scope: .family, month: prevMonth)) ?? []
-            let exp = prevTxs.filter { $0.type == .expense }.reduce(0) { $0 + $1.amountCents }
-            let ref = prevTxs.filter { $0.type == .refund }.reduce(0) { $0 + $1.amountCents }
-            lastMonthFamilyExpenseCents = max(0, exp - ref)
+            let prevTxs = try db.fetchTransactions(scope: .family, month: prevMonth)
+            lastMonthFamilyExpenseCents = prevTxs.reduce(0) { $0 + $1.netCost }
         }
 
-        if let ledgers = try? db.fetchLedgers(),
+        let ledgers = try db.fetchLedgers()
+        if
            let family = ledgers.first(where: { $0.id == DatabaseManager.familyLedgerID }) {
             familyBudgetCents = family.monthlyBudgetCents
         }
+        } catch { problem = "读取账本失败：" + error.localizedDescription }
     }
 
+    @discardableResult
     func addManualTransaction(
         merchant: String,
         note: String = "",
@@ -235,20 +276,24 @@ final class AppViewModel: ObservableObject {
         type: TransactionType,
         categoryId: String,
         ledgerId: String,
-        account: Account?
-    ) {
-        let cents = Int((amountYuan * 100.0).rounded())
-        guard cents > 0 else { return }
-        let now = Int64(Date().timeIntervalSince1970)
+        account: Account?,
+        target: String? = nil,
+        fee: Int = 0,
+        refundOf: String? = nil,
+        date: Date = Date()
+    ) -> Bool {
+        guard let cents = cents(amountYuan), cents > 0 else { problem = "请填写有效金额"; return false }
+        let now = Int64(date.timeIntervalSince1970)
         let db = DatabaseManager.shared
+
         let cleanMerchant = merchant.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayMerchant = cleanMerchant.isEmpty ? BillCategory.find(categoryId).name : cleanMerchant
-        let record = TransactionRecord(
+        var record = TransactionRecord(
             id: UUID().uuidString,
             ledgerId: ledgerId,
             accountId: account?.id,
-            targetAccountId: nil,
+            targetAccountId: target,
             type: type,
             amountCents: cents,
             categoryId: categoryId,
@@ -265,19 +310,21 @@ final class AppViewModel: ObservableObject {
             partnerAckBy: "",
             partnerComment: "",
             needsReview: false,
-            updatedAt: now
+            updatedAt: Int64(Date().timeIntervalSince1970)
         )
-        if let result = try? db.insertTransaction(record), !result.isDuplicate {
-            if result.record.ledgerId == DatabaseManager.familyLedgerID {
-                Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(result.record) }
-                triggerRemoteSync(reason: "手动记账")
-            }
+        record.feeCents = type == .transfer ? fee : 0
+        record.refundOf = type == .refund ? refundOf : nil
+        guard let result = attempt({ try db.insertTransaction(record, manual: true) }) else { return false }
+        if result.record.ledgerId == DatabaseManager.familyLedgerID {
+            Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(result.record) }
+            triggerRemoteSync(reason: "手动记账")
         }
         reload()
+        return true
     }
 
     func toggleLedger(for tx: TransactionRecord) {
-        if let updated = try? DatabaseManager.shared.toggleTransactionLedger(id: tx.id) {
+        if let updated = change({ try DatabaseManager.shared.toggleTransactionLedger(id: tx.id) }) {
             Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(updated) }
             triggerRemoteSync(reason: "切换账本")
             reload()
@@ -285,7 +332,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func updateCategory(for tx: TransactionRecord, categoryId: String) {
-        if let updated = try? DatabaseManager.shared.updateTransactionCategory(id: tx.id, categoryId: categoryId) {
+        if let updated = change({ try DatabaseManager.shared.updateTransactionCategory(id: tx.id, categoryId: categoryId) }) {
             if updated.ledgerId == DatabaseManager.familyLedgerID {
                 Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(updated) }
                 triggerRemoteSync(reason: "修改分类")
@@ -295,7 +342,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func updateTransactionDetails(for tx: TransactionRecord, merchant: String, note: String, eventTag: String? = nil) {
-        if let updated = try? DatabaseManager.shared.updateTransactionDetails(id: tx.id, merchant: merchant, note: note, eventTag: eventTag) {
+        if let updated = change({ try DatabaseManager.shared.updateTransactionDetails(id: tx.id, merchant: merchant, note: note, eventTag: eventTag) }) {
             if updated.ledgerId == DatabaseManager.familyLedgerID {
                 Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(updated) }
                 triggerRemoteSync(reason: "更新账单详情")
@@ -306,7 +353,7 @@ final class AppViewModel: ObservableObject {
 
     func acknowledgeTransaction(_ tx: TransactionRecord, comment: String) {
         let me = DatabaseManager.shared.currentMemberName
-        if let updated = try? DatabaseManager.shared.acknowledgeTransaction(id: tx.id, memberName: me, comment: comment) {
+        if let updated = change({ try DatabaseManager.shared.acknowledgeTransaction(id: tx.id, memberName: me, comment: comment) }) {
             if updated.ledgerId == DatabaseManager.familyLedgerID {
                 Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(updated) }
                 triggerRemoteSync(reason: "伴侣已阅互动")
@@ -315,9 +362,10 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func confirmReview(for tx: TransactionRecord) {
-        if let updated = try? DatabaseManager.shared.confirmTransactionReview(id: tx.id) {
+    func confirmReview(for tx: TransactionRecord, source: String? = nil, target: String? = nil) {
+        if let updated = change({ try DatabaseManager.shared.confirmTransactionReview(id: tx.id, source: source, target: target) }) {
             if updated.ledgerId == DatabaseManager.familyLedgerID {
+                Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(updated) }
                 triggerRemoteSync(reason: "确认待审账单")
             }
             reload()
@@ -327,8 +375,8 @@ final class AppViewModel: ObservableObject {
     // MARK: - Recurring Fixed Costs / Subscriptions Radar
 
     func addRecurringItem(name: String, amountYuan: Double, cycle: RecurringCycle, billingDay: Int, categoryId: String) {
-        let cents = Int((amountYuan * 100.0).rounded())
-        guard cents > 0 else { return }
+        guard let cents = cents(amountYuan) else { return }
+        guard cents > 0 else { problem = "请检查金额"; return }
         let item = RecurringItem(
             id: "rec_\(UUID().uuidString.prefix(8))",
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -340,7 +388,7 @@ final class AppViewModel: ObservableObject {
             isDeleted: false,
             updatedAt: Int64(Date().timeIntervalSince1970)
         )
-        try? DatabaseManager.shared.saveRecurringItem(item)
+        guard write({ try DatabaseManager.shared.saveRecurringItem(item) }) else { return }
         triggerRemoteSync(reason: "新增固定支出")
         reload()
     }
@@ -355,7 +403,7 @@ final class AppViewModel: ObservableObject {
             RecurringItem(id: "rec_tpl_sams", name: "山姆会员年费", amountCents: 26_000, cycle: .yearly, billingDay: 1, categoryId: "groceries", ownerName: me, isDeleted: false, updatedAt: now)
         ]
         for s in samples {
-            try? DatabaseManager.shared.saveRecurringItem(s)
+            guard write({ try DatabaseManager.shared.saveRecurringItem(s) }) else { return }
         }
         triggerRemoteSync(reason: "导入固定支出模板")
         reload()
@@ -375,7 +423,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func deleteRecurringItem(_ item: RecurringItem) {
-        try? DatabaseManager.shared.softDeleteRecurringItem(id: item.id)
+        guard write({ try DatabaseManager.shared.softDeleteRecurringItem(id: item.id) }) else { return }
         triggerRemoteSync(reason: "删除固定支出")
         reload()
     }
@@ -383,40 +431,40 @@ final class AppViewModel: ObservableObject {
     // MARK: - Family Savings Goals
 
     func addSavingsGoal(name: String, targetYuan: Double, initialYuan: Double, deadlineText: String) {
-        let targetCents = Int((targetYuan * 100.0).rounded())
-        guard targetCents > 0 else { return }
+        guard let targetCents = cents(targetYuan), let initial = cents(initialYuan) else { return }
+        guard targetCents > 0 else { problem = "请检查金额"; return }
         let goal = SavingsGoal(
             id: "goal_\(UUID().uuidString.prefix(8))",
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             targetCents: targetCents,
-            currentCents: max(0, Int((initialYuan * 100.0).rounded())),
+            currentCents: max(0, initial),
             deadlineText: deadlineText.trimmingCharacters(in: .whitespacesAndNewlines),
             isDeleted: false,
             updatedAt: Int64(Date().timeIntervalSince1970)
         )
-        try? DatabaseManager.shared.saveSavingsGoal(goal)
+        guard write({ try DatabaseManager.shared.saveSavingsGoal(goal) }) else { return }
         triggerRemoteSync(reason: "新增家庭目标")
         reload()
     }
 
     func contributeToSavingsGoal(_ goal: SavingsGoal, amountYuan: Double) {
-        let cents = Int((amountYuan * 100.0).rounded())
-        guard cents != 0 else { return }
-        try? DatabaseManager.shared.contributeToSavingsGoal(id: goal.id, deltaCents: cents)
+        guard let cents = cents(amountYuan) else { return }
+        guard cents != 0 else { problem = "请检查金额"; return }
+        guard write({ try DatabaseManager.shared.contributeToSavingsGoal(id: goal.id, deltaCents: cents) }) else { return }
         triggerRemoteSync(reason: "家庭目标存入")
         reload()
     }
 
     func deleteSavingsGoal(_ goal: SavingsGoal) {
-        try? DatabaseManager.shared.softDeleteSavingsGoal(id: goal.id)
+        guard write({ try DatabaseManager.shared.softDeleteSavingsGoal(id: goal.id) }) else { return }
         triggerRemoteSync(reason: "删除家庭目标")
         reload()
     }
 
     // MARK: - Official WeChat / Alipay CSV Reconciler
 
-    func importBillCSV(data: Data) throws -> CSVImportReport {
-        let report = try BillCSVImporter.importAndReconcile(data: data)
+    func importBillCSV(data: Data) async throws -> CSVImportReport {
+        let report = try await Task.detached(priority: .userInitiated) { try BillCSVImporter.importAndReconcile(data: data) }.value
         if report.importedCount > 0 {
             triggerRemoteSync(reason: "官方账单查漏补录")
         }
@@ -425,7 +473,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func deleteTransaction(_ tx: TransactionRecord) {
-        if let deleted = try? DatabaseManager.shared.softDeleteTransaction(id: tx.id) {
+        if let deleted = change({ try DatabaseManager.shared.softDeleteTransaction(id: tx.id) }) {
             if deleted.ledgerId == DatabaseManager.familyLedgerID {
                 Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(deleted) }
                 triggerRemoteSync(reason: "删除账单")
@@ -437,7 +485,7 @@ final class AppViewModel: ObservableObject {
 
     func undoLastDelete() {
         guard let id = undoableTransactionId else { return }
-        if let restored = try? DatabaseManager.shared.restoreTransaction(id: id) {
+        if let restored = change({ try DatabaseManager.shared.restoreTransaction(id: id) }) {
             if restored.ledgerId == DatabaseManager.familyLedgerID {
                 Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(restored) }
                 triggerRemoteSync(reason: "撤销删除")
@@ -462,6 +510,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func addAccount(name: String, scope: AccountScope, type: AccountType, initialYuan: Double, keywordsCSV: String) {
+        guard let initial = cents(initialYuan) else { return }
         let keywords = keywordsCSV
             .split(whereSeparator: { $0 == "," || $0 == "，" || $0 == " " })
             .map(String.init)
@@ -475,12 +524,12 @@ final class AppViewModel: ObservableObject {
             scope: scope,
             type: type,
             matchKeywordsJSON: String(data: jsonData, encoding: .utf8) ?? "[]",
-            initialBalanceCents: Int((initialYuan * 100.0).rounded()),
+            initialBalanceCents: initial,
             anchorAt: now,
             isDeleted: false,
             updatedAt: now
         )
-        try? DatabaseManager.shared.saveAccount(account)
+        guard write({ try DatabaseManager.shared.saveAccount(account) }) else { return }
         if scope == .shared {
             triggerRemoteSync(reason: "新增共享账户")
         }
@@ -488,7 +537,8 @@ final class AppViewModel: ObservableObject {
     }
 
     func updateFamilyBudget(yuan: Double) {
-        try? DatabaseManager.shared.updateFamilyBudget(cents: Int((yuan * 100.0).rounded()))
+        guard let amount = cents(yuan) else { return }
+        guard write({ try DatabaseManager.shared.updateFamilyBudget(cents: amount) }) else { return }
         triggerRemoteSync(reason: "更新预算")
         reload()
     }
@@ -496,7 +546,7 @@ final class AppViewModel: ObservableObject {
     func simulateScreenshotParse(sample: SamplePaymentScreen) {
         guard let parsed = PaymentLayoutParser.parse(sample.ocrLines),
               let resolved = try? BillResolver.resolve(parsed),
-              let result = try? DatabaseManager.shared.insertTransaction(resolved.record) else {
+              let result = attempt({ try DatabaseManager.shared.insertTransaction(resolved.record) }) else {
             syncBannerText = "非支付截屏，已自动忽略"
             return
         }

@@ -12,7 +12,7 @@ enum SMSDebugLogStore {
     private static let key = "fc_sms_debug_logs_v1"
 
     static func append(raw: String, outcome: String) {
-        let store = UserDefaults(suiteName: "group.com.familycost.shared") ?? .standard
+        let store = UserDefaults(suiteName: "group.com.familycost.i4trial") ?? .standard
         var list = fetch()
         let entry = SMSDebugLogEntry(
             id: UUID().uuidString,
@@ -28,7 +28,7 @@ enum SMSDebugLogStore {
     }
 
     static func fetch() -> [SMSDebugLogEntry] {
-        let store = UserDefaults(suiteName: "group.com.familycost.shared") ?? .standard
+        let store = UserDefaults(suiteName: "group.com.familycost.i4trial") ?? .standard
         guard let data = store.data(forKey: key),
               let list = try? JSONDecoder().decode([SMSDebugLogEntry].self, from: data) else {
             return []
@@ -37,7 +37,7 @@ enum SMSDebugLogStore {
     }
 
     static func clear() {
-        let store = UserDefaults(suiteName: "group.com.familycost.shared") ?? .standard
+        let store = UserDefaults(suiteName: "group.com.familycost.i4trial") ?? .standard
         store.removeObject(forKey: key)
     }
 }
@@ -200,3 +200,4 @@ enum BankTextParser {
         return bank.isEmpty ? "银行卡消费" : "\(bank)消费"
     }
 }
+

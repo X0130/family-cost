@@ -146,6 +146,22 @@ struct TransactionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
     var partnerAckBy: String
     var partnerComment: String
     var needsReview: Bool
+    var ackRevision: Int64 = 0
+    var detailsRevision: Int64 = 0
+    var categoryRevision: Int64 = 0
+    var refundOf: String? = nil
+    var feeCents: Int = 0
+    var duplicateOf: String? = nil
+    var unresolvedTransfer: Bool = false
+    var netCost: Int {
+        switch type {
+        case .expense: return amountCents
+        case .refund: return -amountCents
+        case .transfer: return feeCents
+        case .income: return 0
+        }
+    }
+    var costCategory: String { type == .transfer ? "bank_fee" : categoryId }
     var updatedAt: Int64
 
     enum CodingKeys: String, CodingKey {
@@ -163,6 +179,13 @@ struct TransactionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
         case paymentLabel = "payment_label"
         case fingerprint
         case isDeleted = "is_deleted"
+        case categoryRevision = "category_revision"
+        case detailsRevision = "details_revision"
+        case ackRevision = "ack_revision"
+        case refundOf = "refund_of"
+        case feeCents = "fee_cents"
+        case duplicateOf = "duplicate_of"
+        case unresolvedTransfer = "unresolved_transfer"
         case movedOutOfFamilyAt = "moved_out_of_family_at"
         case eventTag = "event_tag"
         case partnerAckBy = "partner_ack_by"
@@ -234,12 +257,23 @@ struct TransactionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
         paymentLabel = try c.decode(String.self, forKey: .paymentLabel)
         fingerprint = try c.decode(String.self, forKey: .fingerprint)
         isDeleted = try c.decodeIfPresent(Bool.self, forKey: .isDeleted) ?? false
+        categoryRevision = try c.decodeIfPresent(Int64.self, forKey: .categoryRevision) ?? 0
+        detailsRevision = try c.decodeIfPresent(Int64.self, forKey: .detailsRevision) ?? 0
+        ackRevision = try c.decodeIfPresent(Int64.self, forKey: .ackRevision) ?? 0
+        refundOf = try c.decodeIfPresent(String.self, forKey: .refundOf)
+        feeCents = try c.decodeIfPresent(Int.self, forKey: .feeCents) ?? 0
+        duplicateOf = try c.decodeIfPresent(String.self, forKey: .duplicateOf)
+        let explicitPending = try c.decodeIfPresent(Bool.self, forKey: .unresolvedTransfer)
+        unresolvedTransfer = explicitPending ?? false
         movedOutOfFamilyAt = try c.decodeIfPresent(Int64.self, forKey: .movedOutOfFamilyAt)
         eventTag = try c.decodeIfPresent(String.self, forKey: .eventTag) ?? ""
         partnerAckBy = try c.decodeIfPresent(String.self, forKey: .partnerAckBy) ?? ""
         partnerComment = try c.decodeIfPresent(String.self, forKey: .partnerComment) ?? ""
         needsReview = try c.decodeIfPresent(Bool.self, forKey: .needsReview) ?? false
+        
         updatedAt = try c.decode(Int64.self, forKey: .updatedAt)
+        if explicitPending == nil && type == .transfer && (accountId == nil || targetAccountId == nil) { unresolvedTransfer = true }
+        if unresolvedTransfer || duplicateOf != nil { needsReview = true }
     }
 
     var occurredDate: Date {
@@ -388,6 +422,8 @@ struct BillCategory: Identifiable, Hashable {
         BillCategory(id: "other_expense", name: "其他支出", symbol: "ellipsis.circle", type: .expense),
         BillCategory(id: "salary", name: "工资收入", symbol: "banknote.fill", type: .income),
         BillCategory(id: "bonus", name: "奖金理财", symbol: "chart.line.uptrend.xyaxis", type: .income),
+        BillCategory(id: "bank_fee", name: "手续费", symbol: "creditcard", type: .expense),
+        BillCategory(id: "other_income", name: "其他收入", symbol: "plus.circle", type: .income),
         BillCategory(id: "transfer", name: "账户互转", symbol: "arrow.left.arrow.right", type: .transfer),
         BillCategory(id: "refund", name: "退款冲销", symbol: "arrow.uturn.backward.circle", type: .refund)
     ]
@@ -401,7 +437,18 @@ struct BillCategory: Identifiable, Hashable {
     }
 }
 
+struct LedgerError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
 enum MoneyFormat {
+    static func parse(_ text: String) -> Int? {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.range(of: #"^[0-9]{1,10}([.][0-9]{0,2})?$"#, options: .regularExpression) != nil,
+              let amount = Decimal(string: value, locale: Locale(identifier: "en_US_POSIX")) else { return nil }
+        return NSDecimalNumber(decimal: amount * 100).intValue
+    }
     static func yuan(fromCents cents: Int, signed: Bool = false) -> String {
         let absVal = Double(abs(cents)) / 100.0
         let formatted = String(format: "%.2f", absVal)

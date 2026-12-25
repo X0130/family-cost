@@ -3,11 +3,18 @@ import GRDB
 
 final class DatabaseManager {
     static let shared = DatabaseManager()
-    static let appGroupID = "group.com.familycost.shared"
+    static let appGroupID = "group.com.familycost.i4trial"
     static let familyLedgerID = "ledger_family_default"
     static let personalLedgerID = "ledger_personal_default"
 
-    let dbPool: DatabasePool
+    private var pool: DatabasePool?
+    private(set) var startupError: String?
+    private var dbPool: DatabasePool {
+        get throws {
+            guard let pool else { throw LedgerError(startupError ?? "账本未就绪") }
+            return pool
+        }
+    }
 
     var currentMemberId: String {
         let defaults = UserDefaults(suiteName: Self.appGroupID) ?? .standard
@@ -30,25 +37,37 @@ final class DatabaseManager {
         }
     }
 
+    #if DEBUG
+    init(testFile: URL) throws {
+        let testPool = try DatabasePool(path: testFile.path)
+        try migrator.migrate(testPool)
+        pool = testPool
+        try seedIfNeeded()
+    }
+    #endif
+
     private init() {
         let url = Self.resolveDatabaseURL()
         var config = Configuration()
-        config.prepareDatabase { db in
-            try db.execute(sql: "PRAGMA journal_mode = WAL")
-            try db.execute(sql: "PRAGMA foreign_keys = ON")
-        }
+        config.foreignKeysEnabled = true
         do {
-            if FileManager.default.fileExists(atPath: url.path) {
-                let backupURL = url.deletingLastPathComponent().appendingPathComponent("familycost.pre-migration.sqlite")
-                try? FileManager.default.removeItem(at: backupURL)
-                try? FileManager.default.copyItem(at: url, to: backupURL)
+            let existed = FileManager.default.fileExists(atPath: url.path)
+            let opened = try DatabasePool(path: url.path, configuration: config)
+            if existed {
+                let migrated = try opened.read { db in
+                    guard try db.tableExists("transactions") else { throw LedgerError("现有数据库缺少账单表，请检查或恢复快照") }
+                    return try db.columns(in: "transactions").contains { $0.name == "duplicate_of" }
+                }
+                try Self.snapshot(opened, beside: url, migration: !migrated)
             }
-            dbPool = try DatabasePool(path: url.path, configuration: config)
-            try migrator.migrate(dbPool)
+            try migrator.migrate(opened)
+            pool = opened
             try seedIfNeeded()
         } catch {
-            fatalError("Failed to initialize SQLite database: \(error)")
+            pool = nil
+            startupError = error.localizedDescription
         }
+
     }
 
     private static func resolveDatabaseURL() -> URL {
@@ -60,8 +79,59 @@ final class DatabaseManager {
         }
         let dir = baseDir.appendingPathComponent("FamilyCost", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("familycost.sqlite")
+        let defaults = UserDefaults(suiteName: appGroupID) ?? .standard
+        return dir.appendingPathComponent(defaults.string(forKey: "activeDB") ?? "familycost.sqlite")
     }
+    static func snapshots() throws -> [URL] {
+        let folder = resolveDatabaseURL().deletingLastPathComponent()
+        return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("snapshot-") && $0.pathExtension == "sqlite" }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+    }
+
+    private static func verify(_ url: URL) throws {
+        var configuration = Configuration()
+        configuration.readonly = true
+        let queue = try DatabaseQueue(path: url.path, configuration: configuration)
+        try queue.read { db in
+            guard try String.fetchOne(db, sql: "PRAGMA integrity_check") == "ok",
+                  try Row.fetchOne(db, sql: "PRAGMA foreign_key_check") == nil,
+                  try db.tableExists("transactions"), try db.tableExists("accounts") else {
+                throw LedgerError("快照完整性检查失败")
+            }
+        }
+    }
+
+    private static func snapshot(_ db: DatabasePool, beside url: URL, migration: Bool) throws {
+        let previous = try snapshots().filter { !$0.lastPathComponent.contains("-upgrade-") }
+        if !migration, let last = previous.first,
+           let created = try last.resourceValues(forKeys: [.creationDateKey]).creationDate,
+           Calendar.current.isDateInToday(created) { return }
+        let kind = migration ? "upgrade" : "daily"
+        let name = "snapshot-\(Int(Date().timeIntervalSince1970))-\(kind)-\(UUID().uuidString)"
+        let temp = url.deletingLastPathComponent().appendingPathComponent(name + ".partial")
+        try db.writeWithoutTransaction { connection in
+            try connection.execute(sql: "VACUUM INTO ?", arguments: [temp.path])
+        }
+        try verify(temp)
+        try FileManager.default.moveItem(at: temp, to: temp.deletingPathExtension().appendingPathExtension("sqlite"))
+        if !migration {
+            for old in previous.dropFirst(6) { try? FileManager.default.removeItem(at: old) }
+        }
+    }
+
+    func prepareRecovery(_ snapshot: URL) throws {
+        guard startupError != nil, try Self.snapshots().contains(snapshot) else { throw LedgerError("请选择已验证的快照") }
+        try Self.verify(snapshot)
+        let name = "recovered-\(UUID().uuidString).sqlite"
+        let destination = snapshot.deletingLastPathComponent().appendingPathComponent(name)
+        try FileManager.default.copyItem(at: snapshot, to: destination)
+        let recovered = try DatabasePool(path: destination.path)
+        try migrator.migrate(recovered)
+        try Self.verify(destination)
+        (UserDefaults(suiteName: Self.appGroupID) ?? .standard).set(name, forKey: "activeDB")
+    }
+
 
     private var migrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
@@ -155,6 +225,21 @@ final class DatabaseManager {
                 t.column("updated_at", .integer).notNull()
             }
         }
+        migrator.registerMigration("v4_reconcile") { db in
+            try db.execute(sql: """
+                ALTER TABLE transactions ADD COLUMN category_revision INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE transactions ADD COLUMN details_revision INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE transactions ADD COLUMN ack_revision INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE transactions ADD COLUMN refund_of TEXT;
+                ALTER TABLE transactions ADD COLUMN fee_cents INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE transactions ADD COLUMN duplicate_of TEXT;
+                ALTER TABLE transactions ADD COLUMN unresolved_transfer INTEGER NOT NULL DEFAULT 0;
+                UPDATE transactions SET unresolved_transfer=1, needs_review=1
+                WHERE type='transfer' AND (account_id IS NULL OR target_account_id IS NULL OR account_id=target_account_id);
+                CREATE INDEX idx_tx_match ON transactions(amount_cents,type,occurred_at);
+                CREATE INDEX idx_tx_refund ON transactions(refund_of);
+                """)
+        }
         return migrator
     }
 
@@ -192,7 +277,7 @@ final class DatabaseManager {
                     scope: .shared,
                     type: .sharedPot,
                     matchKeywordsJSON: #"["小荷包","家庭基金"]"#,
-                    initialBalanceCents: 1_500_000,
+                    initialBalanceCents: 0,
                     anchorAt: seedEpoch,
                     isDeleted: false,
                     updatedAt: seedEpoch
@@ -204,7 +289,7 @@ final class DatabaseManager {
                     scope: .shared,
                     type: .debit,
                     matchKeywordsJSON: #"["6019","家庭卡"]"#,
-                    initialBalanceCents: 4_200_000,
+                    initialBalanceCents: 0,
                     anchorAt: seedEpoch,
                     isDeleted: false,
                     updatedAt: seedEpoch
@@ -216,7 +301,7 @@ final class DatabaseManager {
                     scope: .shared,
                     type: .sharedPot,
                     matchKeywordsJSON: #"["亲属卡","亲情卡"]"#,
-                    initialBalanceCents: 300_000,
+                    initialBalanceCents: 0,
                     anchorAt: seedEpoch,
                     isDeleted: false,
                     updatedAt: seedEpoch
@@ -240,7 +325,7 @@ final class DatabaseManager {
                     scope: .private,
                     type: .wallet,
                     matchKeywordsJSON: #"["零钱","零钱通"]"#,
-                    initialBalanceCents: 245_000,
+                    initialBalanceCents: 0,
                     anchorAt: seedEpoch,
                     isDeleted: false,
                     updatedAt: seedEpoch
@@ -278,6 +363,7 @@ final class DatabaseManager {
         return try dbPool.read { db in
             var request = TransactionRecord
                 .filter(Column("is_deleted") == false)
+                .filter(Column("duplicate_of") == nil && Column("unresolved_transfer") == false)
                 .filter(Column("occurred_at") >= start && Column("occurred_at") < end)
                 .order(Column("occurred_at").desc)
 
@@ -302,24 +388,20 @@ final class DatabaseManager {
                 .order(Column("scope").desc, Column("name").asc)
                 .fetchAll(db)
 
-            let transactions = try TransactionRecord
-                .filter(Column("is_deleted") == false)
-                .fetchAll(db)
+            let rows = try Row.fetchAll(db, sql: """
+                WITH valid AS (
+                    SELECT * FROM transactions WHERE is_deleted=0 AND duplicate_of IS NULL AND unresolved_transfer=0
+                ), changes AS (
+                    SELECT account_id AS account, CASE WHEN type IN ('expense','transfer')
+                        THEN -amount_cents-fee_cents ELSE amount_cents END AS delta FROM valid
+                    UNION ALL
+                    SELECT target_account_id, amount_cents FROM valid WHERE type='transfer'
+                )
+                SELECT account, SUM(delta) AS balance FROM changes WHERE account IS NOT NULL GROUP BY account
+                """)
+            var deltas: [String:Int] = [:]
+            for row in rows { deltas[row["account"] as String] = row["balance"] }
 
-            var deltas: [String: Int] = [:]
-            for tx in transactions {
-                if let src = tx.accountId {
-                    switch tx.type {
-                    case .expense, .transfer:
-                        deltas[src, default: 0] -= tx.amountCents
-                    case .income, .refund:
-                        deltas[src, default: 0] += tx.amountCents
-                    }
-                }
-                if tx.type == .transfer, let dst = tx.targetAccountId {
-                    deltas[dst, default: 0] += tx.amountCents
-                }
-            }
 
             return accounts.map { acc in
                 let balance = acc.initialBalanceCents + (deltas[acc.id] ?? 0)
@@ -372,61 +454,104 @@ final class DatabaseManager {
         try dbPool.read { db in
             let txs = try TransactionRecord
                 .filter(Column("is_deleted") == false && Column("event_tag") != "")
+                .filter(Column("duplicate_of") == nil && Column("unresolved_transfer") == false)
                 .fetchAll(db)
             let grouped = Dictionary(grouping: txs, by: \.eventTag)
             return grouped.map { tag, list in
-                let exp = list.filter { $0.type == .expense }.reduce(0) { $0 + $1.amountCents }
-                let ref = list.filter { $0.type == .refund }.reduce(0) { $0 + $1.amountCents }
-                return EventTagSummary(tag: tag, totalExpenseCents: max(0, exp - ref), count: list.count)
+                return EventTagSummary(tag: tag, totalExpenseCents: list.reduce(0) { $0 + $1.netCost }, count: list.count)
             }
             .sorted { $0.totalExpenseCents > $1.totalExpenseCents }
         }
     }
 
-    /// Checks whether a transaction with same amount already exists within ±windowSeconds (used by CSV dedup).
-    func hasDuplicateTransaction(amountCents: Int, occurredAt: Int64, windowSeconds: Int64 = 600) throws -> Bool {
-        try dbPool.read { db in
-            let count = try TransactionRecord
-                .filter(Column("is_deleted") == false)
-                .filter(Column("amount_cents") == amountCents)
-                .filter(Column("occurred_at") >= occurredAt - windowSeconds && Column("occurred_at") <= occurredAt + windowSeconds)
-                .fetchCount(db)
-            return count > 0
-        }
+    /// Strong order matches are skipped. Ambiguous copies remain available for review.
+    func insertTransaction(_ tx: TransactionRecord, manual: Bool = false) throws -> (record: TransactionRecord, isDuplicate: Bool) {
+        try dbPool.write { db in try Self.insert(tx, in: db, manual: manual) }
     }
 
-    // MARK: - Mutations
-
-    /// Inserts a transaction with 3-minute fingerprint deduplication.
-    func insertTransaction(_ tx: TransactionRecord) throws -> (record: TransactionRecord, isDuplicate: Bool) {
+    func insertBatch(_ records: [TransactionRecord]) throws -> (Int, Int) {
         try dbPool.write { db in
-            let windowStart = tx.occurredAt - 180
-            let windowEnd = tx.occurredAt + 180
-            if let existing = try TransactionRecord
-                .filter(Column("is_deleted") == false)
-                .filter(Column("amount_cents") == tx.amountCents)
-                .filter(Column("occurred_at") >= windowStart && Column("occurred_at") <= windowEnd)
-                .filter(Column("merchant") == tx.merchant || Column("fingerprint") == tx.fingerprint)
-                .fetchOne(db) {
-                return (existing, true)
+            var skipped = 0, review = 0
+            for record in records {
+                let result = try Self.insert(record, in: db, manual: false)
+                if result.isDuplicate { skipped += 1 }
+                else if result.record.needsReview { review += 1 }
             }
-            try tx.insert(db)
-            return (tx, false)
+            return (skipped, review)
         }
     }
+
+    private static func insert(_ input: TransactionRecord, in db: Database, manual: Bool) throws -> (record: TransactionRecord, isDuplicate: Bool) {
+        var tx = input
+        guard tx.amountCents > 0 else { throw LedgerError("金额必须大于零") }
+        if let original = tx.refundOf {
+            guard let expense = try TransactionRecord.fetchOne(db, key: original),
+                  !expense.isDeleted, expense.type == .expense, expense.ledgerId == tx.ledgerId,
+                  expense.duplicateOf == nil, tx.occurredAt >= expense.occurredAt else {
+                throw LedgerError("原消费已变更或退款时间早于消费，请重新选择")
+            }
+            let used = try Int.fetchOne(db, sql: "SELECT COALESCE(SUM(amount_cents),0) FROM transactions WHERE refund_of=? AND is_deleted=0 AND duplicate_of IS NULL", arguments: [original]) ?? 0
+            guard tx.amountCents <= expense.amountCents - used else { throw LedgerError("累计退款超过原消费") }
+            tx.categoryId = expense.categoryId
+            if tx.eventTag.isEmpty { tx.eventTag = expense.eventTag }
+        }
+        if tx.type == .transfer {
+            tx.unresolvedTransfer = tx.accountId == nil || tx.targetAccountId == nil || tx.accountId == tx.targetAccountId
+            if manual && tx.unresolvedTransfer { throw LedgerError("请选择两个不同的账户") }
+            tx.needsReview = tx.needsReview || tx.unresolvedTransfer
+        }
+        if manual && tx.type == .transfer {
+            guard let from = tx.accountId, let to = tx.targetAccountId,
+                  let a = try Account.fetchOne(db, key: from), !a.isDeleted,
+                  let b = try Account.fetchOne(db, key: to), !b.isDeleted else { throw LedgerError("转账账户已变更") }
+        }
+        if !manual {
+            let strong = tx.fingerprint.hasPrefix("order:")
+            if strong, let match = try TransactionRecord.fetchOne(db, sql: """
+                SELECT * FROM transactions WHERE is_deleted=0 AND fingerprint=? AND type=? AND amount_cents=? AND occurred_at=?
+                """, arguments: [tx.fingerprint,tx.type.rawValue,tx.amountCents,tx.occurredAt]) {
+                return (match, true)
+            }
+            if let candidate = try TransactionRecord.fetchOne(db, sql: """
+                SELECT * FROM transactions WHERE is_deleted=0 AND duplicate_of IS NULL
+                AND amount_cents=? AND type=? AND occurred_at BETWEEN ? AND ?
+                AND merchant=? AND paid_by_member_id=? AND ledger_id=?
+                AND (account_id IS ? OR account_id IS NULL OR ? IS NULL)
+                AND NOT (? AND fingerprint LIKE 'order:%' AND fingerprint<>?)
+                ORDER BY ABS(occurred_at-?) LIMIT 1
+                """, arguments: [tx.amountCents,tx.type.rawValue,tx.occurredAt-600,tx.occurredAt+600,
+                    tx.merchant,tx.paidByMemberId,tx.ledgerId,tx.accountId,tx.accountId,strong,tx.fingerprint,tx.occurredAt]) {
+                tx.duplicateOf = candidate.id
+                tx.needsReview = true
+            }
+        }
+        try tx.insert(db)
+        return (tx, false)
+    }
+
+    func expenses(ledger: String) throws -> [TransactionRecord] {
+        try dbPool.read { db in
+            try TransactionRecord.fetchAll(db, sql: "SELECT * FROM transactions WHERE ledger_id=? AND type='expense' AND is_deleted=0 AND duplicate_of IS NULL ORDER BY occurred_at DESC", arguments: [ledger])
+        }
+    }
+
 
     func toggleTransactionLedger(id: String) throws -> TransactionRecord? {
         let now = Int64(Date().timeIntervalSince1970)
         return try dbPool.write { db in
             guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
+            let linked = try Int.fetchOne(db, sql: "SELECT count(*) FROM transactions WHERE refund_of=? AND is_deleted=0", arguments: [id]) ?? 0
+            if tx.refundOf != nil || linked > 0 {
+                throw LedgerError("已关联退款的交易不能单独切换账本")
+            }
             let wasFamily = (tx.ledgerId == Self.familyLedgerID)
             tx.ledgerId = wasFamily ? Self.personalLedgerID : Self.familyLedgerID
-            tx.movedOutOfFamilyAt = wasFamily ? now : nil
-            tx.updatedAt = now
+            tx.movedOutOfFamilyAt = wasFamily ? max(now, tx.updatedAt + 1) : nil
+            tx.updatedAt = max(now, tx.updatedAt + 1)
             try tx.update(db)
 
             let key = BillResolver.normalizeMerchantKey(tx.merchant)
-            if !key.isEmpty {
+            if tx.type == .expense && !key.isEmpty {
                 try upsertMerchantRule(db: db, key: key, categoryId: tx.categoryId, ledgerId: tx.ledgerId, now: now)
             }
             return tx
@@ -437,12 +562,17 @@ final class DatabaseManager {
         let now = Int64(Date().timeIntervalSince1970)
         return try dbPool.write { db in
             guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
+            guard tx.refundOf == nil else { throw LedgerError("请在原消费中修改关联退款的分类") }
             tx.categoryId = categoryId
-            tx.updatedAt = now
+            tx.updatedAt = max(now, tx.updatedAt + 1)
+            tx.categoryRevision = tx.updatedAt
             try tx.update(db)
+            if tx.type == .expense {
+                try db.execute(sql: "UPDATE transactions SET category_id=?, category_revision=MAX(updated_at+1,?), updated_at=MAX(updated_at+1,?) WHERE refund_of=?", arguments: [categoryId, now, now, id])
+            }
 
             let key = BillResolver.normalizeMerchantKey(tx.merchant)
-            if !key.isEmpty {
+            if tx.type == .expense && !key.isEmpty {
                 try upsertMerchantRule(db: db, key: key, categoryId: categoryId, ledgerId: tx.ledgerId, now: now)
             }
             return tx
@@ -461,8 +591,9 @@ final class DatabaseManager {
             if let eventTag {
                 tx.eventTag = eventTag.trimmingCharacters(in: .whitespacesAndNewlines)
             }
-            tx.needsReview = false
-            tx.updatedAt = now
+            tx.needsReview = tx.unresolvedTransfer || tx.duplicateOf != nil
+            tx.updatedAt = max(now, tx.updatedAt + 1)
+            tx.detailsRevision = tx.updatedAt
             try tx.update(db)
             return tx
         }
@@ -474,18 +605,31 @@ final class DatabaseManager {
             guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
             tx.partnerAckBy = memberName
             tx.partnerComment = comment.trimmingCharacters(in: .whitespacesAndNewlines)
-            tx.updatedAt = now
+            tx.updatedAt = max(now, tx.updatedAt + 1)
+            tx.ackRevision = tx.updatedAt
             try tx.update(db)
             return tx
         }
     }
 
-    func confirmTransactionReview(id: String) throws -> TransactionRecord? {
+    func confirmTransactionReview(id: String, source: String? = nil, target: String? = nil) throws -> TransactionRecord? {
         let now = Int64(Date().timeIntervalSince1970)
         return try dbPool.write { db in
             guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
+            if tx.unresolvedTransfer {
+                guard let source, let target, source != target,
+                      let a = try Account.fetchOne(db, key: source), !a.isDeleted,
+                      let b = try Account.fetchOne(db, key: target), !b.isDeleted else {
+                    throw LedgerError("请选择不同的转出、转入账户")
+                }
+                tx.accountId = source
+                tx.targetAccountId = target
+                tx.paymentLabel = a.name
+                tx.unresolvedTransfer = false
+            }
+            tx.duplicateOf = nil
             tx.needsReview = false
-            tx.updatedAt = now
+            tx.updatedAt = max(now, tx.updatedAt + 1)
             try tx.update(db)
             return tx
         }
@@ -537,8 +681,11 @@ final class DatabaseManager {
         let now = Int64(Date().timeIntervalSince1970)
         return try dbPool.write { db in
             guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
+            if (try Int.fetchOne(db, sql: "SELECT count(*) FROM transactions WHERE refund_of=? AND is_deleted=0", arguments: [id]) ?? 0) > 0 {
+                throw LedgerError("请先处理关联退款")
+            }
             tx.isDeleted = true
-            tx.updatedAt = now
+            tx.updatedAt = max(now, tx.updatedAt + 1)
             try tx.update(db)
             return tx
         }
@@ -549,7 +696,7 @@ final class DatabaseManager {
         return try dbPool.write { db in
             guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
             tx.isDeleted = false
-            tx.updatedAt = now
+            tx.updatedAt = max(now, tx.updatedAt + 1)
             try tx.update(db)
             return tx
         }
@@ -571,13 +718,34 @@ final class DatabaseManager {
         }
     }
 
+    private func mergeTransaction(_ incoming: TransactionRecord, db: Database) throws -> Bool {
+        guard incoming.ledgerId == Self.familyLedgerID else { return false }
+        var updated = incoming
+        
+        if let local = try TransactionRecord.fetchOne(db, key: incoming.id) {
+            guard local.ledgerId == Self.familyLedgerID else { return false }
+            if local.updatedAt == incoming.updatedAt {
+                guard incoming.isDeleted && !local.isDeleted else { return false }
+            } else if local.updatedAt > incoming.updatedAt { return false }
+            if incoming.isDeleted {
+                updated = local
+                updated.isDeleted = true
+                updated.updatedAt = incoming.updatedAt
+            } else if local.paidByMemberId == currentMemberId {
+                if incoming.accountId == nil && !local.unresolvedTransfer {
+                    updated.accountId = local.accountId
+                    updated.paymentLabel = local.paymentLabel
+                }
+                if incoming.targetAccountId == nil && !local.unresolvedTransfer { updated.targetAccountId = local.targetAccountId }
+            }
+        }
+        try updated.save(db)
+        return true
+    }
+
     func upsertRemoteRecord(_ tx: TransactionRecord) throws {
         try dbPool.write { db in
-            if let local = try TransactionRecord.fetchOne(db, key: tx.id),
-               local.updatedAt > tx.updatedAt {
-                return
-            }
-            try tx.save(db)
+            _ = try mergeTransaction(tx, db: db)
         }
     }
 
@@ -591,33 +759,32 @@ final class DatabaseManager {
 
     /// Builds a privacy-sanitized snapshot for peer-to-peer sync.
     /// Any family bill paid via a private card strips accountId and masks paymentLabel.
+    // Fixed schema keeps old clients decodable. Never copy user content into a deletion.
+    static func outbound(_ tx: TransactionRecord, shared: Set<String>) -> TransactionRecord {
+        if tx.ledgerId != familyLedgerID || tx.isDeleted {
+            return TransactionRecord(id: tx.id, ledgerId: familyLedgerID, accountId: nil, targetAccountId: nil,
+                type: .expense, amountCents: 0, categoryId: "", merchant: "", note: "", occurredAt: 0,
+                paidByMemberId: "", paidByName: "", paymentLabel: "", fingerprint: "", isDeleted: true,
+                updatedAt: tx.movedOutOfFamilyAt ?? tx.updatedAt)
+        }
+        var result = tx
+        if !shared.contains(tx.accountId ?? "") {
+            result.accountId = nil
+            result.paymentLabel = "个人支付"
+        }
+        if !shared.contains(tx.targetAccountId ?? "") { result.targetAccountId = nil }
+        return result
+    }
     func makeSanitizedFamilySyncPacket() throws -> FamilySyncPacket {
         try dbPool.read { db in
             let allAccounts = try Account.fetchAll(db)
-            let accountMap = Dictionary(uniqueKeysWithValues: allAccounts.map { ($0.id, $0) })
+
             let sharedAccounts = allAccounts.filter { $0.scope == .shared }
+            let sharedIDs = Set(sharedAccounts.map { $0.id })
             let familyTxs = try TransactionRecord
                 .filter(Column("ledger_id") == Self.familyLedgerID || Column("moved_out_of_family_at") != nil)
                 .fetchAll(db)
-                .map { tx -> TransactionRecord in
-                    if tx.ledgerId != Self.familyLedgerID, let movedAt = tx.movedOutOfFamilyAt {
-                        var tombstone = tx
-                        tombstone.ledgerId = Self.familyLedgerID
-                        tombstone.isDeleted = true
-                        tombstone.accountId = nil
-                        tombstone.updatedAt = movedAt
-                        return tombstone
-                    }
-                    guard let accId = tx.accountId,
-                          let acc = accountMap[accId],
-                          acc.scope == .private else {
-                        return tx
-                    }
-                    var sanitized = tx
-                    sanitized.accountId = nil
-                    sanitized.paymentLabel = "\(tx.paidByName)个人支付"
-                    return sanitized
-                }
+                .map { Self.outbound($0, shared: sharedIDs) }
             let familyLedger = try Ledger.fetchOne(db, key: Self.familyLedgerID)
             let recurring = try RecurringItem.fetchAll(db)
             let goals = try SavingsGoal.fetchAll(db)
@@ -647,23 +814,8 @@ final class DatabaseManager {
             }
 
             for tx in packet.familyTransactions where tx.ledgerId == Self.familyLedgerID {
-                if let local = try TransactionRecord.fetchOne(db, key: tx.id) {
-                    // Preserve local private accountId if this phone originally created the transaction
-                    if local.updatedAt >= tx.updatedAt { continue }
-                    if local.paidByMemberId == currentMemberId && local.ledgerId == Self.personalLedgerID && tx.isDeleted {
-                        continue
-                    }
-                    var updated = tx
-                    if local.paidByMemberId == currentMemberId {
-                        updated.accountId = local.accountId
-                        updated.paymentLabel = local.paymentLabel
-                    }
-                    try updated.save(db)
-                    merged += 1
-                } else {
-                    try tx.save(db)
-                    merged += 1
-                }
+                if try mergeTransaction(tx, db: db) { merged += 1 }
+
             }
 
             let remoteBudgetTs = packet.familyBudgetUpdatedAt ?? Int64(Date().timeIntervalSince1970)
@@ -700,7 +852,7 @@ final class DatabaseManager {
         return merged
     }
 
-    func exportFullBackupData() throws -> Data {
+    func exportFullBackupData(includeSyncSettings: Bool = false) throws -> Data {
         let cfg = RemoteCloudSyncManager.shared.loadConfig()
         let archive = try dbPool.read { db in
             FullBackupArchive(
@@ -713,10 +865,10 @@ final class DatabaseManager {
                 merchantRules: try MerchantRule.fetchAll(db),
                 recurringItems: try RecurringItem.fetchAll(db),
                 savingsGoals: try SavingsGoal.fetchAll(db),
-                remoteProvider: cfg.provider.rawValue,
-                remoteEndpointURL: cfg.endpointURL,
-                remoteApiKey: cfg.apiKey,
-                remoteFamilyCode: cfg.familyCode
+                remoteProvider: includeSyncSettings ? cfg.provider.rawValue : "",
+                remoteEndpointURL: includeSyncSettings ? cfg.endpointURL : "",
+                remoteApiKey: includeSyncSettings ? cfg.apiKey : "",
+                remoteFamilyCode: includeSyncSettings ? cfg.familyCode : ""
             )
         }
         let encoder = JSONEncoder()
@@ -724,11 +876,9 @@ final class DatabaseManager {
         return try encoder.encode(archive)
     }
 
-    func importFullBackupData(_ data: Data) throws -> (txCount: Int, accountCount: Int) {
+    func importFullBackupData(_ data: Data, restoreSettings: Bool = false) throws -> (txCount: Int, accountCount: Int) {
         let archive = try JSONDecoder().decode(FullBackupArchive.self, from: data)
-        if !archive.memberName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            currentMemberName = archive.memberName
-        }
+        guard archive.version == 1 else { throw LedgerError("不支持的备份版本") }
 
         try dbPool.write { db in
             for ledger in archive.ledgers {
@@ -769,6 +919,8 @@ final class DatabaseManager {
             }
         }
 
+        if !archive.memberName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { currentMemberName = archive.memberName }
+        if restoreSettings && !archive.remoteProvider.isEmpty {
         let provider = RemoteSyncProvider(rawValue: archive.remoteProvider) ?? .customHTTP
         let restoredConfig = RemoteSyncConfig(
             provider: provider,
@@ -778,6 +930,7 @@ final class DatabaseManager {
         )
         Task {
             await RemoteCloudSyncManager.shared.saveConfig(restoredConfig)
+        }
         }
         return (archive.transactions.count, archive.accounts.count)
     }
@@ -801,3 +954,4 @@ final class DatabaseManager {
         }
     }
 }
+

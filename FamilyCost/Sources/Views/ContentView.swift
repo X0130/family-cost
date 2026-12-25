@@ -36,6 +36,7 @@ struct ContentView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             floatingTabBar
         }
+        .ledgerAlert(viewModel)
         .tint(accentColor)
         .sheet(isPresented: $showQuickAdd) {
             QuickAddTransactionSheet(
@@ -113,5 +114,14 @@ struct ContentView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
+    }
+}
+
+
+extension View {
+    @MainActor func ledgerAlert(_ model: AppViewModel) -> some View {
+        alert("操作未完成", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } })) {
+            Button("知道了") { model.problem = nil }
+        } message: { Text(model.problem ?? "") }
     }
 }

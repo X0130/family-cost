@@ -31,6 +31,7 @@ struct AutomationGuideView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Environment(\.openURL) private var openURL
 
+    @State private var includeSyncSettings = false
     @State private var showExporter: Bool = false
     @State private var showImporter: Bool = false
     @State private var showCSVImporter: Bool = false
@@ -152,7 +153,7 @@ struct AutomationGuideView: View {
 
                 // 3. Monthly Official WeChat / Alipay CSV Reconciler
                 Section("月末官方账单查漏去重（微信 / 支付宝 CSV）") {
-                    Text("自动记账偶尔漏单时，导入微信或支付宝导出的 CSV 账单，自动兼容 GBK/UTF-8 编码，跳过已记账目、只补录漏单。")
+                    Text("自动记账偶尔漏单时，导入微信或支付宝导出的 CSV 账单，按北京时间解析，支持 GBK/UTF-8 编码，相同订单自动跳过，疑似重复或转账信息不全的记录暂不计入余额。")
                         .font(.caption)
                         .foregroundStyle(Color.secondary)
 
@@ -173,8 +174,10 @@ struct AutomationGuideView: View {
 
                 // 4. Backup & Restore
                 Section("数据安全与换机备份") {
+                    Toggle("导入和导出时包含同步配置", isOn: $includeSyncSettings)
+                    Text(includeSyncSettings ? "JSON 包含明文同步口令和密钥，请妥善保管。只恢复自己的备份。" : "默认只备份账本数据，导入时保留本机同步设置。").font(.caption)
                     Button {
-                        if let data = try? DatabaseManager.shared.exportFullBackupData() {
+                        if let data = try? DatabaseManager.shared.exportFullBackupData(includeSyncSettings: includeSyncSettings) {
                             exportDocument = BackupJSONDocument(data: data)
                             showExporter = true
                         } else {
@@ -236,7 +239,7 @@ struct AutomationGuideView: View {
             ) { result in
                 switch result {
                 case .success:
-                    backupMessage = "已导出完整备份（含个人/家庭账单、账户、规则与同步配置）"
+                    backupMessage = "已导出账本备份，请妥善保管"
                 case .failure(let err):
                     backupMessage = "导出失败：\(err.localizedDescription)"
                 }
@@ -250,13 +253,15 @@ struct AutomationGuideView: View {
                 case .success(let urls):
                     guard let url = urls.first else { return }
                     let granted = url.startAccessingSecurityScopedResource()
+                    Task { @MainActor in
                     defer { if granted { url.stopAccessingSecurityScopedResource() } }
                     do {
                         let data = try Data(contentsOf: url)
-                        let report = try viewModel.importBillCSV(data: data)
-                        csvReportMessage = "\(report.sourceName)：共解析 \(report.totalRows) 笔 · 自动去重跳过 \(report.skippedDuplicates) 笔 · 补录漏单 \(report.importedCount) 笔"
+                        let report = try await viewModel.importBillCSV(data: data)
+                        csvReportMessage = "\(report.sourceName)：共解析 \(report.totalRows) 笔 · 自动去重跳过 \(report.skippedDuplicates) 笔 · 新增记录 \(report.importedCount) 笔（含待确认 \(report.reviewCount) 笔）"
                     } catch {
                         csvReportMessage = "导入失败：\(error.localizedDescription)"
+                    }
                     }
                 case .failure(let err):
                     csvReportMessage = "选择文件失败：\(err.localizedDescription)"
@@ -274,9 +279,9 @@ struct AutomationGuideView: View {
                     defer { if granted { url.stopAccessingSecurityScopedResource() } }
                     do {
                         let data = try Data(contentsOf: url)
-                        let stats = try DatabaseManager.shared.importFullBackupData(data)
+                        let stats = try DatabaseManager.shared.importFullBackupData(data, restoreSettings: includeSyncSettings)
                         viewModel.reload()
-                        viewModel.triggerRemoteSync(reason: "恢复备份后同步")
+                        if !includeSyncSettings { viewModel.triggerRemoteSync(reason: "恢复备份后同步") }
                         backupMessage = "已恢复 \(stats.txCount) 笔账单与 \(stats.accountCount) 个账户"
                     } catch {
                         backupMessage = "恢复失败：\(error.localizedDescription)"
@@ -296,6 +301,7 @@ private struct CloudSyncSettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var nameInput: String = ""
+    @State private var syncMode: SyncTransportMode = .hybrid
     @State private var provider: RemoteSyncProvider = .customHTTP
     @State private var endpointURL: String = ""
     @State private var apiKey: String = ""
@@ -305,7 +311,12 @@ private struct CloudSyncSettingsView: View {
 
     var body: some View {
         Form {
-            Section("连接状态") {
+            Section("同步方式与连接状态") {
+                Picker("同步模式", selection: $syncMode) {
+                    ForEach(SyncTransportMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
                 HStack(spacing: 8) {
                     Circle()
                         .fill(viewModel.remoteConnected ? Color.green : Color.orange)
@@ -316,6 +327,19 @@ private struct CloudSyncSettingsView: View {
                 TextField("本机称呼（如：陈默 / 林夏）", text: $nameInput)
             }
 
+            if syncMode.usesLocalWifi {
+                Section("同 Wi-Fi / 局域网自动同步") {
+                    Text("两部手机连入同一个 Wi-Fi（或开启蓝牙靠近）时，自动加密发现并秒级同步家庭账本、共享账户与存钱罐，无需 NAS 或公网。")
+                        .font(.caption)
+                        .foregroundStyle(Color.secondary)
+                    Button("立即搜索同一 Wi-Fi 下的配偶手机") {
+                        MultipeerSyncManager.shared.restartDiscovery()
+                    }
+                    .tint(.teal)
+                }
+            }
+
+            if syncMode.usesNAS {
             Section {
                 Picker("同步服务", selection: $provider) {
                     ForEach(RemoteSyncProvider.allCases) { item in
@@ -357,32 +381,36 @@ private struct CloudSyncSettingsView: View {
 
                 Toggle("显示明文配置信息", isOn: $revealSecrets)
             } header: {
-                Text("私有云连接参数（默认隐藏）")
+                Text("私有云 NAS 连接参数（默认隐藏）")
+            }
             }
 
             Section {
-                HStack(spacing: 12) {
-                    Button("生成随机口令") {
-                        familyCode = RemoteCloudSyncManager.generateFamilyCode()
-                        revealSecrets = true
-                    }
-                    .buttonStyle(.bordered)
-
-                    if !familyCode.isEmpty {
-                        Button(copiedHint ? "已复制口令" : "复制口令发给配偶") {
-                            UIPasteboard.general.string = familyCode
-                            copiedHint = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                                copiedHint = false
-                            }
+                if syncMode.usesNAS {
+                    HStack(spacing: 12) {
+                        Button("生成随机口令") {
+                            familyCode = RemoteCloudSyncManager.generateFamilyCode()
+                            revealSecrets = true
                         }
                         .buttonStyle(.bordered)
+
+                        if !familyCode.isEmpty {
+                            Button(copiedHint ? "已复制口令" : "复制口令发给配偶") {
+                                UIPasteboard.general.string = familyCode
+                                copiedHint = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                    copiedHint = false
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                        }
                     }
                 }
 
                 Button {
                     viewModel.updateMemberName(nameInput)
                     let cfg = RemoteSyncConfig(
+                        syncMode: syncMode,
                         provider: provider,
                         endpointURL: endpointURL,
                         apiKey: apiKey,
@@ -404,6 +432,7 @@ private struct CloudSyncSettingsView: View {
         .onAppear {
             nameInput = viewModel.memberName
             let cfg = RemoteCloudSyncManager.shared.loadConfig()
+            syncMode = cfg.syncMode
             provider = cfg.provider
             endpointURL = cfg.endpointURL
             apiKey = cfg.apiKey

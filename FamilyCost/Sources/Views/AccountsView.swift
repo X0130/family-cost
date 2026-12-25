@@ -118,6 +118,7 @@ struct AccountsView: View {
             }
             .navigationTitle("账户")
             .navigationBarTitleDisplayMode(.inline)
+            .ledgerAlert(viewModel)
             .refreshable {
                 await viewModel.refreshFromCloud()
             }
@@ -210,6 +211,7 @@ private struct AddAccountSheet: View {
                 TextField("自动识别关键词（逗号分隔，如 8821,小荷包）", text: $keywordsText)
             }
             .navigationTitle("新增账户")
+            .ledgerAlert(viewModel)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
@@ -223,6 +225,7 @@ private struct AddAccountSheet: View {
                             initialYuan: Double(initialText) ?? 0,
                             keywordsCSV: keywordsText
                         )
+                        guard viewModel.problem == nil else { return }
                         dismiss()
                     }
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -253,6 +256,7 @@ private struct AddSavingsGoalSheet: View {
             }
             .navigationTitle("新建家庭存钱罐")
             .navigationBarTitleDisplayMode(.inline)
+            .ledgerAlert(viewModel)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
@@ -265,6 +269,7 @@ private struct AddSavingsGoalSheet: View {
                             initialYuan: Double(initialText) ?? 0,
                             deadlineText: deadlineText
                         )
+                        guard viewModel.problem == nil else { return }
                         dismiss()
                     }
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || (Double(targetText) ?? 0) <= 0)
@@ -291,6 +296,7 @@ private struct ContributeGoalSheet: View {
             }
             .navigationTitle("存一笔")
             .navigationBarTitleDisplayMode(.inline)
+            .ledgerAlert(viewModel)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
@@ -298,6 +304,7 @@ private struct ContributeGoalSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("确认存入") {
                         viewModel.contributeToSavingsGoal(goal, amountYuan: Double(amountText) ?? 0)
+                        guard viewModel.problem == nil else { return }
                         dismiss()
                     }
                     .disabled((Double(amountText) ?? 0) <= 0)

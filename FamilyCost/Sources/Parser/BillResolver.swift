@@ -69,12 +69,12 @@ enum BillResolver {
 
         let ledgerId: String
         let reason: String
-        if let acc = matchedAccount, acc.scope == .shared {
-            ledgerId = DatabaseManager.familyLedgerID
-            reason = "命中家庭共享账户「\(acc.name)」"
-        } else if let rule = memoryRule {
+        if let rule = memoryRule {
             ledgerId = rule.defaultLedgerId
             reason = "命中历史商户偏好"
+        } else if let acc = matchedAccount, acc.scope == .shared {
+            ledgerId = DatabaseManager.familyLedgerID
+            reason = "命中家庭共享账户「\(acc.name)」"
         } else if isLikelyFamilyExpense(text: semanticText) {
             ledgerId = DatabaseManager.familyLedgerID
             reason = "本地语义识别为家庭共同开支"
@@ -89,9 +89,9 @@ enum BillResolver {
         } else if bill.type == .refund {
             categoryId = "refund"
         } else if bill.type == .income {
-            categoryId = "salary"
+            categoryId = semanticText.contains("工资") ? "salary" : "other_income"
         } else if let rule = memoryRule {
-            categoryId = rule.categoryId
+            categoryId = BillCategory.find(rule.categoryId).type == .expense ? rule.categoryId : "other_expense"
         } else {
             categoryId = classifyCategoryNLP(merchant: bill.merchant, note: bill.suggestedNote)
         }
@@ -129,8 +129,8 @@ enum BillResolver {
             eventTag: "",
             partnerAckBy: "",
             partnerComment: "",
-            needsReview: (bill.confidence < 0.85 || (bill.type == .expense && categoryId == "other_expense")),
-            updatedAt: epoch
+            needsReview: (bill.type == .transfer || bill.confidence < 0.85 || (bill.type == .expense && categoryId == "other_expense")),
+            updatedAt: Int64(Date().timeIntervalSince1970)
         )
 
         return ResolvedBill(record: record, matchedAccount: matchedAccount, routingReason: reason)

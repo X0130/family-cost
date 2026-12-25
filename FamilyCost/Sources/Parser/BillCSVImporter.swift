@@ -1,3 +1,4 @@
+import CryptoKit
 import CoreFoundation
 import Foundation
 
@@ -5,10 +6,12 @@ struct CSVImportReport {
     let sourceName: String
     let totalRows: Int
     let skippedDuplicates: Int
+    let reviewCount: Int
     let importedCount: Int
 }
 
 struct ParsedCSVBillRow {
+    let orderId: String?
     let occurredAt: Int64
     let merchant: String
     let goodsNote: String
@@ -42,7 +45,7 @@ enum BillCSVImporter {
 
         var headerIndex: Int?
         var headerCols: [String] = []
-        var isAlipay = text.contains("支付宝")
+        var isAlipay = false
 
         for (idx, line) in lines.enumerated() {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -73,15 +76,19 @@ enum BillCSVImporter {
         let directionCol = colIndex(["收/支", "收支"]) ?? 4
         let amountCol = colIndex(["金额(元)", "金额"]) ?? 5
         let payCol = colIndex(["收/付款方式", "支付方式", "付款方式"]) ?? 6
+        let orderCol = headerCols.firstIndex { ["交易订单号","交易号","交易单号","交易流水号"].contains($0) }
+        let kindCol = colIndex(["交易类型", "交易分类"])
         let statusCol = colIndex(["交易状态", "当前状态"])
 
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         formatter.locale = Locale(identifier: "zh_CN")
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
 
         let altFormatter = DateFormatter()
         altFormatter.dateFormat = "yyyy/MM/dd HH:mm"
         altFormatter.locale = Locale(identifier: "zh_CN")
+        altFormatter.timeZone = formatter.timeZone
 
         var rows: [ParsedCSVBillRow] = []
         for idx in (startIdx + 1)..<lines.count {
@@ -105,8 +112,8 @@ enum BillCSVImporter {
                 .replacingOccurrences(of: "￥", with: "")
                 .replacingOccurrences(of: ",", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let amountVal = Double(rawAmt), amountVal > 0 else { continue }
-            let amountCents = Int((amountVal * 100.0).rounded())
+            guard let amountCents = MoneyFormat.parse(rawAmt), amountCents > 0 else { continue }
+            
 
             let merchant = counterpartyCol < cols.count && !cols[counterpartyCol].isEmpty
                 ? cols[counterpartyCol]
@@ -116,8 +123,11 @@ enum BillCSVImporter {
             let pay = payCol < cols.count ? cols[payCol] : ""
 
             let txType: TransactionType
-            if goods.contains("退款") || dir.contains("退款") {
+            let kind = kindCol.flatMap { $0 < cols.count ? cols[$0] : nil } ?? ""
+            if kind.contains("退款") || goods.contains("退款") || dir.contains("退款") {
                 txType = .refund
+            } else if goods.contains("信用卡还款") || kind.contains("还款") || kind.contains("提现") {
+                txType = .transfer
             } else if dir.contains("收入") {
                 txType = .income
             } else if dir.contains("不计收支") || dir == "/" || merchant.contains("余额宝") || merchant.contains("零钱通") || goods.contains("还款") {
@@ -126,7 +136,9 @@ enum BillCSVImporter {
                 txType = .expense
             }
 
+            let order = orderCol.flatMap { $0 < cols.count ? cols[$0] : nil }
             rows.append(ParsedCSVBillRow(
+                orderId: order.flatMap { $0.count >= 8 && !$0.contains("*") && !$0.contains("E+") ? $0 : nil },
                 occurredAt: Int64(date.timeIntervalSince1970),
                 merchant: merchant,
                 goodsNote: (goods == "/" || goods == merchant) ? "" : goods,
@@ -167,14 +179,9 @@ enum BillCSVImporter {
 
         let (sourceName, rows) = parseRows(from: text)
         let db = DatabaseManager.shared
-        var skipped = 0
-        var imported = 0
-
+        guard !rows.isEmpty else { throw LedgerError("没有解析到有效交易，请检查平台、表头和日期格式") }
+        var records = [TransactionRecord]()
         for row in rows {
-            if try db.hasDuplicateTransaction(amountCents: row.amountCents, occurredAt: row.occurredAt, windowSeconds: 600) {
-                skipped += 1
-                continue
-            }
             let parsed = ParsedBill(
                 channel: row.channel,
                 type: row.type,
@@ -185,19 +192,20 @@ enum BillCSVImporter {
                 confidence: 0.92
             )
             let resolved = try BillResolver.resolve(parsed, now: Date(timeIntervalSince1970: TimeInterval(row.occurredAt)))
-            let (_, isDup) = try db.insertTransaction(resolved.record)
-            if isDup {
-                skipped += 1
-            } else {
-                imported += 1
+            var tx = resolved.record
+            if let order = row.orderId {
+                let key = row.channel.rawValue + "|" + order + "|" + row.type.rawValue
+                tx.fingerprint = "order:" + SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
             }
+            records.append(tx)
         }
+        let (skipped, review) = try db.insertBatch(records)
 
         return CSVImportReport(
             sourceName: sourceName,
             totalRows: rows.count,
             skippedDuplicates: skipped,
-            importedCount: imported
+            reviewCount: review, importedCount: records.count - skipped
         )
     }
 }

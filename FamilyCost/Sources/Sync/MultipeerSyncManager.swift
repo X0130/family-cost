@@ -6,7 +6,8 @@ extension Notification.Name {
     static let familyCostSyncStatusDidChange = Notification.Name("FamilyCostSyncStatusDidChange")
 }
 
-/// Legacy local peer helper retained for optional offline LAN fallback.
+/// Automatic encrypted peer-to-peer sync over same Wi-Fi / LAN / Bluetooth.
+/// Reuses DatabaseManager's sanitized FamilySyncPacket and field-level revision merge.
 final class MultipeerSyncManager: NSObject {
     static let shared = MultipeerSyncManager()
     private static let serviceType = "famcost-sync"
@@ -17,8 +18,8 @@ final class MultipeerSyncManager: NSObject {
     private let browser: MCNearbyServiceBrowser
 
     private(set) var connectedPeerNames: [String] = []
-    private(set) var lastEventText: String = "等待连接配偶手机（需在同一 Wi-Fi 或开启蓝牙）"
-    private var isStarted = false
+    private(set) var lastEventText: String = "等待同一 Wi-Fi 下的配偶手机..."
+    private(set) var isRunning: Bool = false
 
     private override init() {
         let displayName = "iPhone-\(DatabaseManager.shared.currentMemberId.prefix(4))"
@@ -33,32 +34,47 @@ final class MultipeerSyncManager: NSObject {
     }
 
     func start() {
-        guard !isStarted else { return }
-        isStarted = true
+        guard !isRunning else { return }
+        isRunning = true
         advertiser.startAdvertisingPeer()
         browser.startBrowsingForPeers()
-        notifyStatus("正在搜索同一局域网内的配偶手机...")
+        notifyStatus(connectedPeerNames.isEmpty ? "正在自动搜索同一 Wi-Fi / 局域网内的配偶手机..." : "局域网已连接（\(connectedPeerNames.count) 台）")
+    }
+
+    func stop() {
+        guard isRunning else { return }
+        isRunning = false
+        advertiser.stopAdvertisingPeer()
+        browser.stopBrowsingForPeers()
+        session.disconnect()
+        connectedPeerNames = []
+        notifyStatus("局域网同步已关闭")
     }
 
     func restartDiscovery() {
         advertiser.stopAdvertisingPeer()
         browser.stopBrowsingForPeers()
+        isRunning = true
         advertiser.startAdvertisingPeer()
         browser.startBrowsingForPeers()
-        notifyStatus("正在重新搜索配偶手机...")
+        notifyStatus("正在重新搜索同一 Wi-Fi 下的配偶手机...")
     }
 
-    /// Broadcasts privacy-sanitized family transactions and shared accounts to connected spouse iPhone.
-    func broadcastFamilySnapshot() {
-        guard !session.connectedPeers.isEmpty else { return }
+    /// Broadcasts privacy-sanitized family ledger packet to connected spouse iPhone(s).
+    @discardableResult
+    func broadcastFamilySnapshot() -> Bool {
+        guard isRunning, !session.connectedPeers.isEmpty else { return false }
         guard let packet = try? DatabaseManager.shared.makeSanitizedFamilySyncPacket(),
               let data = try? JSONEncoder().encode(packet) else {
-            return
+            return false
         }
         do {
             try session.send(data, toPeers: session.connectedPeers, with: .reliable)
+            notifyStatus("局域网已同步（\(Self.shortTime()) · \(connectedPeerNames.count) 台在线）")
+            return true
         } catch {
-            notifyStatus("同步发送失败：\(error.localizedDescription)")
+            notifyStatus("局域网同步发送失败：\(error.localizedDescription)")
+            return false
         }
     }
 
@@ -67,6 +83,12 @@ final class MultipeerSyncManager: NSObject {
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: .familyCostSyncStatusDidChange, object: nil)
         }
+    }
+
+    private static func shortTime() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f.string(from: Date())
     }
 }
 
@@ -77,26 +99,25 @@ extension MultipeerSyncManager: MCNearbyServiceAdvertiserDelegate {
         withContext context: Data?,
         invitationHandler: @escaping (Bool, MCSession?) -> Void
     ) {
-        invitationHandler(true, session)
+        invitationHandler(isRunning, isRunning ? session : nil)
     }
 
     func advertiser(_ advertiser: MCNearbyServiceAdvertiser, didNotStartAdvertisingPeer error: Error) {
-        notifyStatus("广播启动失败，请确认已允许本地网络权限")
+        notifyStatus("局域网广播失败，请在系统设置允许「本地网络」权限")
     }
 }
 
 extension MultipeerSyncManager: MCNearbyServiceBrowserDelegate {
     func browser(_ browser: MCNearbyServiceBrowser, foundPeer peerID: MCPeerID, withDiscoveryInfo info: [String: String]?) {
-        if !session.connectedPeers.contains(peerID) {
-            browser.invitePeer(peerID, to: session, withContext: nil, timeout: 15)
-            notifyStatus("发现设备「\(peerID.displayName)」，正在建立加密连接...")
-        }
+        guard isRunning, !session.connectedPeers.contains(peerID) else { return }
+        browser.invitePeer(peerID, to: session, withContext: nil, timeout: 15)
+        notifyStatus("发现同一 Wi-Fi 设备「\(peerID.displayName)」，正在建立加密连接...")
     }
 
     func browser(_ browser: MCNearbyServiceBrowser, lostPeer peerID: MCPeerID) {}
 
     func browser(_ browser: MCNearbyServiceBrowser, didNotStartBrowsingForPeers error: Error) {
-        notifyStatus("搜索启动失败，请确认已允许本地网络权限")
+        notifyStatus("局域网搜索失败，请在系统设置允许「本地网络」权限")
     }
 }
 
@@ -105,12 +126,14 @@ extension MultipeerSyncManager: MCSessionDelegate {
         connectedPeerNames = session.connectedPeers.map(\.displayName)
         switch state {
         case .connected:
-            notifyStatus("已连接配偶设备（\(connectedPeerNames.count) 台）")
-            broadcastFamilySnapshot()
+            notifyStatus("同 Wi-Fi 已连接配偶设备（\(connectedPeerNames.count) 台）")
+            _ = broadcastFamilySnapshot()
         case .connecting:
             notifyStatus("正在连接 \(peerID.displayName)...")
         case .notConnected:
-            notifyStatus(connectedPeerNames.isEmpty ? "配偶设备已断开，等待重连..." : "已连接 \(connectedPeerNames.count) 台设备")
+            if isRunning {
+                notifyStatus(connectedPeerNames.isEmpty ? "等待配偶连入同一 Wi-Fi 自动重连..." : "同 Wi-Fi 已连接（\(connectedPeerNames.count) 台）")
+            }
         @unknown default:
             break
         }
@@ -122,15 +145,15 @@ extension MultipeerSyncManager: MCSessionDelegate {
             let mergedCount = try DatabaseManager.shared.applyFamilySyncPacket(packet)
             DispatchQueue.main.async {
                 if mergedCount > 0 {
-                    self.lastEventText = "已同步来自 \(packet.senderName) 的 \(mergedCount) 条更新"
+                    self.lastEventText = "同 Wi-Fi 已同步 \(packet.senderName) 的 \(mergedCount) 条更新（\(Self.shortTime())）"
                 } else {
-                    self.lastEventText = "已与 \(packet.senderName) 完成校验，数据一致"
+                    self.lastEventText = "同 Wi-Fi 已与 \(packet.senderName) 校验一致（\(Self.shortTime())）"
                 }
                 NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
                 NotificationCenter.default.post(name: .familyCostSyncStatusDidChange, object: nil)
             }
         } catch {
-            notifyStatus("接收同步数据失败：\(error.localizedDescription)")
+            notifyStatus("接收局域网同步失败：\(error.localizedDescription)")
         }
     }
 

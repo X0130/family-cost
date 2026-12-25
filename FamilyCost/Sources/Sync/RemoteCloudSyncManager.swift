@@ -1,6 +1,16 @@
 import CryptoKit
 import Foundation
 
+enum SyncTransportMode: String, CaseIterable, Identifiable {
+    case hybrid = "NAS + 同 Wi-Fi 双模（推荐）"
+    case nasCloud = "仅 NAS / 4G/5G 云同步"
+    case localWifi = "仅同 Wi-Fi / 局域网自动同步"
+
+    var id: String { rawValue }
+    var usesNAS: Bool { self == .nasCloud || self == .hybrid }
+    var usesLocalWifi: Bool { self == .localWifi || self == .hybrid }
+}
+
 enum RemoteSyncProvider: String, CaseIterable, Identifiable {
     case customHTTP = "自建 NAS / 自定义 HTTPS"
     case supabase = "Supabase 免费云"
@@ -9,6 +19,7 @@ enum RemoteSyncProvider: String, CaseIterable, Identifiable {
 }
 
 struct RemoteSyncConfig {
+    var syncMode: SyncTransportMode = .hybrid
     var provider: RemoteSyncProvider
     var endpointURL: String
     var apiKey: String
@@ -29,6 +40,7 @@ struct RemoteSyncConfig {
 actor RemoteCloudSyncManager {
     static let shared = RemoteCloudSyncManager()
 
+    private static let kSyncMode = "remote_sync_transport_mode"
     private static let kProvider = "remote_sync_provider"
     private static let kEndpoint = "remote_sync_endpoint"
     private static let kApiKey = "remote_sync_api_key"
@@ -37,6 +49,7 @@ actor RemoteCloudSyncManager {
     private let defaults: UserDefaults
     private let session: URLSession
     private var isSyncing = false
+    private var syncRequested = false
 
     private(set) var lastStatusText: String = "未配置云同步地址（配置后支持双方 4G/5G 实时同步）"
     private(set) var isConnected: Bool = false
@@ -52,9 +65,12 @@ actor RemoteCloudSyncManager {
 
     nonisolated func loadConfig() -> RemoteSyncConfig {
         let store = UserDefaults(suiteName: DatabaseManager.appGroupID) ?? .standard
+        let rawMode = store.string(forKey: Self.kSyncMode) ?? SyncTransportMode.hybrid.rawValue
+        let syncMode = SyncTransportMode(rawValue: rawMode) ?? .hybrid
         let rawProvider = store.string(forKey: Self.kProvider) ?? RemoteSyncProvider.customHTTP.rawValue
         let provider = RemoteSyncProvider(rawValue: rawProvider) ?? .customHTTP
         return RemoteSyncConfig(
+            syncMode: syncMode,
             provider: provider,
             endpointURL: store.string(forKey: Self.kEndpoint) ?? "",
             apiKey: store.string(forKey: Self.kApiKey) ?? "",
@@ -63,10 +79,20 @@ actor RemoteCloudSyncManager {
     }
 
     func saveConfig(_ config: RemoteSyncConfig) {
+        defaults.set(config.syncMode.rawValue, forKey: Self.kSyncMode)
         defaults.set(config.provider.rawValue, forKey: Self.kProvider)
         defaults.set(config.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.kEndpoint)
         defaults.set(config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.kApiKey)
         defaults.set(config.familyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(), forKey: Self.kFamilyCode)
+        applyTransportLifecycle(for: config.syncMode)
+    }
+
+    nonisolated func applyTransportLifecycle(for mode: SyncTransportMode) {
+        if mode.usesLocalWifi {
+            MultipeerSyncManager.shared.start()
+        } else {
+            MultipeerSyncManager.shared.stop()
+        }
     }
 
     static func generateFamilyCode() -> String {
@@ -76,16 +102,43 @@ actor RemoteCloudSyncManager {
         return "FAM-\(part1)-\(part2)"
     }
 
-    /// Pulls remote family state, merges locally by LWW updatedAt, then pushes merged sanitized packet back.
+    /// Syncs family state across the user's chosen transport(s): Local Wi-Fi LAN, NAS HTTPS, or Hybrid.
     func syncNow(reason: String = "自动同步") async {
         let config = loadConfig()
-        guard config.isConfigured else {
-            await publishStatus(connected: false, text: "请先填写云同步地址与家庭同步口令")
+        applyTransportLifecycle(for: config.syncMode)
+
+        var lanSynced = false
+        if config.syncMode.usesLocalWifi {
+            lanSynced = MultipeerSyncManager.shared.broadcastFamilySnapshot()
+        }
+
+        if !config.syncMode.usesNAS {
+            let connected = !MultipeerSyncManager.shared.connectedPeerNames.isEmpty
+            await publishStatus(connected: connected, text: MultipeerSyncManager.shared.lastEventText)
             return
         }
-        guard !isSyncing else { return }
+
+        guard config.isConfigured else {
+            if config.syncMode == .hybrid {
+                let connected = !MultipeerSyncManager.shared.connectedPeerNames.isEmpty
+                let text = connected
+                    ? MultipeerSyncManager.shared.lastEventText
+                    : "同 Wi-Fi 自动同步已开启（如需外出 4G/5G 同步，可补充 NAS 配置）"
+                await publishStatus(connected: connected || lanSynced, text: text)
+            } else {
+                await publishStatus(connected: false, text: "请先填写 NAS 云同步地址与家庭同步口令")
+            }
+            return
+        }
+        guard !isSyncing else { syncRequested = true; return }
         isSyncing = true
-        defer { isSyncing = false }
+        defer {
+            isSyncing = false
+            if syncRequested {
+                syncRequested = false
+                Task { await self.syncNow(reason: "补发同步期间的变更") }
+            }
+        }
 
         let roomHash = sha256Hex(config.familyCode.uppercased())
 
@@ -124,7 +177,8 @@ actor RemoteCloudSyncManager {
         try validateHTTP(getResp, data: getData)
 
         var incomingMerged = 0
-        if let rows = try? JSONDecoder().decode([SupabaseRoomRow].self, from: getData),
+        let rows = try JSONDecoder().decode([SupabaseRoomRow].self, from: getData)
+        if
            let remote = rows.first {
             incomingMerged = try DatabaseManager.shared.applyFamilySyncPacket(remote.payload)
         }
@@ -174,7 +228,8 @@ actor RemoteCloudSyncManager {
         try validateHTTP(resp, data: data)
 
         var incomingMerged = 0
-        if let remoteMerged = try? JSONDecoder().decode(FamilySyncPacket.self, from: data) {
+        do {
+            let remoteMerged = try JSONDecoder().decode(FamilySyncPacket.self, from: data)
             incomingMerged = try DatabaseManager.shared.applyFamilySyncPacket(remoteMerged)
         }
 

@@ -31,6 +31,7 @@ struct LedgerHomeView: View {
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: viewModel.undoToastMessage)
             .navigationTitle("家账")
             .navigationBarTitleDisplayMode(.inline)
+            .ledgerAlert(viewModel)
             .sheet(item: $editingTransaction) { tx in
                 EditTransactionSheet(tx: tx, onChanged: { hapticSaveTick += 1 }, onDeleted: { hapticWarnTick += 1 })
                     .presentationDetents([.medium, .large])
@@ -126,7 +127,7 @@ struct LedgerHomeView: View {
                         HStack(spacing: 8) {
                             Image(systemName: "bell.badge.fill")
                                 .foregroundStyle(Color.orange)
-                            Text("有 \(viewModel.pendingReviewTransactions.count) 笔自动账单待确认 · 点此 5 秒清零")
+                            Text("有 \(viewModel.pendingReviewTransactions.count) 笔账单待确认 · 点击核对")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(Color.primary)
                             Spacer()
@@ -171,11 +172,7 @@ struct LedgerHomeView: View {
     }
 
     private func dayCard(dayTitle: String, items: [TransactionRecord], pageScope: ViewScope) -> some View {
-        let dayExp = max(
-            0,
-            items.filter { $0.type == .expense }.reduce(0) { $0 + $1.amountCents }
-                - items.filter { $0.type == .refund }.reduce(0) { $0 + $1.amountCents }
-        )
+        let dayExp = items.reduce(0) { $0 + $1.netCost }
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -183,8 +180,8 @@ struct LedgerHomeView: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(Color.secondary)
                 Spacer()
-                if dayExp > 0 {
-                    Text("支出 \(MoneyFormat.yuan(fromCents: dayExp))")
+                if dayExp != 0 {
+                    Text("净支出 \(MoneyFormat.yuan(fromCents: dayExp))")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(Color.secondary)
                 }
@@ -273,7 +270,7 @@ struct LedgerHomeView: View {
         let expenseCents = viewModel.totalExpenseCents(for: pageScope)
         let incomeCents = viewModel.totalIncomeCents(for: pageScope)
         let budgetProgress = viewModel.familyBudgetCents > 0
-            ? min(Double(expenseCents) / Double(viewModel.familyBudgetCents), 1.0)
+            ? min(Double(max(0, expenseCents)) / Double(viewModel.familyBudgetCents), 1.0)
             : 0
 
         return VStack(spacing: 10) {
@@ -446,6 +443,7 @@ private struct EditTransactionSheet: View {
     let onDeleted: () -> Void
 
     @State private var isFamily: Bool = true
+    @State private var persistedFamily: Bool?
     @State private var selectedCategoryId: String = "groceries"
     @State private var merchantText: String = ""
     @State private var noteText: String = ""
@@ -566,21 +564,22 @@ private struct EditTransactionSheet: View {
                     .pickerStyle(.segmented)
                     .padding(.horizontal)
                     .onChange(of: isFamily) { _, newValue in
-                        let currentIsFamily = tx.ledgerId == DatabaseManager.familyLedgerID
-                        if newValue != currentIsFamily {
-                            viewModel.toggleLedger(for: tx)
-                            onChanged()
-                        }
+                        guard let persisted = persistedFamily, newValue != persisted else { return }
+                        viewModel.toggleLedger(for: tx)
+                        guard viewModel.problem == nil else { isFamily = persisted; return }
+                        persistedFamily = newValue
+                        onChanged()
                     }
 
                     LazyVGrid(columns: columns, spacing: 10) {
-                        ForEach(BillCategory.all.filter { $0.type == .expense }) { cat in
+                        ForEach(BillCategory.all.filter { tx.refundOf != nil ? false : tx.type == .refund ? $0.type == .expense : $0.type == tx.type }) { cat in
                             let active = selectedCategoryId == cat.id
                             Button {
                                 withAnimation(.snappy(duration: 0.2)) {
                                     selectedCategoryId = cat.id
                                 }
                                 viewModel.updateCategory(for: tx, categoryId: cat.id)
+                                guard viewModel.problem == nil else { selectedCategoryId = tx.categoryId; return }
                                 onChanged()
                             } label: {
                                 VStack(spacing: 5) {
@@ -604,6 +603,7 @@ private struct EditTransactionSheet: View {
 
                     Button(role: .destructive) {
                         viewModel.deleteTransaction(tx)
+                        guard viewModel.problem == nil else { return }
                         onDeleted()
                         dismiss()
                     } label: {
@@ -619,10 +619,12 @@ private struct EditTransactionSheet: View {
             }
             .navigationTitle("账单详情")
             .navigationBarTitleDisplayMode(.inline)
+            .ledgerAlert(viewModel)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
                         saveDetailsIfNeeded()
+                        guard viewModel.problem == nil else { return }
                         dismiss()
                     }
                     .fontWeight(.semibold)
@@ -632,6 +634,7 @@ private struct EditTransactionSheet: View {
                 isFamily = tx.ledgerId == DatabaseManager.familyLedgerID
                 selectedCategoryId = tx.categoryId
                 merchantText = tx.merchant
+                persistedFamily = tx.ledgerId == DatabaseManager.familyLedgerID
                 noteText = tx.note
                 eventTagText = tx.eventTag
                 partnerCommentInput = tx.partnerComment
@@ -645,6 +648,7 @@ private struct EditTransactionSheet: View {
         let cleanTag = eventTagText.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanMerchant != tx.merchant || cleanNote != tx.note || cleanTag != tx.eventTag || tx.needsReview {
             viewModel.updateTransactionDetails(for: tx, merchant: cleanMerchant, note: cleanNote, eventTag: cleanTag)
+                        guard viewModel.problem == nil else { return }
             onChanged()
         }
     }
@@ -670,6 +674,12 @@ struct QuickAddTransactionSheet: View {
     @State private var categoryId = "groceries"
     @State private var isFamily = true
     @State private var selectedAccountId: String = "acc_shared_pot"
+    @State private var targetId = ""
+    @State private var feeText = ""
+    @State private var date = Date()
+    @State private var refundId = ""
+    @State private var originals: [TransactionRecord] = []
+    private var ledger: String { isFamily ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID }
     @State private var keypadTick = 0
     @FocusState private var focusedField: InputField?
 
@@ -682,17 +692,18 @@ struct QuickAddTransactionSheet: View {
     ]
 
     private var parsedYuan: Double {
-        Double(amountString) ?? 0
+        Double(MoneyFormat.parse(amountString) ?? 0) / 100
     }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 10) {
+            ScrollView { VStack(spacing: 10) {
                 HStack(spacing: 10) {
                     Picker("类型", selection: $type) {
                         Text("支出").tag(TransactionType.expense)
                         Text("收入").tag(TransactionType.income)
                         Text("退款").tag(TransactionType.refund)
+                        Text("转账").tag(TransactionType.transfer)
                     }
                     .pickerStyle(.segmented)
 
@@ -784,6 +795,30 @@ struct QuickAddTransactionSheet: View {
                     .padding(.horizontal)
                 }
 
+                DatePicker("交易时间", selection: $date, in: ...Date()).font(.caption).padding(.horizontal)
+                if type == .transfer {
+                    HStack {
+                        Picker("转入", selection: $targetId) {
+                            Text("选择转入账户").tag("")
+                            ForEach(viewModel.accountSummaries.filter { $0.account.id != selectedAccountId }) { item in
+                                Text(item.account.name).tag(item.account.id)
+                            }
+                        }
+                        TextField("手续费（元）", text: $feeText).keyboardType(.decimalPad)
+                    }.padding(.horizontal)
+                    .onChange(of: selectedAccountId) { _, _ in targetId = "" }
+                } else if type == .refund {
+                    Picker("关联原消费", selection: $refundId) {
+                        Text("未关联退款").tag("")
+                        ForEach(originals) { item in
+                            Text("\(item.occurredDate.formatted(date: .numeric, time: .omitted)) · \(item.merchant) · \(item.formattedAmount)").tag(item.id)
+                        }
+                    }.task(id: ledger) {
+                        refundId = ""
+                        do { originals = try DatabaseManager.shared.expenses(ledger: ledger) }
+                        catch { viewModel.problem = error.localizedDescription }
+                    }
+                }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(BillCategory.presetEventTags, id: \.self) { tag in
@@ -888,10 +923,12 @@ struct QuickAddTransactionSheet: View {
                     .padding(.bottom, 8)
                 }
             }
+            }
             .animation(.snappy(duration: 0.22), value: focusedField)
             .padding(.top, 8)
             .navigationTitle("快捷记一笔")
             .navigationBarTitleDisplayMode(.inline)
+            .ledgerAlert(viewModel)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
@@ -921,7 +958,11 @@ struct QuickAddTransactionSheet: View {
     private func commitSave() {
         guard parsedYuan > 0 else { return }
         let acc = viewModel.accountSummaries.first(where: { $0.account.id == selectedAccountId })?.account
-        viewModel.addManualTransaction(
+        guard let acc else { viewModel.problem = "请选择付款账户"; return }
+        guard let fee = MoneyFormat.parse(type == .transfer && !feeText.isEmpty ? feeText : "0") else {
+            viewModel.problem = "手续费最多保留两位小数"; return
+        }
+        guard viewModel.addManualTransaction(
             merchant: merchant,
             note: note,
             eventTag: eventTag,
@@ -929,8 +970,10 @@ struct QuickAddTransactionSheet: View {
             type: type,
             categoryId: categoryId,
             ledgerId: isFamily ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID,
-            account: acc
-        )
+            account: acc,
+            target: type == .transfer && !targetId.isEmpty ? targetId : nil,
+            fee: fee, refundOf: refundId.isEmpty ? nil : refundId, date: date
+        ) else { return }
         onSaved()
         dismiss()
     }
@@ -959,6 +1002,8 @@ private struct PendingReviewSheet: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
     let onChanged: () -> Void
+    @State private var sources: [String:String] = [:]
+    @State private var targets: [String:String] = [:]
 
     var body: some View {
         NavigationStack {
@@ -979,9 +1024,27 @@ private struct PendingReviewSheet: View {
                             Text("\(BillCategory.find(tx.categoryId).name) · \(tx.paymentLabel) · \(isFamily ? "家庭账本" : "个人账本")")
                                 .font(.caption)
                                 .foregroundStyle(Color.secondary)
+                            Text(tx.occurredDate.formatted()).font(.caption2)
+                            if let id = tx.duplicateOf {
+                                Text("疑似重复，暂未计入。确认保留两笔，或删除本笔。").foregroundStyle(.orange)
+                                if let old = viewModel.allMonthTransactions.first(where: { $0.id == id }) {
+                                    Text("已有：\(old.merchant) · \(old.formattedAmount) · \(old.occurredDate.formatted())").font(.caption)
+                                }
+                            }
+                            if tx.unresolvedTransfer {
+                                Picker("转出", selection: Binding(get: { sources[tx.id] ?? tx.accountId ?? "" }, set: { sources[tx.id] = $0 })) {
+                                    Text("请选择").tag("")
+                                    ForEach(viewModel.accountSummaries) { Text($0.account.name).tag($0.account.id) }
+                                }
+                                Picker("转入", selection: Binding(get: { targets[tx.id] ?? "" }, set: { targets[tx.id] = $0 })) {
+                                    Text("请选择").tag("")
+                                    ForEach(viewModel.accountSummaries) { Text($0.account.name).tag($0.account.id) }
+                                }
+                            }
                             HStack(spacing: 8) {
-                                Button("确认无误") {
-                                    viewModel.confirmReview(for: tx)
+                                Button(tx.duplicateOf == nil ? "确认无误" : "保留两笔") {
+                                    viewModel.confirmReview(for: tx, source: sources[tx.id] ?? tx.accountId, target: targets[tx.id])
+                        guard viewModel.problem == nil else { return }
                                     onChanged()
                                 }
                                 .buttonStyle(.borderedProminent)
@@ -990,7 +1053,7 @@ private struct PendingReviewSheet: View {
 
                                 Button(isFamily ? "切至个人" : "转入家庭") {
                                     viewModel.toggleLedger(for: tx)
-                                    viewModel.confirmReview(for: tx)
+                                    guard viewModel.problem == nil else { return }
                                     onChanged()
                                 }
                                 .buttonStyle(.bordered)
@@ -1013,6 +1076,7 @@ private struct PendingReviewSheet: View {
             }
             .navigationTitle("待确认账单")
             .navigationBarTitleDisplayMode(.inline)
+            .ledgerAlert(viewModel)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }

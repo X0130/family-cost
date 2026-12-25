@@ -1,0 +1,79 @@
+name: Build Isolated i4 Trial IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "codex/i4-trial-*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-i4-trial:
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Prebuilt XcodeGen
+        run: |
+          curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o /tmp/xcodegen.zip
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+          XCG_BIN=$(find /tmp/xcodegen -name xcodegen -type f | head -n 1)
+          chmod +x "$XCG_BIN"
+          sudo ln -sf "$XCG_BIN" /usr/local/bin/xcodegen
+          xcodegen --version
+
+      - name: Verify Swift Parsers & Info.plist
+        working-directory: FamilyCost
+        run: |
+          swiftc -parse-as-library \
+            Sources/Parser/PaymentLayoutParser.swift \
+            Sources/Parser/BankTextParser.swift \
+            Tests/ParserSelfVerify.swift \
+            -o /tmp/parser_verify
+          /tmp/parser_verify
+          plutil -lint Sources/Resources/Info.plist
+          grep -q "<string>shortcuts</string>" Sources/Resources/Info.plist
+
+      - name: Generate Xcode Project
+        working-directory: FamilyCost
+        run: xcodegen generate
+
+      - name: Build Unsigned Trial iOS App
+        working-directory: FamilyCost
+        run: |
+          xcodebuild \
+            -project FamilyCost.xcodeproj \
+            -scheme FamilyCostVerify \
+            -configuration Debug \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Verify Trial Identity & Package FamilyCost-i4.ipa
+        working-directory: FamilyCost
+        run: |
+          rm -rf Payload FamilyCost-i4.ipa
+          mkdir -p Payload
+          cp -R build/Build/Products/Debug-iphoneos/FamilyCost.app Payload/
+          BUNDLE_ID=$(plutil -extract CFBundleIdentifier raw Payload/FamilyCost.app/Info.plist)
+          DISPLAY_NAME=$(plutil -extract CFBundleDisplayName raw Payload/FamilyCost.app/Info.plist)
+          echo "Built Trial App -> BundleID=$BUNDLE_ID, DisplayName=$DISPLAY_NAME"
+          test "$BUNDLE_ID" = "com.familycost.i4trial"
+          test "$DISPLAY_NAME" = "家账测试"
+          zip -qr FamilyCost-i4.ipa Payload
+
+      - name: Upload Trial IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FamilyCost-i4
+          path: FamilyCost/FamilyCost-i4.ipa
+          if-no-files-found: error
+          retention-days: 14

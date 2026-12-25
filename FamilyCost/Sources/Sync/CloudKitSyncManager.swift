@@ -62,7 +62,7 @@ actor CloudKitSyncManager {
         let zoneID = CKRecordZone.ID(zoneName: Self.familyZoneName, ownerName: CKCurrentUserDefaultName)
         let recordID = CKRecord.ID(recordName: "tx_\(tx.id)", zoneID: zoneID)
 
-        if tx.ledgerId == DatabaseManager.familyLedgerID {
+        if tx.ledgerId == DatabaseManager.familyLedgerID || tx.movedOutOfFamilyAt != nil {
             engine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID)])
         } else {
             engine.state.add(pendingRecordZoneChanges: [.deleteRecord(recordID)])
@@ -103,7 +103,8 @@ actor CloudKitSyncManager {
 
     /// Builds a privacy-sanitized CKRecord for family sync.
     /// If paid by a private account, strips account_id and masks payment_label before leaving the device.
-    nonisolated static func makeCKRecord(from tx: TransactionRecord, accounts: [Account], zoneID: CKRecordZone.ID) -> CKRecord {
+    nonisolated static func makeCKRecord(from input: TransactionRecord, accounts: [Account], zoneID: CKRecordZone.ID) -> CKRecord {
+        let tx = DatabaseManager.outbound(input, shared: Set(accounts.filter { $0.scope == .shared }.map { $0.id }))
         let recordID = CKRecord.ID(recordName: "tx_\(tx.id)", zoneID: zoneID)
         let record = CKRecord(recordType: "FamilyTransaction", recordID: recordID)
 
@@ -126,6 +127,17 @@ actor CloudKitSyncManager {
         record["fingerprint"] = tx.fingerprint as CKRecordValue
         record["isDeleted"] = (tx.isDeleted ? 1 : 0) as CKRecordValue
         record["updatedAt"] = tx.updatedAt as CKRecordValue
+        record["ackRevision"] = tx.ackRevision as CKRecordValue
+        record["detailsRevision"] = tx.detailsRevision as CKRecordValue
+        record["categoryRevision"] = tx.categoryRevision as CKRecordValue
+        record["feeCents"] = tx.feeCents as CKRecordValue
+        record["refundOf"] = tx.refundOf as CKRecordValue?
+        record["duplicateOf"] = tx.duplicateOf as CKRecordValue?
+        record["pendingTransfer"] = (tx.unresolvedTransfer ? 1 : 0) as CKRecordValue
+        record["needsReview"] = (tx.needsReview ? 1 : 0) as CKRecordValue
+        record["eventTag"] = tx.eventTag as CKRecordValue
+        record["partnerAckBy"] = tx.partnerAckBy as CKRecordValue
+        record["partnerComment"] = tx.partnerComment as CKRecordValue
         return record
     }
 
@@ -146,7 +158,7 @@ actor CloudKitSyncManager {
             return nil
         }
         let isDeleted = (record["isDeleted"] as? Int ?? 0) == 1
-        return TransactionRecord(
+        var tx = TransactionRecord(
             id: id,
             ledgerId: ledgerId,
             accountId: record["accountId"] as? String,
@@ -165,6 +177,18 @@ actor CloudKitSyncManager {
             movedOutOfFamilyAt: nil,
             updatedAt: updatedAt
         )
+        tx.ackRevision = record["ackRevision"] as? Int64 ?? 0
+        tx.detailsRevision = record["detailsRevision"] as? Int64 ?? 0
+        tx.categoryRevision = record["categoryRevision"] as? Int64 ?? 0
+        tx.feeCents = record["feeCents"] as? Int ?? 0
+        tx.refundOf = record["refundOf"] as? String
+        tx.duplicateOf = record["duplicateOf"] as? String
+        tx.unresolvedTransfer = (record["pendingTransfer"] as? Int ?? 0) == 1
+        tx.needsReview = (record["needsReview"] as? Int ?? 0) == 1
+        tx.eventTag = record["eventTag"] as? String ?? ""
+        tx.partnerAckBy = record["partnerAckBy"] as? String ?? ""
+        tx.partnerComment = record["partnerComment"] as? String ?? ""
+        return tx
     }
 
     func saveStateSerialization(_ serialization: CKSyncEngine.State.Serialization) {
@@ -214,7 +238,7 @@ final class SyncEngineDelegateBridge: NSObject, CKSyncEngineDelegate, @unchecked
         guard !pending.isEmpty else { return nil }
 
         let accounts = (try? DatabaseManager.shared.fetchActiveAccounts()) ?? []
-        let transactions = (try? DatabaseManager.shared.fetchAllFamilyTransactions()) ?? []
+        guard let transactions = try? DatabaseManager.shared.makeSanitizedFamilySyncPacket().familyTransactions else { return nil }
         let txMap = Dictionary(uniqueKeysWithValues: transactions.map { ("tx_\($0.id)", $0) })
 
         return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { recordID in

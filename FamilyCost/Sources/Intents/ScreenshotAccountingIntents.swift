@@ -126,6 +126,7 @@ private func persistSilently(parsed: ParsedBill) async throws -> String {
     await MainActor.run {
         NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
     }
+    if saved.needsReview { return "已存入待确认，请打开家账核对" }
     if isDuplicate {
         return "已去重：\(saved.merchant) \(saved.formattedAmount)"
     }
@@ -147,7 +148,7 @@ private func persistAndBuildState(parsed: ParsedBill) async throws -> BillSnippe
 
     return .recorded(
         transaction: saved,
-        reason: isDuplicate ? "3 分钟内重复记录已自动去重" : "\(parsed.channel.rawValue) · \(resolved.routingReason)"
+        reason: isDuplicate ? "重复订单已跳过" : saved.needsReview ? "请在待确认中核对" : "\(parsed.channel.rawValue) · \(resolved.routingReason)"
     )
 }
 
@@ -269,11 +270,9 @@ struct QuickCheckFamilyBudgetIntent: AppIntent {
     static var openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let txs = (try? DatabaseManager.shared.fetchTransactions(scope: .family, month: Date())) ?? []
-        let expenses = txs.filter { $0.type == .expense }.reduce(0) { $0 + $1.amountCents }
-        let refunds = txs.filter { $0.type == .refund }.reduce(0) { $0 + $1.amountCents }
-        let netCents = max(0, expenses - refunds)
-        let budget = (try? DatabaseManager.shared.fetchLedgers())?
+        let txs = try DatabaseManager.shared.fetchTransactions(scope: .family, month: Date())
+        let netCents = txs.reduce(0) { $0 + $1.netCost }
+        let budget = try DatabaseManager.shared.fetchLedgers()
             .first(where: { $0.id == DatabaseManager.familyLedgerID })?.monthlyBudgetCents ?? 800_000
         let remaining = max(0, budget - netCents)
         return .result(dialog: IntentDialog("本月家庭净支出 \(MoneyFormat.yuan(fromCents: netCents))，预算剩余 \(MoneyFormat.yuan(fromCents: remaining))。"))
