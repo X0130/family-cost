@@ -41,6 +41,7 @@ struct AutomationGuideView: View {
     @State private var showShortcutWizard: Bool = false
 
     @AppStorage("shortcut_icloud_link") private var savedShortcutURL: String = "https://www.icloud.com/shortcuts/a3aedddf07dd46398c426a7e22ebbb09"
+    @AppStorage("shortcut_sms_icloud_link") private var savedSMSShortcutURL: String = "https://www.icloud.com/shortcuts/3f7d0ea6150b4964b0e98fcd76bb50c4"
 
     var body: some View {
         NavigationStack {
@@ -116,6 +117,36 @@ struct AutomationGuideView: View {
                             Image(systemName: "arrow.up.forward")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(Color.teal)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        let target = savedSMSShortcutURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let finalStr = target.hasPrefix("https://") ? target : "https://www.icloud.com/shortcuts/3f7d0ea6150b4964b0e98fcd76bb50c4"
+                        if let url = URL(string: finalStr) {
+                            openURL(url)
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "message.badge.filled.fill")
+                                .font(.title3)
+                                .foregroundStyle(Color.white)
+                                .frame(width: 36, height: 36)
+                                .background(Color.green, in: RoundedRectangle(cornerRadius: 9))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("一键安装「银行短信自动记账」快捷指令")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.primary)
+                                Text("已内置你的短信自动化链接，点一下直接添加（收到即直接入账）")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "arrow.up.forward")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.green)
                         }
                         .padding(.vertical, 4)
                     }
@@ -227,7 +258,7 @@ struct AutomationGuideView: View {
             .navigationTitle("我的")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showShortcutWizard) {
-                OneTapShortcutSetupSheet(savedShortcutURL: $savedShortcutURL)
+                OneTapShortcutSetupSheet(savedShortcutURL: $savedShortcutURL, savedSMSShortcutURL: $savedSMSShortcutURL)
                     .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
             }
@@ -450,6 +481,7 @@ private struct OneTapShortcutSetupSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @Binding var savedShortcutURL: String
+    @Binding var savedSMSShortcutURL: String
 
     @AppStorage("step_backtap_done") private var stepBackTapDone = false
     @AppStorage("step_sms_done") private var stepSmsDone = false
@@ -474,12 +506,26 @@ private struct OneTapShortcutSetupSheet: View {
                             }
                         } label: {
                             Label("一键安装「截屏自动记账」快捷指令", systemImage: "icloud.and.arrow.down.fill")
-                                .font(.headline)
+                                .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
+                                .padding(.vertical, 4)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.teal)
+
+                        Button {
+                            let target = savedSMSShortcutURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if let url = URL(string: target.hasPrefix("https://") ? target : "https://www.icloud.com/shortcuts/3f7d0ea6150b4964b0e98fcd76bb50c4") {
+                                openURL(url)
+                            }
+                        } label: {
+                            Label("一键安装「银行短信自动记账」快捷指令", systemImage: "message.badge.filled.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
                     }
                 }
 

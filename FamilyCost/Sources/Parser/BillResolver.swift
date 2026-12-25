@@ -129,7 +129,7 @@ enum BillResolver {
             eventTag: "",
             partnerAckBy: "",
             partnerComment: "",
-            needsReview: (bill.type == .transfer || bill.confidence < 0.85 || (bill.type == .expense && categoryId == "other_expense")),
+            needsReview: (bill.type == .transfer),
             updatedAt: Int64(Date().timeIntervalSince1970)
         )
 

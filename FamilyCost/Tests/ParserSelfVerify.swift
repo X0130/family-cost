@@ -90,6 +90,47 @@ struct ParserSelfVerify {
             fputs("FAIL: CMB withdraw without yuan parse\n", stderr); exit(1)
         }
 
-        print("ALL_9_SWIFT_PARSER_CHECKS_PASSED")
+                // 10. Full masked card number 6225****8821 must extract 8821 (NOT BIN 6225!)
+        let maskedBin = "【招商银行】您卡号6225****8821于2026年12月25日10:30快捷支付人民币88.50元，余额2345.67。"
+        guard let r10 = BankTextParser.parse(content: maskedBin, sender: "95555"),
+              r10.paymentMethod == "招商银行(8821)",
+              r10.amountCents == 8850 else {
+            fputs("FAIL: masked BIN 6225****8821 mis-parsed card number\n", stderr); exit(1)
+        }
+
+        // 11. Single-asterisk account *8821 with year 2026 must extract 8821 (NOT 2026!)
+        let singleStar = "您账户*8821于2026年12月25日09:15银联快捷支付人民币45.00，余额980.00[招商银行]"
+        guard let r11 = BankTextParser.parse(content: singleStar, sender: "95555"),
+              r11.paymentMethod == "招商银行(8821)",
+              r11.amountCents == 4500 else {
+            fputs("FAIL: single asterisk *8821 parse\n", stderr); exit(1)
+        }
+
+        // 12. 尾号为*8821 format
+        let tailStar = "您尾号为*8821的招行信用卡12月25日消费人民币120.00元（瑞幸咖啡）。[招商银行]"
+        guard let r12 = BankTextParser.parse(content: tailStar, sender: "95555"),
+              r12.paymentMethod == "招商银行(8821)",
+              r12.merchant == "瑞幸咖啡",
+              r12.amountCents == 12000 else {
+            fputs("FAIL: tail star 尾号为*8821 parse\n", stderr); exit(1)
+        }
+
+        // 13. 尾号(8821) format
+        let tailParen = "【招商银行】您尾号(8821)储蓄卡支出52.30元，当前余额1000.00元。"
+        guard let r13 = BankTextParser.parse(content: tailParen, sender: "95555"),
+              r13.paymentMethod == "招商银行(8821)",
+              r13.amountCents == 5230 else {
+            fputs("FAIL: tail paren 尾号(8821) parse\n", stderr); exit(1)
+        }
+
+        // 14. Account followed by year 2026年 must NOT mis-parse 2026 as card number
+        let yearTrap = "您的招商银行账户2026年12月25日支出人民币50.00元，余额950.00元。"
+        guard let r14 = BankTextParser.parse(content: yearTrap, sender: "95555"),
+              r14.paymentMethod == "招商银行",
+              r14.amountCents == 5000 else {
+            fputs("FAIL: year 2026 mis-parsed as card number\n", stderr); exit(1)
+        }
+
+        print("ALL_14_SWIFT_PARSER_CHECKS_PASSED")
     }
 }

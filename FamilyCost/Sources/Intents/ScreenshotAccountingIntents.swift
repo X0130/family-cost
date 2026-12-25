@@ -8,6 +8,7 @@ struct RecordScreenshotIntent: AppIntent {
     static var title: LocalizedStringResource = "截屏自动记账"
     static var description = IntentDescription("识别微信/支付宝支付页、外卖订单或小票截图，自动入账并同步家庭账本。")
     static var openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     @Parameter(
         title: "支付截图",
@@ -56,6 +57,7 @@ struct RecordBankSMSIntent: AppIntent {
     static var title: LocalizedStringResource = "银行短信/邮件无感记账"
     static var description = IntentDescription("配合快捷指令的「信息」或「电子邮件」自动化（立即运行），收到银行动账通知即后台静默记账。")
     static var openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     @Parameter(
         title: "短信或邮件正文",
@@ -86,6 +88,7 @@ struct RecordApplePayIntent: AppIntent {
     static var title: LocalizedStringResource = "Apple Pay 无感记账"
     static var description = IntentDescription("配合快捷指令「交易」自动化（立即运行），刷 Apple Pay 后自动静默入账并同步家庭账本。")
     static var openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     @Parameter(title: "交易金额")
     var amount: Double
@@ -126,7 +129,7 @@ private func persistSilently(parsed: ParsedBill) async throws -> String {
     await MainActor.run {
         NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
     }
-    if saved.needsReview { return "已存入待确认，请打开家账核对" }
+    if saved.unresolvedTransfer { return "已存入待核对转账（缺少目标账户）" }
     if isDuplicate {
         return "已去重：\(saved.merchant) \(saved.formattedAmount)"
     }
