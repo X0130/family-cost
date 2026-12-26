@@ -2,6 +2,7 @@ import SwiftUI
 
 struct AccountsView: View {
     @EnvironmentObject private var viewModel: AppViewModel
+    @AppStorage("fc_hide_amounts") private var hideAmounts = false
     @State private var showAddAccount = false
     @State private var editingAccount: Account?
     @State private var showAddGoal = false
@@ -16,7 +17,7 @@ struct AccountsView: View {
                             Text("家庭共享资产")
                                 .font(.caption)
                                 .foregroundStyle(Color.secondary)
-                            Text(MoneyFormat.yuan(fromCents: viewModel.sharedTotalCents))
+                            Text(MoneyFormat.display(viewModel.sharedTotalCents, hidden: hideAmounts))
                                 .font(.title2.weight(.bold).monospacedDigit())
                                 .foregroundStyle(Color.teal)
                                 .contentTransition(.numericText())
@@ -26,7 +27,7 @@ struct AccountsView: View {
                             Text("我的私密资产")
                                 .font(.caption)
                                 .foregroundStyle(Color.secondary)
-                            Text(MoneyFormat.yuan(fromCents: viewModel.privateTotalCents))
+                            Text(MoneyFormat.display(viewModel.privateTotalCents, hidden: hideAmounts))
                                 .font(.headline.weight(.semibold).monospacedDigit())
                                 .contentTransition(.numericText())
                         }
@@ -75,11 +76,11 @@ struct AccountsView: View {
                                     .animation(.spring(response: 0.4, dampingFraction: 0.85), value: goal.progress)
 
                                 HStack {
-                                    Text("已存 \(MoneyFormat.yuan(fromCents: goal.currentCents))")
+                                    Text("已存 \(MoneyFormat.display(goal.currentCents, hidden: hideAmounts))")
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(Color.teal)
                                     Spacer()
-                                    Text("目标 \(MoneyFormat.yuan(fromCents: goal.targetCents)) · \(Int(goal.progress * 100))%")
+                                    Text("目标 \(MoneyFormat.display(goal.targetCents, hidden: hideAmounts)) · \(Int(goal.progress * 100))%")
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(Color.secondary)
                                 }
@@ -110,7 +111,7 @@ struct AccountsView: View {
                         Button {
                             editingAccount = summary.account
                         } label: {
-                            AccountRow(summary: summary)
+                            AccountRow(summary: summary, hideAmounts: hideAmounts)
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
@@ -128,7 +129,7 @@ struct AccountsView: View {
                         Button {
                             editingAccount = summary.account
                         } label: {
-                            AccountRow(summary: summary)
+                            AccountRow(summary: summary, hideAmounts: hideAmounts)
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
@@ -149,6 +150,13 @@ struct AccountsView: View {
                 await viewModel.refreshFromCloud()
             }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) { hideAmounts.toggle() }
+                    } label: {
+                        Image(systemName: hideAmounts ? "eye.slash" : "eye")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showAddAccount = true
@@ -179,6 +187,7 @@ struct AccountsView: View {
 
 private struct AccountRow: View {
     let summary: AccountBalanceSummary
+    var hideAmounts: Bool = false
 
     var body: some View {
         HStack {
@@ -203,7 +212,7 @@ private struct AccountRow: View {
                 }
             }
             Spacer()
-            Text(MoneyFormat.yuan(fromCents: summary.currentBalanceCents))
+            Text(MoneyFormat.display(summary.currentBalanceCents, hidden: hideAmounts))
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .contentTransition(.numericText())
                 .animation(.snappy(duration: 0.3), value: summary.currentBalanceCents)

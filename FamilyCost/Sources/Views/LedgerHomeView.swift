@@ -3,10 +3,22 @@ import SwiftUI
 struct LedgerHomeView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Namespace private var scopeNS
+    @AppStorage("fc_hide_amounts") private var hideAmounts = false
+    @State private var searchText = ""
+    @State private var filterCategoryId = ""
+    @State private var filterMemberName = ""
     @State private var editingTransaction: TransactionRecord?
     @State private var showPendingReview = false
     @State private var hapticSaveTick = 0
     @State private var hapticWarnTick = 0
+
+    private var hasActiveFilter: Bool {
+        !filterCategoryId.isEmpty || !filterMemberName.isEmpty
+    }
+
+    private var distinctMemberNames: [String] {
+        Array(Set(viewModel.allMonthTransactions.map(\.paidByName).filter { !$0.isEmpty })).sorted()
+    }
 
     var body: some View {
         NavigationStack {
@@ -31,6 +43,60 @@ struct LedgerHomeView: View {
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: viewModel.undoToastMessage)
             .navigationTitle("FamilyCost")
             .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索商户、备注或标签")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        Menu("按分类筛选") {
+                            Button(filterCategoryId.isEmpty ? "✓ 全部分类" : "全部分类") {
+                                filterCategoryId = ""
+                            }
+                            ForEach(BillCategory.all.filter { $0.type == .expense }) { cat in
+                                Button(filterCategoryId == cat.id ? "✓ \(cat.name)" : cat.name) {
+                                    filterCategoryId = cat.id
+                                }
+                            }
+                        }
+
+                        if !distinctMemberNames.isEmpty {
+                            Menu("按成员筛选") {
+                                Button(filterMemberName.isEmpty ? "✓ 全部成员" : "全部成员") {
+                                    filterMemberName = ""
+                                }
+                                ForEach(distinctMemberNames, id: \.self) { member in
+                                    Button(filterMemberName == member ? "✓ \(member)" : member) {
+                                        filterMemberName = member
+                                    }
+                                }
+                            }
+                        }
+
+                        if hasActiveFilter {
+                            Divider()
+                            Button("清除筛选", role: .destructive) {
+                                filterCategoryId = ""
+                                filterMemberName = ""
+                            }
+                        }
+                    } label: {
+                        Image(systemName: hasActiveFilter ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                            .foregroundStyle(hasActiveFilter ? Color.teal : Color.primary)
+                    }
+                }
+
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            hideAmounts.toggle()
+                        }
+                        hapticSaveTick += 1
+                    } label: {
+                        Image(systemName: hideAmounts ? "eye.slash" : "eye")
+                            .foregroundStyle(Color.primary)
+                    }
+                    .accessibilityLabel(hideAmounts ? "显示金额" : "隐藏金额")
+                }
+            }
             .ledgerAlert(viewModel)
             .sheet(item: $editingTransaction) { tx in
                 EditTransactionSheet(tx: tx, onChanged: { hapticSaveTick += 1 }, onDeleted: { hapticWarnTick += 1 })
@@ -112,13 +178,57 @@ struct LedgerHomeView: View {
         .background(Color(.systemBackground))
     }
 
+    private func filteredTransactions(for pageScope: ViewScope) -> [TransactionRecord] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return viewModel.transactions(for: pageScope).filter { tx in
+            if !filterCategoryId.isEmpty && tx.categoryId != filterCategoryId { return false }
+            if !filterMemberName.isEmpty && tx.paidByName != filterMemberName { return false }
+            if !q.isEmpty {
+                let catName = BillCategory.find(tx.categoryId).name.lowercased()
+                let hay = "\(tx.merchant) \(tx.note) \(tx.eventTag) \(tx.paymentLabel) \(catName)".lowercased()
+                if !hay.contains(q) { return false }
+            }
+            return true
+        }
+    }
+
     private func ledgerPage(for pageScope: ViewScope) -> some View {
-        let pageTxs = viewModel.transactions(for: pageScope)
+        let pageTxs = filteredTransactions(for: pageScope)
         let groups = groupedByDay(for: pageTxs)
 
         return ScrollView {
             VStack(spacing: 0) {
                 summaryHeader(for: pageScope)
+
+                if hasActiveFilter {
+                    HStack(spacing: 8) {
+                        if !filterCategoryId.isEmpty {
+                            Text("分类：\(BillCategory.find(filterCategoryId).name)")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.teal.opacity(0.14), in: Capsule())
+                                .foregroundStyle(Color.teal)
+                        }
+                        if !filterMemberName.isEmpty {
+                            Text("成员：\(filterMemberName)")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.teal.opacity(0.14), in: Capsule())
+                                .foregroundStyle(Color.teal)
+                        }
+                        Spacer()
+                        Button("清除") {
+                            filterCategoryId = ""
+                            filterMemberName = ""
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.secondary)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                }
 
                 if !viewModel.pendingReviewTransactions.isEmpty {
                     Button {
@@ -182,7 +292,7 @@ struct LedgerHomeView: View {
                     .foregroundStyle(Color.secondary)
                 Spacer()
                 if dayExp != 0 {
-                    Text("净支出 \(MoneyFormat.yuan(fromCents: dayExp))")
+                    Text("净支出 \(MoneyFormat.display(dayExp, hidden: hideAmounts))")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(Color.secondary)
                 }
@@ -207,7 +317,7 @@ struct LedgerHomeView: View {
         return Button {
             editingTransaction = tx
         } label: {
-            TransactionRow(tx: tx, showLedgerPrefix: pageScope == .all)
+            TransactionRow(tx: tx, showLedgerPrefix: pageScope == .all, hideAmounts: hideAmounts)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .contentShape(Rectangle())
@@ -280,7 +390,7 @@ struct LedgerHomeView: View {
                     Text("\(pageScope.rawValue)本月净支出")
                         .font(.caption)
                         .foregroundStyle(Color.secondary)
-                    Text(MoneyFormat.yuan(fromCents: expenseCents))
+                    Text(MoneyFormat.display(expenseCents, hidden: hideAmounts))
                         .font(.title2.weight(.bold).monospacedDigit())
                         .contentTransition(.numericText())
                 }
@@ -289,7 +399,7 @@ struct LedgerHomeView: View {
                     Text("本月收入")
                         .font(.caption)
                         .foregroundStyle(Color.secondary)
-                    Text(MoneyFormat.yuan(fromCents: incomeCents))
+                    Text(MoneyFormat.display(incomeCents, hidden: hideAmounts))
                         .font(.headline.weight(.semibold).monospacedDigit())
                         .foregroundStyle(Color.green)
                         .contentTransition(.numericText())
@@ -299,7 +409,7 @@ struct LedgerHomeView: View {
             if pageScope == .family {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text("家庭月预算 \(MoneyFormat.yuan(fromCents: viewModel.familyBudgetCents))")
+                        Text("家庭月预算 \(MoneyFormat.display(viewModel.familyBudgetCents, hidden: hideAmounts))")
                             .font(.caption2)
                             .foregroundStyle(Color.secondary)
                         Spacer()
@@ -340,8 +450,10 @@ struct LedgerHomeView: View {
 private struct TransactionRow: View {
     let tx: TransactionRecord
     var showLedgerPrefix: Bool = false
+    var hideAmounts: Bool = false
 
     private var amountText: String {
+        if hideAmounts { return "¥****" }
         switch tx.type {
         case .expense: return "-\(tx.formattedAmount)"
         case .transfer: return "⇄ \(tx.formattedAmount)"

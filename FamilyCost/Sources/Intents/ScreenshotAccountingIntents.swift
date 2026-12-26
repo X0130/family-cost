@@ -139,6 +139,7 @@ private func persistSilently(parsed: ParsedBill) async throws -> String {
     if isDuplicate {
         return "已去重：\(saved.merchant) \(saved.formattedAmount)"
     }
+    AutoNotifyPreference.postRecordedBanner(merchant: saved.merchant, amountCents: saved.amountCents, type: saved.type)
     let ledgerName = saved.ledgerId == DatabaseManager.familyLedgerID ? "家庭账本" : "个人账本"
     return "已记账：\(saved.merchant) \(saved.formattedAmount) -> \(ledgerName)"
 }

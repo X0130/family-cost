@@ -24,6 +24,8 @@
     <false/>
     <key>CKSharingSupported</key>
     <true/>
+    <key>NSFaceIDUsageDescription</key>
+    <string>使用面容 ID 保护你的个人与家庭账本隐私。</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>用于在同一网络下与配偶的 iPhone 实时同步家庭共同账本和共享账户余额。</string>
     <key>NSBonjourServices</key>

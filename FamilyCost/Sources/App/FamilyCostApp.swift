@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct FamilyCostApp: App {
     @StateObject private var viewModel = AppViewModel()
+    @StateObject private var lockManager = AppLockManager.shared
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -10,9 +11,42 @@ struct FamilyCostApp: App {
             if let failure = DatabaseManager.shared.startupError {
                 RecoveryScreen(failure: failure)
             } else {
-                ContentView()
-                .environmentObject(viewModel)
+                ZStack {
+                    ContentView()
+                        .environmentObject(viewModel)
+                        .blur(radius: lockManager.isLocked ? 18 : 0)
+                        .allowsHitTesting(!lockManager.isLocked)
+
+                    if lockManager.isLocked {
+                        VStack(spacing: 18) {
+                            Image(systemName: "faceid")
+                                .font(.system(size: 52, weight: .light))
+                                .foregroundStyle(Color.teal)
+                            Text("FamilyCost 已锁定")
+                                .font(.title3.weight(.semibold))
+                            if let err = lockManager.authErrorText {
+                                Text(err)
+                                    .font(.caption)
+                                    .foregroundStyle(Color.secondary)
+                                    .multilineTextAlignment(.center)
+                                    .padding(.horizontal, 32)
+                            }
+                            Button("使用面容 ID 解锁") {
+                                lockManager.unlock()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.teal)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(.ultraThinMaterial)
+                        .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.2), value: lockManager.isLocked)
                 .task {
+                    if lockManager.isLocked {
+                        lockManager.unlock()
+                    }
                     let mode = RemoteCloudSyncManager.shared.loadConfig().syncMode
                     RemoteCloudSyncManager.shared.applyTransportLifecycle(for: mode)
                     await CloudKitSyncManager.shared.start()
@@ -21,7 +55,12 @@ struct FamilyCostApp: App {
                     viewModel.startForegroundAutoSync()
                 }
                 .onChange(of: scenePhase) { _, newPhase in
-                    if newPhase == .active {
+                    if newPhase == .background {
+                        lockManager.lockIfEnabled()
+                    } else if newPhase == .active {
+                        if lockManager.isLocked {
+                            lockManager.unlock()
+                        }
                         let mode = RemoteCloudSyncManager.shared.loadConfig().syncMode
                         RemoteCloudSyncManager.shared.applyTransportLifecycle(for: mode)
                         Task {

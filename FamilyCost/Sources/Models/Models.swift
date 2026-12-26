@@ -457,6 +457,10 @@ enum MoneyFormat {
         }
         return signed && cents > 0 ? "+¥\(formatted)" : "¥\(formatted)"
     }
+
+    static func display(_ cents: Int, hidden: Bool, signed: Bool = false) -> String {
+        hidden ? "¥****" : yuan(fromCents: cents, signed: signed)
+    }
 }
 
 struct FamilySyncPacket: Codable {

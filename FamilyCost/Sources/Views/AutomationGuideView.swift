@@ -40,6 +40,10 @@ struct AutomationGuideView: View {
     @State private var csvReportMessage: String?
     @State private var showShortcutWizard: Bool = false
 
+    @AppStorage("fc_hide_amounts") private var hideAmounts: Bool = false
+    @State private var faceIDEnabled: Bool = AppLockManager.shared.isLockEnabled
+    @State private var autoNotifyEnabled: Bool = AutoNotifyPreference.isEnabled
+    @State private var notifyHint: String?
     @AppStorage("shortcut_icloud_link") private var savedShortcutURL: String = "https://www.icloud.com/shortcuts/a3aedddf07dd46398c426a7e22ebbb09"
     @AppStorage("shortcut_sms_icloud_link") private var savedSMSShortcutURL: String = "https://www.icloud.com/shortcuts/3f7d0ea6150b4964b0e98fcd76bb50c4"
 
@@ -88,6 +92,34 @@ struct AutomationGuideView: View {
                     .tint(.teal)
                 } header: {
                     Text("我的家庭")
+                }
+
+                // 1.5 Privacy & Lightweight Auto-Record Notification
+                Section("隐私与提醒") {
+                    Toggle("面容 ID 解锁保护", isOn: $faceIDEnabled)
+                        .onChange(of: faceIDEnabled) { _, newValue in
+                            AppLockManager.shared.isLockEnabled = newValue
+                        }
+
+                    Toggle("隐藏页面金额（¥****）", isOn: $hideAmounts)
+
+                    Toggle("短信自动入账轻量通知", isOn: $autoNotifyEnabled)
+                        .onChange(of: autoNotifyEnabled) { _, newValue in
+                            AutoNotifyPreference.requestPermissionAndEnable(newValue) { granted in
+                                autoNotifyEnabled = granted
+                                notifyHint = newValue && !granted ? "请在系统设置 -> 通知 -> FamilyCost 中允许通知" : nil
+                            }
+                        }
+
+                    if let notifyHint {
+                        Text(notifyHint)
+                            .font(.caption)
+                            .foregroundStyle(Color.orange)
+                    } else {
+                        Text("开启通知后，后台静默记账完成会弹出简短横幅（仅含商户与金额，绝不显示卡号或余额）。")
+                            .font(.caption2)
+                            .foregroundStyle(Color.secondary)
+                    }
                 }
 
                 // 2. Built-in One-Tap Apple Shortcuts Installer & Self-Check

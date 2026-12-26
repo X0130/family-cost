@@ -2,6 +2,7 @@ import SwiftUI
 
 struct StatsView: View {
     @EnvironmentObject private var viewModel: AppViewModel
+    @AppStorage("fc_hide_amounts") private var hideAmounts = false
     @State private var showAddRecurring = false
     @State private var recordedToast: String?
 
@@ -29,12 +30,12 @@ struct StatsView: View {
                         HStack(spacing: 12) {
                             metricChip(
                                 title: "每月躺着固定花",
-                                value: MoneyFormat.yuan(fromCents: insight.fixedMonthlyCents),
+                                value: MoneyFormat.display(insight.fixedMonthlyCents, hidden: hideAmounts),
                                 tint: Color.orange
                             )
                             metricChip(
                                 title: "剩余日均可用",
-                                value: MoneyFormat.yuan(fromCents: insight.dailyRemainingCents),
+                                value: MoneyFormat.display(insight.dailyRemainingCents, hidden: hideAmounts),
                                 tint: Color.teal
                             )
                         }
@@ -142,7 +143,7 @@ struct StatsView: View {
                                     .foregroundStyle(Color.teal)
                                 Spacer()
                                 VStack(alignment: .trailing, spacing: 2) {
-                                    Text(MoneyFormat.yuan(fromCents: item.totalExpenseCents))
+                                    Text(MoneyFormat.display(item.totalExpenseCents, hidden: hideAmounts))
                                         .font(.subheadline.weight(.semibold).monospacedDigit())
                                     Text("共 \(item.count) 笔")
                                         .font(.caption2)
@@ -165,7 +166,7 @@ struct StatsView: View {
                                     Label(item.category.name, systemImage: item.category.symbol)
                                         .font(.subheadline)
                                     Spacer()
-                                    Text(MoneyFormat.yuan(fromCents: item.cents))
+                                    Text(MoneyFormat.display(item.cents, hidden: hideAmounts))
                                         .font(.subheadline.weight(.semibold).monospacedDigit())
                                 }
                                 ProgressView(value: item.ratio)
@@ -182,7 +183,7 @@ struct StatsView: View {
                         HStack {
                             Text(item.name)
                             Spacer()
-                            Text(MoneyFormat.yuan(fromCents: item.cents))
+                            Text(MoneyFormat.display(item.cents, hidden: hideAmounts))
                                 .font(.subheadline.weight(.semibold).monospacedDigit())
                         }
                     }
