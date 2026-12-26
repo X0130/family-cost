@@ -141,6 +141,7 @@ struct AccountsView: View {
                     }
                 }
             }
+            .contentMargins(.bottom, 108, for: .scrollContent)
             .navigationTitle("账户")
             .navigationBarTitleDisplayMode(.inline)
             .ledgerAlert(viewModel)

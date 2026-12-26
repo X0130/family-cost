@@ -255,6 +255,7 @@ struct AutomationGuideView: View {
                     }
                 }
             }
+            .contentMargins(.bottom, 108, for: .scrollContent)
             .navigationTitle("我的")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showShortcutWizard) {
@@ -399,17 +400,27 @@ private struct CloudSyncSettingsView: View {
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled()
                 } else {
-                    SecureField("NAS HTTPS 地址（已隐藏）", text: $endpointURL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-
-                    SecureField("API Key（已隐藏）", text: $apiKey)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-
-                    SecureField("家庭同步口令（已隐藏）", text: $familyCode)
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled()
+                    HStack {
+                        Text("NAS 地址")
+                            .foregroundStyle(Color.secondary)
+                        Spacer()
+                        Text(endpointURL.isEmpty ? "未填写" : "••••••••")
+                            .foregroundStyle(Color.secondary)
+                    }
+                    HStack {
+                        Text("API Key")
+                            .foregroundStyle(Color.secondary)
+                        Spacer()
+                        Text(apiKey.isEmpty ? "未填写" : "••••••••")
+                            .foregroundStyle(Color.secondary)
+                    }
+                    HStack {
+                        Text("家庭口令")
+                            .foregroundStyle(Color.secondary)
+                        Spacer()
+                        Text(familyCode.isEmpty ? "未填写" : "••••••••")
+                            .foregroundStyle(Color.secondary)
+                    }
                 }
 
                 Toggle("显示明文配置信息", isOn: $revealSecrets)
@@ -485,8 +496,26 @@ private struct CloudSyncSettingsView: View {
                 .tint(.teal)
             }
         }
+        .contentMargins(.bottom, 120, for: .scrollContent)
         .navigationTitle("云同步配置")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") {
+                    viewModel.updateMemberName(nameInput)
+                    let cfg = RemoteSyncConfig(
+                        syncMode: syncMode,
+                        provider: provider,
+                        endpointURL: endpointURL,
+                        apiKey: apiKey,
+                        familyCode: familyCode
+                    )
+                    viewModel.saveRemoteConfigAndSync(cfg)
+                    dismiss()
+                }
+                .fontWeight(.semibold)
+            }
+        }
         .onAppear {
             nameInput = viewModel.memberName
             let cfg = RemoteCloudSyncManager.shared.loadConfig()

@@ -1,21 +1,89 @@
 import CryptoKit
 import Foundation
+import Security
 
 enum SyncTransportMode: String, CaseIterable, Identifiable {
-    case hybrid = "NAS + 同 Wi-Fi 双模（推荐）"
-    case nasCloud = "仅 NAS / 4G/5G 云同步"
-    case localWifi = "仅同 Wi-Fi / 局域网自动同步"
+    case hybrid = "双模（推荐）"
+    case nasCloud = "仅 NAS"
+    case localWifi = "仅同 Wi-Fi"
 
     var id: String { rawValue }
     var usesNAS: Bool { self == .nasCloud || self == .hybrid }
     var usesLocalWifi: Bool { self == .localWifi || self == .hybrid }
+
+    static func parse(_ raw: String?) -> SyncTransportMode {
+        guard let raw else { return .hybrid }
+        if let exact = SyncTransportMode(rawValue: raw) { return exact }
+        if raw.contains("仅 NAS") { return .nasCloud }
+        if raw.contains("Wi-Fi") && raw.contains("仅") { return .localWifi }
+        return .hybrid
+    }
 }
 
 enum RemoteSyncProvider: String, CaseIterable, Identifiable {
-    case customHTTP = "自建 NAS / 自定义 HTTPS"
-    case supabase = "Supabase 免费云"
+    case customHTTP = "自建 NAS"
+    case supabase = "Supabase"
 
     var id: String { rawValue }
+
+    static func parse(_ raw: String?) -> RemoteSyncProvider {
+        guard let raw else { return .customHTTP }
+        if let exact = RemoteSyncProvider(rawValue: raw) { return exact }
+        return raw.lowercased().contains("supabase") ? .supabase : .customHTTP
+    }
+}
+
+/// Persists cloud sync configuration in iOS Keychain so IPA updates and reinstalls
+/// with the same Apple ID never force the user to re-enter NAS URL / API Key / Family Code.
+private enum KeychainSyncConfigStore {
+    private static let service = "com.familycost.sync.config.v1"
+    private static let account = "default"
+
+    struct Payload: Codable {
+        let syncMode: String
+        let provider: String
+        let endpointURL: String
+        let apiKey: String
+        let familyCode: String
+        let memberName: String
+    }
+
+    static func save(_ payload: Payload) {
+        guard let data = try? JSONEncoder().encode(payload) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+        ]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            var addQuery = query
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            SecItemAdd(addQuery as CFDictionary, nil)
+        }
+    }
+
+    static func load() -> Payload? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data,
+              let payload = try? JSONDecoder().decode(Payload.self, from: data) else {
+            return nil
+        }
+        return payload
+    }
 }
 
 struct RemoteSyncConfig {
@@ -65,25 +133,59 @@ actor RemoteCloudSyncManager {
 
     nonisolated func loadConfig() -> RemoteSyncConfig {
         let store = UserDefaults(suiteName: DatabaseManager.appGroupID) ?? .standard
-        let rawMode = store.string(forKey: Self.kSyncMode) ?? SyncTransportMode.hybrid.rawValue
-        let syncMode = SyncTransportMode(rawValue: rawMode) ?? .hybrid
-        let rawProvider = store.string(forKey: Self.kProvider) ?? RemoteSyncProvider.customHTTP.rawValue
-        let provider = RemoteSyncProvider(rawValue: rawProvider) ?? .customHTTP
+        var endpoint = store.string(forKey: Self.kEndpoint) ?? ""
+        var apiKey = store.string(forKey: Self.kApiKey) ?? ""
+        var familyCode = store.string(forKey: Self.kFamilyCode) ?? ""
+        var syncMode = SyncTransportMode.parse(store.string(forKey: Self.kSyncMode))
+        var provider = RemoteSyncProvider.parse(store.string(forKey: Self.kProvider))
+
+        // Auto-restore from iOS Keychain if UserDefaults was cleared by a fresh install / update
+        if endpoint.isEmpty && familyCode.isEmpty, let saved = KeychainSyncConfigStore.load() {
+            syncMode = SyncTransportMode.parse(saved.syncMode)
+            provider = RemoteSyncProvider.parse(saved.provider)
+            endpoint = saved.endpointURL
+            apiKey = saved.apiKey
+            familyCode = saved.familyCode
+            store.set(syncMode.rawValue, forKey: Self.kSyncMode)
+            store.set(provider.rawValue, forKey: Self.kProvider)
+            store.set(endpoint, forKey: Self.kEndpoint)
+            store.set(apiKey, forKey: Self.kApiKey)
+            store.set(familyCode, forKey: Self.kFamilyCode)
+            if !saved.memberName.isEmpty && DatabaseManager.shared.currentMemberName == "我" {
+                DatabaseManager.shared.currentMemberName = saved.memberName
+            }
+        }
+
         return RemoteSyncConfig(
             syncMode: syncMode,
             provider: provider,
-            endpointURL: store.string(forKey: Self.kEndpoint) ?? "",
-            apiKey: store.string(forKey: Self.kApiKey) ?? "",
-            familyCode: store.string(forKey: Self.kFamilyCode) ?? ""
+            endpointURL: endpoint,
+            apiKey: apiKey,
+            familyCode: familyCode
         )
     }
 
     func saveConfig(_ config: RemoteSyncConfig) {
+        let cleanEndpoint = config.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanKey = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCode = config.familyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+
         defaults.set(config.syncMode.rawValue, forKey: Self.kSyncMode)
         defaults.set(config.provider.rawValue, forKey: Self.kProvider)
-        defaults.set(config.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.kEndpoint)
-        defaults.set(config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Self.kApiKey)
-        defaults.set(config.familyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(), forKey: Self.kFamilyCode)
+        defaults.set(cleanEndpoint, forKey: Self.kEndpoint)
+        defaults.set(cleanKey, forKey: Self.kApiKey)
+        defaults.set(cleanCode, forKey: Self.kFamilyCode)
+
+        KeychainSyncConfigStore.save(
+            KeychainSyncConfigStore.Payload(
+                syncMode: config.syncMode.rawValue,
+                provider: config.provider.rawValue,
+                endpointURL: cleanEndpoint,
+                apiKey: cleanKey,
+                familyCode: cleanCode,
+                memberName: DatabaseManager.shared.currentMemberName
+            )
+        )
         applyTransportLifecycle(for: config.syncMode)
     }
 

@@ -24,7 +24,7 @@ struct LedgerHomeView: View {
                     undoToastBar(message: toast)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                         .padding(.horizontal, 16)
-                        .padding(.bottom, 12)
+                        .padding(.bottom, 92)
                 }
             }
             .background(Color(.systemGroupedBackground))
@@ -164,6 +164,7 @@ struct LedgerHomeView: View {
                 }
             }
         }
+        .contentMargins(.bottom, 108, for: .scrollContent)
         .background(Color(.systemGroupedBackground))
         .refreshable {
             await viewModel.refreshFromCloud()
@@ -612,283 +613,153 @@ private struct EditTransactionSheet: View {
 }
 
 struct QuickAddTransactionSheet: View {
-    private enum InputField {
-        case note
-        case merchant
-    }
-
     @EnvironmentObject private var viewModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
 
     let initialScope: ViewScope
     let onSaved: () -> Void
 
-    @State private var merchant = ""
-    @State private var note = ""
-    @State private var eventTag = ""
     @State private var amountString = ""
     @State private var type: TransactionType = .expense
     @State private var categoryId = "groceries"
     @State private var isFamily = true
     @State private var selectedAccountId: String = "acc_shared_pot"
+    @State private var note = ""
+    @State private var merchant = ""
+    @State private var eventTag = ""
     @State private var targetId = ""
     @State private var feeText = ""
     @State private var date = Date()
     @State private var refundId = ""
     @State private var originals: [TransactionRecord] = []
-    private var ledger: String { isFamily ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID }
-    @State private var keypadTick = 0
-    @State private var showExtraFields = false
-    @FocusState private var focusedField: InputField?
+    @State private var showMoreOptions = false
+    @FocusState private var amountFocused: Bool
 
-    private let catColumns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
-    private let padRows = [
-        ["7", "8", "9"],
-        ["4", "5", "6"],
-        ["1", "2", "3"],
-        [".", "0", "⌫"]
-    ]
+    private var ledger: String { isFamily ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID }
 
     private var parsedYuan: Double {
         Double(MoneyFormat.parse(amountString) ?? 0) / 100
     }
 
+    private var availableCategories: [BillCategory] {
+        BillCategory.all.filter { type == .refund ? $0.type == .expense : $0.type == type }
+    }
+
     var body: some View {
         NavigationStack {
-            ScrollView { VStack(spacing: 10) {
-                HStack(spacing: 10) {
-                    Picker("类型", selection: $type) {
-                        Text("支出").tag(TransactionType.expense)
-                        Text("收入").tag(TransactionType.income)
-                        Text("退款").tag(TransactionType.refund)
-                        Text("转账").tag(TransactionType.transfer)
-                    }
-                    .pickerStyle(.segmented)
-
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) {
-                            isFamily.toggle()
+            List {
+                // Apple Cash minimalist hero section
+                Section {
+                    VStack(spacing: 16) {
+                        Picker("类型", selection: $type) {
+                            Text("支出").tag(TransactionType.expense)
+                            Text("收入").tag(TransactionType.income)
+                            Text("退款").tag(TransactionType.refund)
+                            Text("转账").tag(TransactionType.transfer)
                         }
-                        keypadTick += 1
-                    } label: {
-                        Text(isFamily ? "家庭账本" : "个人账本")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(
-                                (isFamily ? Color.teal : Color.gray).opacity(0.16),
-                                in: RoundedRectangle(cornerRadius: 8)
-                            )
-                            .foregroundStyle(isFamily ? Color.teal : Color.secondary)
+                        .pickerStyle(.segmented)
+
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text("¥")
+                                .font(.system(size: 32, weight: .bold, design: .rounded))
+                                .foregroundStyle(Color.secondary)
+                            TextField("0.00", text: $amountString)
+                                .font(.system(size: 46, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(type == .expense ? Color.primary : Color.teal)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.center)
+                                .focused($amountFocused)
+                                .frame(minWidth: 120, maxWidth: 240)
+                        }
+                        .padding(.vertical, 6)
                     }
-                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity)
                 }
-                .padding(.horizontal)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
 
-                Text("¥\(amountString.isEmpty ? "0.00" : amountString)")
-                    .font(.system(size: 34, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(type == .expense ? Color.primary : Color.green)
-                    .contentTransition(.numericText())
-                    .animation(.snappy(duration: 0.16), value: amountString)
-                    .onTapGesture {
-                        focusedField = nil
+                // Core 3 clean native iOS rows
+                Section {
+                    Picker("账本", selection: $isFamily) {
+                        Text("家庭").tag(true)
+                        Text("个人").tag(false)
                     }
 
-                VStack(spacing: 8) {
-                    HStack(spacing: 8) {
-                        TextField("添加备注...", text: $note)
-                            .font(.subheadline)
-                            .focused($focusedField, equals: .note)
-                            .submitLabel(.done)
-                            .onSubmit { focusedField = nil }
-
-                        Button(showExtraFields ? "收起" : "更多") {
-                            withAnimation(.snappy(duration: 0.2)) {
-                                showExtraFields.toggle()
+                    if type != .transfer && !(type == .refund && !refundId.isEmpty) {
+                        Picker("分类", selection: $categoryId) {
+                            ForEach(availableCategories) { cat in
+                                Label(cat.name, systemImage: cat.symbol).tag(cat.id)
                             }
                         }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Color.secondary)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
 
-                    if showExtraFields {
-                        TextField("商户名称（可选）", text: $merchant)
-                            .font(.subheadline)
-                            .focused($focusedField, equals: .merchant)
-                            .submitLabel(.done)
-                            .onSubmit { focusedField = nil }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
-                            .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
-                    }
-                }
-                .padding(.horizontal)
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
+                    Picker(type == .transfer ? "转出账户" : "账户", selection: $selectedAccountId) {
                         ForEach(viewModel.accountSummaries) { item in
-                            let active = selectedAccountId == item.account.id
-                            Button {
-                                focusedField = nil
-                                withAnimation(.snappy(duration: 0.2)) {
-                                    selectedAccountId = item.account.id
-                                    isFamily = item.account.scope == .shared
-                                }
-                                keypadTick += 1
-                            } label: {
-                                Text(item.account.name)
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        active ? Color.teal : Color(.secondarySystemFill),
-                                        in: RoundedRectangle(cornerRadius: 7)
-                                    )
-                                    .foregroundStyle(active ? Color.white : Color.primary)
-                            }
-                            .buttonStyle(.plain)
+                            Text(item.account.name).tag(item.account.id)
                         }
                     }
-                    .padding(.horizontal)
-                }
+                    .onChange(of: selectedAccountId) { _, newId in
+                        if let acc = viewModel.accountSummaries.first(where: { $0.account.id == newId })?.account {
+                            isFamily = (acc.scope == .shared)
+                        }
+                        if type == .transfer { targetId = "" }
+                    }
 
-                DatePicker("交易时间", selection: $date, in: ...Date()).font(.caption).padding(.horizontal)
-                if type == .transfer {
-                    HStack {
-                        Picker("转入", selection: $targetId) {
-                            Text("选择转入账户").tag("")
+                    if type == .transfer {
+                        Picker("转入账户", selection: $targetId) {
+                            Text("请选择").tag("")
                             ForEach(viewModel.accountSummaries.filter { $0.account.id != selectedAccountId }) { item in
                                 Text(item.account.name).tag(item.account.id)
                             }
                         }
-                        TextField("手续费（元）", text: $feeText).keyboardType(.decimalPad)
-                    }.padding(.horizontal)
-                    .onChange(of: selectedAccountId) { _, _ in targetId = "" }
-                } else if type == .refund {
-                    Picker("关联原消费", selection: $refundId) {
-                        Text("未关联退款").tag("")
-                        ForEach(originals) { item in
-                            Text("\(item.occurredDate.formatted(date: .numeric, time: .omitted)) · \(item.merchant) · \(item.formattedAmount)").tag(item.id)
+                        HStack {
+                            Text("手续费")
+                                .foregroundStyle(Color.secondary)
+                            TextField("0.00（可选）", text: $feeText)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
                         }
-                    }.task(id: ledger) {
-                        refundId = ""
-                        do { originals = try DatabaseManager.shared.expenses(ledger: ledger) }
-                        catch { viewModel.problem = error.localizedDescription }
-                    }
-                }
-                if showExtraFields {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(BillCategory.presetEventTags, id: \.self) { tag in
-                            let active = eventTag == tag
-                            Button {
-                                focusedField = nil
-                                eventTag = active ? "" : tag
-                                keypadTick += 1
-                            } label: {
-                                Text("#\(tag)")
-                                    .font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .background(
-                                        active ? Color.orange : Color(.secondarySystemFill),
-                                        in: RoundedRectangle(cornerRadius: 6)
-                                    )
-                                    .foregroundStyle(active ? Color.white : Color.secondary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal)
-                }
-                }
-
-                LazyVGrid(columns: catColumns, spacing: 8) {
-                    ForEach(BillCategory.all.filter { $0.type == type || (type == .refund && $0.id == "refund") }) { cat in
-                        let active = categoryId == cat.id
-                        Button {
-                            focusedField = nil
-                            withAnimation(.snappy(duration: 0.18)) {
-                                categoryId = cat.id
-                            }
-                            keypadTick += 1
-                        } label: {
-                            VStack(spacing: 4) {
-                                Image(systemName: cat.symbol)
-                                    .font(.subheadline)
-                                Text(cat.name)
-                                    .font(.caption2.weight(.medium))
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
-                            .background(
-                                active ? Color.teal.opacity(0.16) : Color(.secondarySystemFill),
-                                in: RoundedRectangle(cornerRadius: 8)
-                            )
-                            .foregroundStyle(active ? Color.teal : Color.primary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal)
-
-                Spacer(minLength: 2)
-
-                if focusedField == nil {
-                    VStack(spacing: 7) {
-                        ForEach(padRows, id: \.self) { row in
-                            HStack(spacing: 7) {
-                                ForEach(row, id: \.self) { key in
-                                    Button {
-                                        handleKey(key)
-                                        keypadTick += 1
-                                    } label: {
-                                        Text(key)
-                                            .font(.title3.weight(.semibold).monospacedDigit())
-                                            .frame(maxWidth: .infinity, minHeight: 42)
-                                            .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 8))
-                                            .foregroundStyle(Color.primary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
+                    } else if type == .refund {
+                        Picker("关联原消费", selection: $refundId) {
+                            Text("不关联原单").tag("")
+                            ForEach(originals) { item in
+                                Text("\(item.occurredDate.formatted(date: .numeric, time: .omitted)) · \(item.merchant) · \(item.formattedAmount)").tag(item.id)
                             }
                         }
-
-                        Button {
-                            commitSave()
-                        } label: {
-                            Text("完成记账")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity, minHeight: 44)
+                        .task(id: ledger) {
+                            refundId = ""
+                            do { originals = try DatabaseManager.shared.expenses(ledger: ledger) }
+                            catch { viewModel.problem = error.localizedDescription }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.teal)
-                        .disabled(parsedYuan <= 0)
                     }
-                    .padding(.horizontal)
-                    .padding(.bottom, 10)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                } else {
-                    Button {
-                        focusedField = nil
-                    } label: {
-                        Text("收起文字键盘 · 输入金额")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 40)
+                }
+
+                // Clean single remark field
+                Section("备注") {
+                    TextField("添加备注...", text: $note)
+                }
+
+                // Optional fields neatly collapsed
+                Section {
+                    DisclosureGroup("更多选项", isExpanded: $showMoreOptions) {
+                        HStack {
+                            Text("商户")
+                                .foregroundStyle(Color.secondary)
+                            TextField("可选（默认用分类名）", text: $merchant)
+                                .multilineTextAlignment(.trailing)
+                        }
+                        DatePicker("交易时间", selection: $date, in: ...Date())
+                        Picker("专项标签", selection: $eventTag) {
+                            Text("无").tag("")
+                            ForEach(BillCategory.presetEventTags, id: \.self) { tag in
+                                Text("#\(tag)").tag(tag)
+                            }
+                        }
                     }
-                    .buttonStyle(.bordered)
-                    .tint(.teal)
-                    .padding(.horizontal)
-                    .padding(.bottom, 8)
                 }
             }
-            }
-            .animation(.snappy(duration: 0.22), value: focusedField)
-            .padding(.top, 8)
-            .navigationTitle("快捷记一笔")
+            .listStyle(.insetGrouped)
+            .navigationTitle("记一笔")
             .navigationBarTitleDisplayMode(.inline)
             .ledgerAlert(viewModel)
             .toolbar {
@@ -896,21 +767,28 @@ struct QuickAddTransactionSheet: View {
                     Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
+                    Button("完成") {
                         commitSave()
                     }
+                    .fontWeight(.semibold)
                     .disabled(parsedYuan <= 0)
                 }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("收起键盘") { amountFocused = false }
+                }
             }
-            .sensoryFeedback(.selection, trigger: keypadTick)
             .onAppear {
                 isFamily = (initialScope != .personal)
                 if let match = viewModel.accountSummaries.first(where: { $0.account.scope == (isFamily ? .shared : .private) }) {
                     selectedAccountId = match.account.id
                 }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    amountFocused = true
+                }
             }
             .onChange(of: type) { _, newType in
-                if let first = BillCategory.all.first(where: { $0.type == newType }) {
+                if let first = BillCategory.all.first(where: { newType == .refund ? $0.type == .expense : $0.type == newType }) {
                     categoryId = first.id
                 }
             }
@@ -920,11 +798,9 @@ struct QuickAddTransactionSheet: View {
     private func commitSave() {
         guard parsedYuan > 0 else { return }
         let acc = viewModel.accountSummaries.first(where: { $0.account.id == selectedAccountId })?.account
-        guard let acc else { viewModel.problem = "请选择付款账户"; return }
-        guard let fee = MoneyFormat.parse(type == .transfer && !feeText.isEmpty ? feeText : "0") else {
-            viewModel.problem = "手续费最多保留两位小数"; return
-        }
-        guard viewModel.addManualTransaction(
+        let fee = feeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : (MoneyFormat.parse(feeText) ?? -1)
+        if fee < 0 { viewModel.problem = "请填写有效手续费"; return }
+        if viewModel.addManualTransaction(
             merchant: merchant,
             note: note,
             eventTag: eventTag,
@@ -933,32 +809,16 @@ struct QuickAddTransactionSheet: View {
             categoryId: categoryId,
             ledgerId: isFamily ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID,
             account: acc,
-            target: type == .transfer && !targetId.isEmpty ? targetId : nil,
-            fee: fee, refundOf: refundId.isEmpty ? nil : refundId, date: date
-        ) else { return }
-        onSaved()
-        dismiss()
-    }
-
-    private func handleKey(_ key: String) {
-        if key == "⌫" {
-            if !amountString.isEmpty { amountString.removeLast() }
-            return
+            target: targetId.isEmpty ? nil : targetId,
+            fee: fee,
+            refundOf: refundId.isEmpty ? nil : refundId,
+            date: date
+        ) {
+            onSaved()
+            dismiss()
         }
-        if key == "." {
-            if amountString.contains(".") { return }
-            amountString = amountString.isEmpty ? "0." : amountString + "."
-            return
-        }
-        if let dotIdx = amountString.firstIndex(of: ".") {
-            let decimals = amountString.distance(from: dotIdx, to: amountString.endIndex) - 1
-            if decimals >= 2 { return }
-        }
-        if amountString.count >= 9 { return }
-        amountString = (amountString == "0") ? key : amountString + key
     }
 }
-
 
 private struct PendingReviewSheet: View {
     @EnvironmentObject private var viewModel: AppViewModel

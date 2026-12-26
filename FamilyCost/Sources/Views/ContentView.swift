@@ -18,22 +18,22 @@ struct ContentView: View {
     private let accentColor = Color(red: 0.06, green: 0.46, blue: 0.43)
 
     var body: some View {
-        TabView(selection: $selectedTab) {
-            LedgerHomeView()
-                .tag(AppTab.bills)
+        ZStack(alignment: .bottom) {
+            TabView(selection: $selectedTab) {
+                LedgerHomeView()
+                    .tag(AppTab.bills)
 
-            AccountsView()
-                .tag(AppTab.accounts)
+                AccountsView()
+                    .tag(AppTab.accounts)
 
-            StatsView()
-                .tag(AppTab.stats)
+                StatsView()
+                    .tag(AppTab.stats)
 
-            AutomationGuideView()
-                .tag(AppTab.my)
-        }
-        .tabViewStyle(.page(indexDisplayMode: .never))
-        .ignoresSafeArea(.container, edges: .bottom)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+                AutomationGuideView()
+                    .tag(AppTab.my)
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+
             floatingTabBar
         }
         .ledgerAlert(viewModel)

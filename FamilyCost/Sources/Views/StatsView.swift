@@ -188,6 +188,7 @@ struct StatsView: View {
                     }
                 }
             }
+            .contentMargins(.bottom, 108, for: .scrollContent)
             .navigationTitle("统计")
             .navigationBarTitleDisplayMode(.inline)
             .ledgerAlert(viewModel)
