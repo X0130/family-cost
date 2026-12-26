@@ -5,7 +5,7 @@
   "sourceURL": "https://raw.githubusercontent.com/X0130/family-cost/main/source.json",
   "apps": [
     {
-      "name": "家账",
+      "name": "FamilyCost",
       "bundleIdentifier": "com.familycost.verify",
       "developerName": "X0130",
       "subtitle": "夫妻家庭合并管账 · 极空间 NAS 私有云同步",

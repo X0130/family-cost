@@ -106,7 +106,7 @@ actor RemoteAIClassifier {
             if let cat = decoded.category,
                cat != "other_expense",
                Self.allowedExpenseCategories.contains(cat) {
-                return (cat, "已通过极空间脱敏 AI 识别为「\(BillCategory.find(cat).name)」")
+                return (cat, "已通过通义千问脱敏 AI 识别为「\(BillCategory.find(cat).name)」")
             }
             return (nil, "AI 未给出更细分类，保持本地结果")
         } catch {

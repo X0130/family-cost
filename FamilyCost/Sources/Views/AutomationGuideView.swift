@@ -266,7 +266,7 @@ struct AutomationGuideView: View {
                 isPresented: $showExporter,
                 document: exportDocument,
                 contentType: .json,
-                defaultFilename: "家账完整备份"
+                defaultFilename: "FamilyCost完整备份"
             ) { result in
                 switch result {
                 case .success:
@@ -419,14 +419,14 @@ private struct CloudSyncSettingsView: View {
             }
 
             Section {
-                Toggle("陌生商户脱敏 AI 自动分类", isOn: $aiEnabled)
+                Toggle("通义千问 AI 脱敏自动分类", isOn: $aiEnabled)
                     .onChange(of: aiEnabled) { _, newValue in
                         RemoteAIClassifier.isEnabled = newValue
                     }
                 Text("本地规则先 0 秒直接入账；仅对未命中的陌生商户发送「商户名 + 支付渠道」到你家极空间 /v1/ai/classify，绝不上传金额、卡号、余额或短信原文。")
                     .font(.caption)
                     .foregroundStyle(Color.secondary)
-                Button("测试极空间 AI 分类（样例：途虎养车）") {
+                Button("测试通义千问 AI 分类（样例：途虎养车）") {
                     aiTestStatus = "正在请求极空间 /v1/ai/classify..."
                     Task {
                         let (_, detail) = await RemoteAIClassifier.shared.classifyMerchant(merchant: "途虎养车", channel: "微信支付")
@@ -440,7 +440,7 @@ private struct CloudSyncSettingsView: View {
                         .foregroundStyle(Color.teal)
                 }
             } header: {
-                Text("AI 智能分类（可随时关闭）")
+                Text("通义千问 AI 智能分类（可随时关闭）")
             }
 
             Section {
@@ -566,7 +566,7 @@ private struct OneTapShortcutSetupSheet: View {
                             .font(.caption.weight(.semibold))
                         Text("① 打开系统「快捷指令」点 + -> 搜索添加「截屏」")
                             .font(.caption)
-                        Text("② 再搜索添加「家账 · 截屏自动记账」-> 把「支付截图」参数选为上一步的「截屏」")
+                        Text("② 再搜索添加「FamilyCost · 截屏自动记账」-> 把「支付截图」参数选为上一步的「截屏」")
                             .font(.caption)
                         Text("③ 点底部「共享 -> 拷贝 iCloud 链接」贴进下方并保存，另一台手机经 NAS 同步后即可直接点按钮一键装好！")
                             .font(.caption)
@@ -601,7 +601,7 @@ private struct OneTapShortcutSetupSheet: View {
                 }
 
                 Section("招商银行短信无感记账（避坑版 3 步）") {
-                    Text("① 快捷指令 -> 自动化 -> + -> 信息\n② 发件人留空不要填（招行实际号码常为 106980095555），只在「信息包含」填 招商银行 -> 下方务必选「立即运行」\n③ 添加动作「家账 · 银行短信/邮件无感记账」-> 选「快捷指令输入」后再点一下蓝色标签把类型改为「内容」")
+                    Text("① 快捷指令 -> 自动化 -> + -> 信息\n② 发件人留空不要填（招行实际号码常为 106980095555），只在「信息包含」填 招商银行 -> 下方务必选「立即运行」\n③ 添加动作「FamilyCost · 银行短信/邮件无感记账」-> 选「快捷指令输入」后再点一下蓝色标签把类型改为「内容」")
                         .font(.caption)
                         .foregroundStyle(Color.secondary)
                 }

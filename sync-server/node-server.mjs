@@ -10,9 +10,9 @@ const DATA_DIR = path.resolve(process.env.DATA_DIR || "./sync-data");
 const OTA_DIR = path.join(DATA_DIR, "ota");
 const MAX_JSON_BYTES = 5 * 1024 * 1024;
 const MAX_IPA_BYTES = 80 * 1024 * 1024;
-const AI_API_URL = process.env.AI_API_URL || "https://api.deepseek.com/v1/chat/completions";
+const AI_API_URL = process.env.AI_API_URL || "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions";
 const AI_API_KEY = process.env.AI_API_KEY || "";
-const AI_MODEL = process.env.AI_MODEL || "deepseek-chat";
+const AI_MODEL = process.env.AI_MODEL || "qwen-turbo";
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(OTA_DIR, { recursive: true });
@@ -78,7 +78,7 @@ function renderInstallPage(baseUrl, meta, hasIpa) {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-<title>家账 · iPhone 一键安装</title>
+<title>FamilyCost · iPhone 一键安装</title>
 <style>
   * { box-sizing: border-box; }
   body {
@@ -157,8 +157,8 @@ function renderInstallPage(baseUrl, meta, hasIpa) {
 </head>
 <body>
   <div class="card">
-    <div class="logo">家</div>
-    <h1>家账 FamilyCost</h1>
+    <div class="logo">FC</div>
+    <h1>FamilyCost</h1>
     <p class="sub">极空间私有云 · iPhone 在线一键安装与无损更新</p>
     <div class="meta">
       <div><span>当前版本：</span><strong>${escapeXml(versionText)}</strong></div>
@@ -242,7 +242,7 @@ const server = http.createServer((req, res) => {
         <key>kind</key>
         <string>software</string>
         <key>title</key>
-        <string>家账</string>
+        <string>FamilyCost</string>
       </dict>
     </dict>
   </array>

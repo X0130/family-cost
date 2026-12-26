@@ -67,7 +67,7 @@ jobs:
           DISPLAY_NAME=$(plutil -extract CFBundleDisplayName raw Payload/FamilyCost.app/Info.plist)
           echo "Built Trial App -> BundleID=$BUNDLE_ID, DisplayName=$DISPLAY_NAME"
           test "$BUNDLE_ID" = "com.familycost.i4trial"
-          test "$DISPLAY_NAME" = "家账测试"
+          test "$DISPLAY_NAME" = "FamilyCost"
           zip -qr FamilyCost-i4.ipa Payload
 
       - name: Upload Trial IPA Artifact

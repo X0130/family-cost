@@ -29,7 +29,7 @@ struct LedgerHomeView: View {
             }
             .background(Color(.systemGroupedBackground))
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: viewModel.undoToastMessage)
-            .navigationTitle("家账")
+            .navigationTitle("FamilyCost")
             .navigationBarTitleDisplayMode(.inline)
             .ledgerAlert(viewModel)
             .sheet(item: $editingTransaction) { tx in
