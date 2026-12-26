@@ -449,120 +449,73 @@ private struct EditTransactionSheet: View {
     @State private var noteText: String = ""
     @State private var eventTagText: String = ""
     @State private var partnerCommentInput: String = ""
+    @State private var showMoreOptions: Bool = false
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
+    private var availableCategories: [BillCategory] {
+        if tx.refundOf != nil { return [] }
+        return BillCategory.all.filter { tx.type == .refund ? $0.type == .expense : $0.type == tx.type }
+    }
+
+    private var signedAmountText: String {
+        switch tx.type {
+        case .expense: return "-\(tx.formattedAmount)"
+        case .transfer: return "⇄ \(tx.formattedAmount)"
+        case .income, .refund: return "+\(tx.formattedAmount)"
+        }
+    }
+
+    private var formattedTime: String {
+        let f = DateFormatter()
+        f.dateFormat = "M月d日 HH:mm"
+        return f.string(from: tx.occurredDate)
+    }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
+            List {
+                // Apple Wallet minimalist hero header
+                Section {
+                    VStack(spacing: 6) {
+                        Text(signedAmountText)
+                            .font(.system(size: 36, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(tx.type == .expense ? Color.primary : Color.teal)
+                        Text("\(tx.paymentLabel) · \(formattedTime)")
+                            .font(.footnote)
+                            .foregroundStyle(Color.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 0, trailing: 0))
+
+                // Core 3 clean native iOS rows
+                Section {
                     HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(merchantText.isEmpty ? tx.merchant : merchantText)
-                                .font(.headline)
-                            Text(tx.paymentLabel)
-                                .font(.caption)
-                                .foregroundStyle(Color.secondary)
-                        }
-                        Spacer()
-                        Text(tx.formattedAmount)
-                            .font(.title2.weight(.bold).monospacedDigit())
+                        Text("商户")
+                            .foregroundStyle(Color.secondary)
+                        TextField("输入商户或标题", text: $merchantText)
+                            .multilineTextAlignment(.trailing)
                     }
-                    .padding(.horizontal)
 
-                    VStack(spacing: 10) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "storefront")
-                                .foregroundStyle(Color.secondary)
-                                .frame(width: 20)
-                            TextField("商户或账单标题", text: $merchantText)
-                                .font(.subheadline)
-                                .submitLabel(.next)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
-
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "pencil.line")
-                                .foregroundStyle(Color.teal)
-                                .frame(width: 20)
-                                .padding(.top, 2)
-                            TextField("备注：具体干了什么（如：周末买菜、给爸妈买水果）", text: $noteText, axis: .vertical)
-                                .font(.subheadline)
-                                .lineLimit(1...3)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
-                    }
-                    .padding(.horizontal)
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "tag")
-                                .foregroundStyle(Color.orange)
-                                .frame(width: 20)
-                            TextField("家庭专项事件标签（可选，如：房子装修、国庆旅游）", text: $eventTagText)
-                                .font(.subheadline)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
-
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(BillCategory.presetEventTags, id: \.self) { tag in
-                                    let active = eventTagText == tag
-                                    Button {
-                                        eventTagText = active ? "" : tag
-                                    } label: {
-                                        Text("#\(tag)")
-                                            .font(.caption2.weight(.semibold))
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 5)
-                                            .background(
-                                                active ? Color.orange : Color(.secondarySystemFill),
-                                                in: RoundedRectangle(cornerRadius: 6)
-                                            )
-                                            .foregroundStyle(active ? Color.white : Color.primary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
+                    if !availableCategories.isEmpty {
+                        Picker("分类", selection: $selectedCategoryId) {
+                            ForEach(availableCategories) { cat in
+                                Label(cat.name, systemImage: cat.symbol).tag(cat.id)
                             }
                         }
-                    }
-                    .padding(.horizontal)
-
-                    if isFamily {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 8) {
-                                TextField("给另一半留句话（如：辛苦啦、很划算）", text: $partnerCommentInput)
-                                    .font(.caption)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 8)
-                                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 8))
-
-                                Button {
-                                    viewModel.acknowledgeTransaction(tx, comment: partnerCommentInput)
-                                    onChanged()
-                                } label: {
-                                    Label("已阅", systemImage: "hand.thumbsup.fill")
-                                        .font(.caption.weight(.semibold))
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(.teal)
-                            }
+                        .onChange(of: selectedCategoryId) { _, newCat in
+                            guard newCat != tx.categoryId else { return }
+                            viewModel.updateCategory(for: tx, categoryId: newCat)
+                            guard viewModel.problem == nil else { selectedCategoryId = tx.categoryId; return }
+                            onChanged()
                         }
-                        .padding(.horizontal)
                     }
 
-                    Picker("归属账本", selection: $isFamily) {
-                        Text("家庭共同账本").tag(true)
-                        Text("个人私密账本").tag(false)
+                    Picker("账本", selection: $isFamily) {
+                        Text("家庭").tag(true)
+                        Text("个人").tag(false)
                     }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal)
                     .onChange(of: isFamily) { _, newValue in
                         guard let persisted = persistedFamily, newValue != persisted else { return }
                         viewModel.toggleLedger(for: tx)
@@ -570,59 +523,62 @@ private struct EditTransactionSheet: View {
                         persistedFamily = newValue
                         onChanged()
                     }
+                }
 
-                    LazyVGrid(columns: columns, spacing: 10) {
-                        ForEach(BillCategory.all.filter { tx.refundOf != nil ? false : tx.type == .refund ? $0.type == .expense : $0.type == tx.type }) { cat in
-                            let active = selectedCategoryId == cat.id
-                            Button {
-                                withAnimation(.snappy(duration: 0.2)) {
-                                    selectedCategoryId = cat.id
-                                }
-                                viewModel.updateCategory(for: tx, categoryId: cat.id)
-                                guard viewModel.problem == nil else { selectedCategoryId = tx.categoryId; return }
-                                onChanged()
-                            } label: {
-                                VStack(spacing: 5) {
-                                    Image(systemName: cat.symbol)
-                                        .font(.body)
-                                    Text(cat.name)
-                                        .font(.caption2.weight(.medium))
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(
-                                    active ? Color.teal : Color(.secondarySystemFill),
-                                    in: RoundedRectangle(cornerRadius: 8)
-                                )
-                                .foregroundStyle(active ? Color.white : Color.primary)
+                // Clean Apple Notes-style remark box
+                Section("备注") {
+                    TextField("添加备注...", text: $noteText, axis: .vertical)
+                        .lineLimit(2...5)
+                }
+
+                // Secondary options tucked cleanly behind DisclosureGroup
+                Section {
+                    DisclosureGroup("更多选项", isExpanded: $showMoreOptions) {
+                        Picker("专项标签", selection: $eventTagText) {
+                            Text("无").tag("")
+                            ForEach(BillCategory.presetEventTags, id: \.self) { tag in
+                                Text("#\(tag)").tag(tag)
                             }
-                            .buttonStyle(.plain)
+                        }
+
+                        if isFamily {
+                            HStack(spacing: 10) {
+                                TextField("给另一半留言...", text: $partnerCommentInput)
+                                Button("已阅") {
+                                    viewModel.acknowledgeTransaction(tx, comment: partnerCommentInput)
+                                    guard viewModel.problem == nil else { return }
+                                    onChanged()
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.teal)
+                            }
                         }
                     }
-                    .padding(.horizontal)
+                }
 
+                // Native iOS centered destructive action
+                Section {
                     Button(role: .destructive) {
                         viewModel.deleteTransaction(tx)
                         guard viewModel.problem == nil else { return }
                         onDeleted()
                         dismiss()
                     } label: {
-                        Label("删除这笔账单", systemImage: "trash")
-                            .frame(maxWidth: .infinity)
+                        Text("删除账单")
+                            .frame(maxWidth: .infinity, alignment: .center)
                     }
-                    .buttonStyle(.bordered)
-                    .padding(.horizontal)
-                    .padding(.top, 4)
                 }
-                .padding(.top, 12)
-                .padding(.bottom, 20)
             }
+            .listStyle(.insetGrouped)
             .navigationTitle("账单详情")
             .navigationBarTitleDisplayMode(.inline)
             .ledgerAlert(viewModel)
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
+                    Button("完成") {
                         saveDetailsIfNeeded()
                         guard viewModel.problem == nil else { return }
                         dismiss()
@@ -632,12 +588,13 @@ private struct EditTransactionSheet: View {
             }
             .onAppear {
                 isFamily = tx.ledgerId == DatabaseManager.familyLedgerID
+                persistedFamily = isFamily
                 selectedCategoryId = tx.categoryId
                 merchantText = tx.merchant
-                persistedFamily = tx.ledgerId == DatabaseManager.familyLedgerID
                 noteText = tx.note
                 eventTagText = tx.eventTag
                 partnerCommentInput = tx.partnerComment
+                showMoreOptions = !tx.eventTag.isEmpty || !tx.partnerComment.isEmpty
             }
         }
     }
@@ -648,7 +605,7 @@ private struct EditTransactionSheet: View {
         let cleanTag = eventTagText.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanMerchant != tx.merchant || cleanNote != tx.note || cleanTag != tx.eventTag || tx.needsReview {
             viewModel.updateTransactionDetails(for: tx, merchant: cleanMerchant, note: cleanNote, eventTag: cleanTag)
-                        guard viewModel.problem == nil else { return }
+            guard viewModel.problem == nil else { return }
             onChanged()
         }
     }
@@ -681,6 +638,7 @@ struct QuickAddTransactionSheet: View {
     @State private var originals: [TransactionRecord] = []
     private var ledger: String { isFamily ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID }
     @State private var keypadTick = 0
+    @State private var showExtraFields = false
     @FocusState private var focusedField: InputField?
 
     private let catColumns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
@@ -738,32 +696,34 @@ struct QuickAddTransactionSheet: View {
 
                 VStack(spacing: 8) {
                     HStack(spacing: 8) {
-                        Image(systemName: "pencil.line")
-                            .font(.subheadline)
-                            .foregroundStyle(Color.teal)
-                        TextField("备注：具体干了什么（如：周末买菜、给爸妈买水果）", text: $note)
+                        TextField("添加备注...", text: $note)
                             .font(.subheadline)
                             .focused($focusedField, equals: .note)
                             .submitLabel(.done)
                             .onSubmit { focusedField = nil }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 9))
 
-                    HStack(spacing: 8) {
-                        Image(systemName: "storefront")
-                            .font(.subheadline)
-                            .foregroundStyle(Color.secondary)
-                        TextField("商户或标题（可选，如：山姆、盒马）", text: $merchant)
+                        Button(showExtraFields ? "收起" : "更多") {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                showExtraFields.toggle()
+                            }
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.secondary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+
+                    if showExtraFields {
+                        TextField("商户名称（可选）", text: $merchant)
                             .font(.subheadline)
                             .focused($focusedField, equals: .merchant)
                             .submitLabel(.done)
                             .onSubmit { focusedField = nil }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 10))
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 9))
                 }
                 .padding(.horizontal)
 
@@ -819,6 +779,7 @@ struct QuickAddTransactionSheet: View {
                         catch { viewModel.problem = error.localizedDescription }
                     }
                 }
+                if showExtraFields {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(BillCategory.presetEventTags, id: \.self) { tag in
@@ -842,6 +803,7 @@ struct QuickAddTransactionSheet: View {
                         }
                     }
                     .padding(.horizontal)
+                }
                 }
 
                 LazyVGrid(columns: catColumns, spacing: 8) {
