@@ -536,6 +536,42 @@ final class AppViewModel: ObservableObject {
         reload()
     }
 
+    @discardableResult
+    func updateAccount(
+        _ original: Account,
+        name: String,
+        scope: AccountScope,
+        type: AccountType,
+        initialYuan: Double,
+        keywordsCSV: String
+    ) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let initialCents = cents(initialYuan) else {
+            problem = "请填写有效的账户名称与金额"
+            return false
+        }
+        let keywords = keywordsCSV
+            .split(whereSeparator: { $0 == "," || $0 == "，" || $0 == " " })
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        let jsonData = (try? JSONEncoder().encode(keywords)) ?? Data("[]".utf8)
+        let now = Int64(Date().timeIntervalSince1970)
+        var updated = original
+        updated.name = trimmed
+        updated.scope = scope
+        updated.ledgerId = scope == .shared ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID
+        updated.type = type
+        updated.matchKeywordsJSON = String(data: jsonData, encoding: .utf8) ?? "[]"
+        updated.initialBalanceCents = initialCents
+        updated.updatedAt = max(now, original.updatedAt + 1)
+        guard write({ try DatabaseManager.shared.saveAccount(updated) }) else { return false }
+        if scope == .shared || original.scope == .shared {
+            triggerRemoteSync(reason: "更新账户设置")
+        }
+        reload()
+        return true
+    }
+
     func updateFamilyBudget(yuan: Double) {
         guard let amount = cents(yuan) else { return }
         guard write({ try DatabaseManager.shared.updateFamilyBudget(cents: amount) }) else { return }

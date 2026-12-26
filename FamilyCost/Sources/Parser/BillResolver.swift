@@ -65,7 +65,15 @@ enum BillResolver {
         let memoryRule = try db.fetchMerchantRule(for: merchantKey)
         let semanticText = "\(bill.merchant) \(bill.suggestedNote)"
 
-        let matchedAccount = matchAccount(paymentMethod: bill.paymentMethod, accounts: accounts)
+        var matchedAccount = matchAccount(paymentMethod: bill.paymentMethod, accounts: accounts)
+        if matchedAccount == nil, let tail = extractFourDigitTail(in: bill.paymentMethod) {
+            matchedAccount = autoCreatePrivateCardAccount(
+                paymentMethod: bill.paymentMethod,
+                tail: tail,
+                existingAccounts: accounts,
+                db: db
+            )
+        }
 
         let ledgerId: String
         let reason: String
@@ -134,6 +142,43 @@ enum BillResolver {
         )
 
         return ResolvedBill(record: record, matchedAccount: matchedAccount, routingReason: reason)
+    }
+
+    /// Automatically registers a newly encountered 4-digit bank card tail as a private account
+    /// so the user never has to pre-create cards manually before SMS/screenshot auto-accounting works.
+    private static func autoCreatePrivateCardAccount(
+        paymentMethod: String,
+        tail: String,
+        existingAccounts: [Account],
+        db: DatabaseManager
+    ) -> Account? {
+        let hasAnyOwner = existingAccounts.contains {
+            $0.name.contains(tail) || $0.matchKeywords.contains(where: { $0.contains(tail) })
+        }
+        guard !hasAnyOwner else { return nil }
+
+        let now = Int64(Date().timeIntervalSince1970)
+        let cardType: AccountType = paymentMethod.contains("信用卡") ? .credit : .debit
+        let cleanName = paymentMethod.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName = cleanName.contains(tail) ? cleanName : "银行卡(\(tail))"
+        let newAcc = Account(
+            id: "acc_auto_\(tail)",
+            ledgerId: DatabaseManager.personalLedgerID,
+            name: displayName,
+            scope: .private,
+            type: cardType,
+            matchKeywordsJSON: "[\"\(tail)\"]",
+            initialBalanceCents: 0,
+            anchorAt: now,
+            isDeleted: false,
+            updatedAt: now
+        )
+        do {
+            try db.saveAccount(newAcc)
+            return newAcc
+        } catch {
+            return nil
+        }
     }
 
     private static func extractFourDigitTail(in text: String) -> String? {

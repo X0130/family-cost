@@ -3,6 +3,7 @@ import SwiftUI
 struct AccountsView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @State private var showAddAccount = false
+    @State private var editingAccount: Account?
     @State private var showAddGoal = false
     @State private var contributingGoal: SavingsGoal?
 
@@ -106,13 +107,23 @@ struct AccountsView: View {
 
                 Section("家庭共享账户（双方同步可见）") {
                     ForEach(viewModel.sharedAccounts) { summary in
-                        AccountRow(summary: summary)
+                        Button {
+                            editingAccount = summary.account
+                        } label: {
+                            AccountRow(summary: summary)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
 
-                Section("我的私密账户（仅自己可见）") {
+                Section("我的私密账户（仅自己可见 · 新尾号自动建卡）") {
                     ForEach(viewModel.privateAccounts) { summary in
-                        AccountRow(summary: summary)
+                        Button {
+                            editingAccount = summary.account
+                        } label: {
+                            AccountRow(summary: summary)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -133,6 +144,9 @@ struct AccountsView: View {
             }
             .sheet(isPresented: $showAddAccount) {
                 AddAccountSheet()
+            }
+            .sheet(item: $editingAccount) { acc in
+                EditAccountSheet(account: acc)
             }
             .sheet(isPresented: $showAddGoal) {
                 AddSavingsGoalSheet()
@@ -309,6 +323,68 @@ private struct ContributeGoalSheet: View {
                     }
                     .disabled((Double(amountText) ?? 0) <= 0)
                 }
+            }
+        }
+    }
+}
+
+
+private struct EditAccountSheet: View {
+    @EnvironmentObject private var viewModel: AppViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    let account: Account
+    @State private var name = ""
+    @State private var scope: AccountScope = .private
+    @State private var type: AccountType = .debit
+    @State private var initialText = ""
+    @State private var keywordsText = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("账户名称", text: $name)
+                Picker("可见范围", selection: $scope) {
+                    Text("仅自己可见（私密）").tag(AccountScope.private)
+                    Text("双方共享（家庭同步）").tag(AccountScope.shared)
+                }
+                Picker("账户类型", selection: $type) {
+                    ForEach(AccountType.allCases, id: \.self) { t in
+                        Text(t.displayName).tag(t)
+                    }
+                }
+                TextField("期初余额（元）", text: $initialText)
+                    .keyboardType(.decimalPad)
+                TextField("自动识别关键词（如 4 位尾号）", text: $keywordsText)
+            }
+            .navigationTitle("编辑账户")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        if viewModel.updateAccount(
+                            account,
+                            name: name,
+                            scope: scope,
+                            type: type,
+                            initialYuan: Double(initialText) ?? 0,
+                            keywordsCSV: keywordsText
+                        ) {
+                            dismiss()
+                        }
+                    }
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .onAppear {
+                name = account.name
+                scope = account.scope
+                type = account.type
+                initialText = String(format: "%.2f", Double(account.initialBalanceCents) / 100.0)
+                keywordsText = account.matchKeywords.joined(separator: ",")
             }
         }
     }
