@@ -714,6 +714,17 @@ final class DatabaseManager {
         }
     }
 
+    func softDeleteAccount(id: String) throws -> Account? {
+        let now = Int64(Date().timeIntervalSince1970)
+        return try dbPool.write { db in
+            guard var acc = try Account.fetchOne(db, key: id) else { return nil }
+            acc.isDeleted = true
+            acc.updatedAt = max(now, acc.updatedAt + 1)
+            try acc.update(db)
+            return acc
+        }
+    }
+
     func updateFamilyBudget(cents: Int) throws {
         let now = Int64(Date().timeIntervalSince1970)
         try dbPool.write { db in

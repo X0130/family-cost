@@ -23,6 +23,7 @@ struct ParsedBill {
     let merchant: String
     let paymentMethod: String
     var suggestedNote: String = ""
+    var externalEventId: String? = nil
     let confidence: Double
 }
 

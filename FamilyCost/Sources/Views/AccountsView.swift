@@ -113,6 +113,13 @@ struct AccountsView: View {
                             AccountRow(summary: summary)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                viewModel.deleteAccount(summary.account)
+                            } label: {
+                                Label("删除账户", systemImage: "trash")
+                            }
+                        }
                     }
                 }
 
@@ -124,6 +131,13 @@ struct AccountsView: View {
                             AccountRow(summary: summary)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                viewModel.deleteAccount(summary.account)
+                            } label: {
+                                Label("删除账户", systemImage: "trash")
+                            }
+                        }
                     }
                 }
             }
@@ -339,23 +353,43 @@ private struct EditAccountSheet: View {
     @State private var type: AccountType = .debit
     @State private var initialText = ""
     @State private var keywordsText = ""
+    @State private var confirmDelete = false
 
     var body: some View {
         NavigationStack {
             Form {
-                TextField("账户名称", text: $name)
-                Picker("可见范围", selection: $scope) {
-                    Text("仅自己可见（私密）").tag(AccountScope.private)
-                    Text("双方共享（家庭同步）").tag(AccountScope.shared)
+                Section {
+                    TextField("账户名称", text: $name)
+                    Picker("可见范围", selection: $scope) {
+                        Text("仅自己可见（私密）").tag(AccountScope.private)
+                        Text("双方共享（家庭同步）").tag(AccountScope.shared)
+                    }
+                    Picker("账户类型", selection: $type) {
+                        ForEach(AccountType.allCases, id: \.self) { t in
+                            Text(t.displayName).tag(t)
+                        }
+                    }
+                    TextField("期初余额（元）", text: $initialText)
+                        .keyboardType(.decimalPad)
+                    TextField("自动识别关键词（如 4 位尾号）", text: $keywordsText)
                 }
-                Picker("账户类型", selection: $type) {
-                    ForEach(AccountType.allCases, id: \.self) { t in
-                        Text(t.displayName).tag(t)
+
+                Section {
+                    Button(role: .destructive) {
+                        confirmDelete = true
+                    } label: {
+                        Text("删除账户")
+                            .frame(maxWidth: .infinity, alignment: .center)
                     }
                 }
-                TextField("期初余额（元）", text: $initialText)
-                    .keyboardType(.decimalPad)
-                TextField("自动识别关键词（如 4 位尾号）", text: $keywordsText)
+            }
+            .confirmationDialog("删除账户「\(account.name)」？历史账单记录不会被删除。", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("删除账户", role: .destructive) {
+                    if viewModel.deleteAccount(account) {
+                        dismiss()
+                    }
+                }
+                Button("取消", role: .cancel) {}
             }
             .navigationTitle("编辑账户")
             .navigationBarTitleDisplayMode(.inline)

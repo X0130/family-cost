@@ -176,6 +176,41 @@ struct ParserSelfVerify {
             fputs("FAIL: Case 20 reversed-and-refunded was dropped\n", stderr); exit(1)
         }
 
-        print("ALL_20_SWIFT_PARSER_CHECKS_PASSED")
+                // 21. User real CMB Alipay SMS: 在支付宝-**瑜快捷支付0.01元
+        let realAli1 = "【招商银行】您账户9571于12月26日12:42在支付宝-**瑜快捷支付0.01元，余额65.66"
+        guard let r21 = BankTextParser.parse(content: realAli1, sender: "95555"),
+              r21.amountCents == 1,
+              r21.paymentMethod == "招商银行(9571)",
+              r21.merchant == "支付宝 · **瑜",
+              r21.channel == .alipay,
+              r21.suggestedNote == "通过支付宝付款",
+              r21.externalEventId == "order:sms_9571_1_6566" else {
+            fputs("FAIL: Real CMB Alipay **瑜 SMS parse\n", stderr); exit(1)
+        }
+
+        // 22. User real CMB Alipay transfer SMS: 在支付宝-支付宝-转账-**瑜快捷支付0.01元
+        let realAli2 = "【招商银行】您账户9571于12月26日12:27在支付宝-支付宝-转账-**瑜快捷支付0.01元，余额65.67"
+        guard let r22 = BankTextParser.parse(content: realAli2, sender: "95555"),
+              r22.amountCents == 1,
+              r22.paymentMethod == "招商银行(9571)",
+              r22.merchant == "支付宝转账 · **瑜",
+              r22.type == .expense,
+              r22.externalEventId == "order:sms_9571_1_6567" else {
+            fputs("FAIL: Real CMB Alipay transfer SMS parse\n", stderr); exit(1)
+        }
+
+        // 23. Two consecutive 0.01 WeChat transfers in the same minute with different balances must have distinct event IDs
+        let realWx1 = "【招商银行】您账户9571于12月26日13:01在财付通-微信支付-微信转账快捷支付0.01元，余额65.64"
+        let realWx2 = "【招商银行】您账户9571于12月26日13:01在财付通-微信支付-微信转账快捷支付0.01元，余额65.63"
+        guard let r23a = BankTextParser.parse(content: realWx1, sender: "95555"),
+              let r23b = BankTextParser.parse(content: realWx2, sender: "95555"),
+              r23a.merchant == "微信转账",
+              r23a.channel == .wechatPay,
+              r23a.suggestedNote == "通过微信支付付款",
+              r23a.externalEventId != r23b.externalEventId else {
+            fputs("FAIL: Consecutive same-minute WeChat transfers distinct balance event IDs\n", stderr); exit(1)
+        }
+
+        print("ALL_23_SWIFT_PARSER_CHECKS_PASSED")
     }
 }

@@ -115,7 +115,7 @@ enum BillResolver {
 
         let epoch = Int64(now.timeIntervalSince1970)
         let minuteBucket = epoch / 60
-        let fingerprint = "\(minuteBucket)_\(bill.amountCents)_\(merchantKey)"
+        let fingerprint = bill.externalEventId ?? "\(minuteBucket)_\(bill.amountCents)_\(merchantKey)"
 
         let record = TransactionRecord(
             id: UUID().uuidString,

@@ -572,6 +572,19 @@ final class AppViewModel: ObservableObject {
         return true
     }
 
+    @discardableResult
+    func deleteAccount(_ account: Account) -> Bool {
+        guard let deleted = attempt({ try DatabaseManager.shared.softDeleteAccount(id: account.id) }),
+              deleted != nil else {
+            return false
+        }
+        if account.scope == .shared {
+            triggerRemoteSync(reason: "删除共享账户")
+        }
+        reload()
+        return true
+    }
+
     func updateFamilyBudget(yuan: Double) {
         guard let amount = cents(yuan) else { return }
         guard write({ try DatabaseManager.shared.updateFamilyBudget(cents: amount) }) else { return }
