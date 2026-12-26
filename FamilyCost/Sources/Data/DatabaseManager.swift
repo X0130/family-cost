@@ -312,7 +312,7 @@ final class DatabaseManager {
                     name: "招行信用卡(8821)",
                     scope: .private,
                     type: .credit,
-                    matchKeywordsJSON: #"["8821","招商银行","招行"]"#,
+                    matchKeywordsJSON: #"["8821"]"#,
                     initialBalanceCents: 0,
                     anchorAt: seedEpoch,
                     isDeleted: false,

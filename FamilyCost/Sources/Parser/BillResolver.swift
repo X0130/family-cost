@@ -136,18 +136,49 @@ enum BillResolver {
         return ResolvedBill(record: record, matchedAccount: matchedAccount, routingReason: reason)
     }
 
+    private static func extractFourDigitTail(in text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: #"(?<!\d)(\d{4})(?!\d)"#),
+              let m = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              m.numberOfRanges >= 2,
+              let r = Range(m.range(at: 1), in: text) else {
+            return nil
+        }
+        return String(text[r])
+    }
+
     private static func matchAccount(paymentMethod: String, accounts: [Account]) -> Account? {
         guard !paymentMethod.isEmpty else { return nil }
         let normalized = paymentMethod.lowercased()
         let ordered = accounts.sorted { ($0.scope == .shared ? 0 : 1) < ($1.scope == .shared ? 0 : 1) }
+
+        if let targetTail = extractFourDigitTail(in: paymentMethod) {
+            let exactMatches = ordered.filter { acc in
+                acc.matchKeywords.contains(where: { $0.contains(targetTail) }) || acc.name.contains(targetTail)
+            }
+            if exactMatches.count == 1 {
+                return exactMatches.first
+            }
+            if exactMatches.count > 1 {
+                let bankMatches = exactMatches.filter { acc in
+                    acc.matchKeywords.contains { kw in !kw.allSatisfy(\.isNumber) && normalized.contains(kw.lowercased()) }
+                }
+                return bankMatches.count == 1 ? bankMatches.first : nil
+            }
+            // Never fall back to another card account (e.g. starter 8821) when a real 4-digit tail is present!
+            return nil
+        }
+
+        var best: (account: Account, kwLen: Int)?
         for acc in ordered {
             for keyword in acc.matchKeywords where !keyword.isEmpty {
                 if normalized.contains(keyword.lowercased()) {
-                    return acc
+                    if best == nil || keyword.count > best!.kwLen {
+                        best = (acc, keyword.count)
+                    }
                 }
             }
         }
-        return nil
+        return best?.account
     }
 
     private static func isLikelyFamilyExpense(text: String) -> Bool {
