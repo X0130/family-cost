@@ -131,6 +131,51 @@ struct ParserSelfVerify {
             fputs("FAIL: year 2026 mis-parsed as card number\n", stderr); exit(1)
         }
 
-        print("ALL_14_SWIFT_PARSER_CHECKS_PASSED")
+                // 15. GPT Case 01: 3-tier channel merchant "财付通-微信支付-示例停车平台"
+        let case01 = "【招商银行】您账户1234于05月08日09:10在财付通-微信支付-示例停车平台快捷支付10.00元，余额65.67"
+        guard let r15 = BankTextParser.parse(content: case01, sender: "95555"),
+              r15.amountCents == 1000,
+              r15.paymentMethod == "招商银行(1234)",
+              r15.merchant == "示例停车平台",
+              r15.type == .expense else {
+            fputs("FAIL: Case 01 3-tier merchant parse\n", stderr); exit(1)
+        }
+
+        // 16. GPT Case 02: Comma-formatted amount 1,234.56 (must NOT pick balance 120.00)
+        let case02 = "【招商银行】您账户1234于05月08日09:11快捷支付1,234.56，余额120.00"
+        guard let r16 = BankTextParser.parse(content: case02, sender: "95555"),
+              r16.amountCents == 123456,
+              r16.paymentMethod == "招商银行(1234)" else {
+            fputs("FAIL: Case 02 comma amount 1,234.56 parse\n", stderr); exit(1)
+        }
+
+        // 17. GPT Case 03: WeChat transfer refund 0.01 must be .refund (NOT .income or .transfer)
+        let case03 = "【招商银行】您账户1234于05月08日09:12在财付通-微信支付-微信转账退款0.01元，余额120.01"
+        guard let r17 = BankTextParser.parse(content: case03, sender: "95555"),
+              r17.amountCents == 1,
+              r17.type == .refund else {
+            fputs("FAIL: Case 03 WeChat transfer refund parse\n", stderr); exit(1)
+        }
+
+        // 18. GPT Case 04: Payment OTP SMS must be strictly blocked as sensitive
+        let case04 = "【示例银行】您账户1234支付10.00元的验证码为000000，请勿泄露"
+        guard BankTextParser.isSensitiveOrOTP(case04), BankTextParser.parse(content: case04) == nil else {
+            fputs("FAIL: Case 04 payment OTP SMS was not blocked\n", stderr); exit(1)
+        }
+
+        // 19. GPT Case 05: Failed payment & marketing promo must be blocked
+        let case05a = "【示例银行】支付失败，未扣款，可用余额999.00元"
+        let case05b = "【招商银行】周末用招行卡消费满100减20，快来参与！"
+        guard BankTextParser.parse(content: case05a) == nil, BankTextParser.parse(content: case05b) == nil else {
+            fputs("FAIL: Case 05 failed payment or marketing promo was not blocked\n", stderr); exit(1)
+        }
+
+        // 20. Reversed-and-refunded notice must NOT be mistakenly blocked as failed
+        let refundKeep = "【招商银行】您尾号1234的信用卡交易已撤销并退回人民币35.00元。"
+        guard let r20 = BankTextParser.parse(content: refundKeep), r20.type == .refund, r20.amountCents == 3500 else {
+            fputs("FAIL: Case 20 reversed-and-refunded was dropped\n", stderr); exit(1)
+        }
+
+        print("ALL_20_SWIFT_PARSER_CHECKS_PASSED")
     }
 }

@@ -1,6 +1,7 @@
 import Foundation
 
-/// Stores the last 10 incoming bank SMS/email automation payloads for instant on-device diagnostics.
+/// Stores the last 10 masked incoming bank SMS/email automation events for on-device diagnostics.
+/// OTP/verification messages are strictly rejected before logging; all 4+ digit runs are masked.
 struct SMSDebugLogEntry: Codable, Identifiable {
     let id: String
     let timestamp: Int64
@@ -12,12 +13,14 @@ enum SMSDebugLogStore {
     private static let key = "fc_sms_debug_logs_v1"
 
     static func append(raw: String, outcome: String) {
+        if BankTextParser.isSensitiveOrOTP(raw) { return }
         let store = UserDefaults(suiteName: "group.com.familycost.i4trial") ?? .standard
         var list = fetch()
+        let masked = maskDigits(raw.trimmingCharacters(in: .whitespacesAndNewlines))
         let entry = SMSDebugLogEntry(
             id: UUID().uuidString,
             timestamp: Int64(Date().timeIntervalSince1970),
-            rawPreview: String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120)),
+            rawPreview: String(masked.prefix(120)),
             outcome: outcome
         )
         list.insert(entry, at: 0)
@@ -40,6 +43,15 @@ enum SMSDebugLogStore {
         let store = UserDefaults(suiteName: "group.com.familycost.i4trial") ?? .standard
         store.removeObject(forKey: key)
     }
+
+    private static func maskDigits(_ input: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: #"\d{4,}"#) else { return input }
+        return regex.stringByReplacingMatches(
+            in: input,
+            range: NSRange(input.startIndex..., in: input),
+            withTemplate: "****"
+        )
+    }
 }
 
 /// Parses Chinese bank transaction SMS and real-time bank email alerts
@@ -53,18 +65,46 @@ enum BankTextParser {
 
     private static let actionAnchors = [
         "消费", "支出", "支取", "扣款", "支付", "快捷支付", "网上支付", "银联",
-        "入账", "转入", "代发", "工资", "退款", "退货", "转出", "转账", "还款", "人民币", "RMB"
+        "入账", "转入", "代发", "工资", "退款", "退货", "退回", "转出", "转账", "还款", "人民币", "RMB"
     ]
+
+    private static let sensitiveOTPKeywords = [
+        "验证码", "动态密码", "动态口令", "校验码", "短信码", "切勿泄露", "请勿泄露", "不要告诉他人", "OTP"
+    ]
+
+    private static let failedOrPromoKeywords = [
+        "支付失败", "交易失败", "扣款失败", "未扣款", "余额不足", "未能完成", "密码错误",
+        "额度可申请", "分期享", "最高减", "领券", "抽奖", "账单已出", "本期应还"
+    ]
+
+    static func isSensitiveOrOTP(_ raw: String) -> Bool {
+        let lower = raw.lowercased()
+        return sensitiveOTPKeywords.contains { lower.contains($0.lowercased()) }
+    }
+
+    static func isFailedOrPromo(_ text: String) -> Bool {
+        // Explicitly preserve genuine refunds / reversed-and-refunded transactions
+        let isRefundNotice = text.contains("退款") || text.contains("退货") || text.contains("已退回") || text.contains("并退回")
+        if isRefundNotice { return false }
+
+        if failedOrPromoKeywords.contains(where: { text.contains($0) }) {
+            return true
+        }
+        // Block marketing promos like "消费满100减20", "满50立减10元"
+        if let regex = try? NSRegularExpression(pattern: #"满\s*\d+(?:\.\d+)?\s*(?:元)?\s*(?:立)?减\s*\d+"#),
+           regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil {
+            return true
+        }
+        return false
+    }
 
     static func parse(content raw: String, sender: String? = nil) -> ParsedBill? {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
-        guard actionAnchors.contains(where: { text.contains($0) }) else { return nil }
-
-        // Avoid verification codes / marketing promos
-        if text.contains("验证码") || text.contains("动态密码") || text.contains("额度可申请") {
+        if isSensitiveOrOTP(text) || isFailedOrPromo(text) {
             return nil
         }
+        guard actionAnchors.contains(where: { text.contains($0) }) else { return nil }
 
         guard let amountCents = extractAmountCents(from: text) else { return nil }
 
@@ -116,15 +156,10 @@ enum BankTextParser {
     /// Never grabs BIN prefixes (e.g. 6225 in 6225****8821) or dates/years (e.g. 2026年).
     private static func extractCardLast4(from text: String) -> String {
         let patterns = [
-            // 1) Full masked card number: 6225****8821 or 621483******8821 -> always capture trailing 4 digits
             #"\d{4,6}\s*[*＊]{2,10}\s*(\d{4})(?!\d)"#,
-            // 2) Explicit tail keywords: 尾号8821, 尾号为*8821, 尾号(8821), 尾号：8821
             #"(?:尾号|末尾|后四位|后4位)\s*[为是:：(\（【\[*＊\s]{0,4}(\d{4})(?!\d|[年月日时分秒])"#,
-            // 3) Account/Card followed by 1+ asterisks: 您账户*8821, 卡号**8821, 招行*8821
             #"(?:账户|卡号|储蓄卡|信用卡|借记卡|一卡通|招行卡?|银行卡)\s*[为是:：]?\s*[*＊]{1,8}(\d{4})(?!\d|[年月日时分秒])"#,
-            // 4) Account/Card followed directly by exact 4 digits (not longer card number, not asterisks, not date)
             #"(?:账户|卡号|储蓄卡|信用卡|借记卡|一卡通)\s*[为是:：(\（]?\s*(\d{4})(?!\d|[*＊]|[年月日时分秒\-:/])"#,
-            // 5) Fallback masked digits: *8821 or ****8821
             #"[*＊]{1,8}(\d{4})(?!\d|[年月日时分秒])"#
         ]
         for p in patterns {
@@ -139,11 +174,10 @@ enum BankTextParser {
     }
 
     private static func extractAmountCents(from text: String) -> Int? {
-        // Strip balance/limit clauses, dates/times, and card numbers so they can never be parsed as amounts
         let cleaned = stripNoiseForAmount(from: text)
 
         let patterns = [
-            #"(?:人民币|RMB|CNY|支出|支取|消费|扣款|快捷支付|网上支付|支付|交易|入账|转入|代发|退款|退货|转出|转账|金额|¥|￥)\s*[:：]?\s*[+-]?\s*(\d{1,7}(?:,\d{3})*(?:\.\d{1,2})?)\s*元?(?![年月日时分秒])"#,
+            #"(?:人民币|RMB|CNY|支出|支取|消费|扣款|快捷支付|网上支付|支付|交易|入账|转入|代发|退款|退货|退回|转出|转账|金额|¥|￥)\s*[:：]?\s*[+-]?\s*(\d{1,7}(?:,\d{3})*(?:\.\d{1,2})?)\s*元?(?![年月日时分秒])"#,
             #"(\d{1,7}(?:,\d{3})*\.\d{2})\s*元?"#
         ]
         for p in patterns {
@@ -183,10 +217,12 @@ enum BankTextParser {
     }
 
     private static func detectType(in text: String) -> TransactionType {
+        // Refunds always take priority (e.g. "微信转账退款0.01元", "已撤销并退回")
         if text.contains("退款") || text.contains("退货") || text.contains("退回") {
             return .refund
         }
-        if text.contains("还款") || text.contains("信用卡还") || text.contains("提现") {
+        // Only explicit internal transfers/repayments become .transfer; ordinary "微信转账" is expense!
+        if text.contains("信用卡还款") || text.contains("花呗还款") || text.contains("还款") || text.contains("提现") || text.contains("余额宝转") || text.contains("零钱通转") {
             return .transfer
         }
         if text.contains("工资") || text.contains("代发") || text.contains("他行转入") || text.contains("转入") || text.contains("入账") || text.contains("收入") || text.contains("存入") {
@@ -196,26 +232,53 @@ enum BankTextParser {
     }
 
     private static func extractMerchant(from text: String, bank: String) -> String {
+        // 1) Multi-tier channel prefix: "在财付通-微信支付-示例停车平台快捷支付10.00元" -> "示例停车平台"
+        if let regex = try? NSRegularExpression(
+            pattern: #"(?:财付通|微信支付|支付宝|银联)(?:[\-—]+(?:微信支付|支付宝|快捷支付|财付通))*[\-—]+([^，。,；;\s)）]+?)(?:快捷支付|网上支付|消费|支出|扣款|退款|退货|人民币|RMB|\d+\.\d{2}|$)"#
+        ),
+           let m = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           m.numberOfRanges >= 2,
+           let range = Range(m.range(at: 1), in: text) {
+            let candidate = cleanMerchantToken(String(text[range]))
+            if isValidMerchantCandidate(candidate) {
+                return candidate
+            }
+        }
+
+        // 2) Standard merchant labels and parentheses
         let patterns = [
-            #"(?:商户名称|商户|收款方|交易对方|付方)\s*[：:【\[]?\s*([^，。,；;\s】\])）]{2,22})"#,
-            #"元?\s*[（(]([^）)，。,；;]{2,22})[）)]"#,
-            #"(?:财付通|微信支付|支付宝|美团|京东|拼多多)[\-—(（]([^，。,；;)）]{2,18}?)(?:快捷支付|网上支付|消费|支出|扣款|人民币|RMB|$)"#,
-            #"(?:在|向)\s*([^，。,；;\s]{2,20}?)(?:快捷支付|网上支付|消费|支出|扣款|转账|人民币|RMB)"#
+            #"(?:商户名称|商户|收款方|交易对方|付方)\s*[：:【\[]?\s*([^，。,；;\s】\])）]{2,24})"#,
+            #"元?\s*[（(]([^）)，。,；;]{2,24})[）)]"#,
+            #"(?:在|向)\s*([^，。,；;\s]{2,24}?)(?:快捷支付|网上支付|消费|支出|扣款|退款|转账|人民币|RMB)"#
         ]
         for p in patterns {
             if let regex = try? NSRegularExpression(pattern: p),
                let m = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
                m.numberOfRanges >= 2,
                let range = Range(m.range(at: 1), in: text) {
-                let candidate = String(text[range]).trimmingCharacters(in: CharacterSet(charactersIn: " ：:()-（）【】"))
-                let isNumeric = candidate.allSatisfy { $0.isNumber || $0 == "*" || $0 == "＊" }
-                if !candidate.isEmpty && !isNumeric && !candidate.contains("人民币") && !candidate.contains("余额") && !candidate.contains("尾号") && !candidate.contains("账户") {
-                    return candidate
+                let raw = String(text[range])
+                // If captured string still contains "渠道-末端商户", take the final meaningful segment
+                let parts = raw.split(whereSeparator: { $0 == "-" || $0 == "—" }).map { cleanMerchantToken(String($0)) }
+                let picked = parts.last(where: { isValidMerchantCandidate($0) }) ?? cleanMerchantToken(raw)
+                if isValidMerchantCandidate(picked) {
+                    return picked
                 }
             }
         }
         if text.contains("支付宝") { return "支付宝消费" }
         if text.contains("财付通") || text.contains("微信") { return "微信支付消费" }
         return bank.isEmpty ? "银行卡消费" : "\(bank)消费"
+    }
+
+    private static func cleanMerchantToken(_ raw: String) -> String {
+        raw.trimmingCharacters(in: CharacterSet(charactersIn: " ：:()-（）【】—"))
+    }
+
+    private static func isValidMerchantCandidate(_ s: String) -> Bool {
+        guard s.count >= 2 else { return false }
+        let isNumeric = s.allSatisfy { $0.isNumber || $0 == "*" || $0 == "＊" || $0 == "." }
+        if isNumeric { return false }
+        let banned = ["人民币", "余额", "尾号", "账户", "微信支付", "财付通", "支付宝", "快捷支付", "银联"]
+        return !banned.contains(where: { s == $0 || (s.contains("人民币") || s.contains("余额")) })
     }
 }

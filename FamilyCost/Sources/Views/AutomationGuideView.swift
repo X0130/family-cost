@@ -339,6 +339,8 @@ private struct CloudSyncSettingsView: View {
     @State private var familyCode: String = ""
     @State private var revealSecrets: Bool = false
     @State private var copiedHint: Bool = false
+    @State private var aiEnabled: Bool = RemoteAIClassifier.isEnabled
+    @State private var aiTestStatus: String?
 
     var body: some View {
         Form {
@@ -414,6 +416,31 @@ private struct CloudSyncSettingsView: View {
             } header: {
                 Text("私有云 NAS 连接参数（默认隐藏）")
             }
+            }
+
+            Section {
+                Toggle("陌生商户脱敏 AI 自动分类", isOn: $aiEnabled)
+                    .onChange(of: aiEnabled) { _, newValue in
+                        RemoteAIClassifier.isEnabled = newValue
+                    }
+                Text("本地规则先 0 秒直接入账；仅对未命中的陌生商户发送「商户名 + 支付渠道」到你家极空间 /v1/ai/classify，绝不上传金额、卡号、余额或短信原文。")
+                    .font(.caption)
+                    .foregroundStyle(Color.secondary)
+                Button("测试极空间 AI 分类（样例：途虎养车）") {
+                    aiTestStatus = "正在请求极空间 /v1/ai/classify..."
+                    Task {
+                        let (_, detail) = await RemoteAIClassifier.shared.classifyMerchant(merchant: "途虎养车", channel: "微信支付")
+                        await MainActor.run { aiTestStatus = detail }
+                    }
+                }
+                .tint(.teal)
+                if let aiTestStatus {
+                    Text(aiTestStatus)
+                        .font(.caption)
+                        .foregroundStyle(Color.teal)
+                }
+            } header: {
+                Text("AI 智能分类（可随时关闭）")
             }
 
             Section {

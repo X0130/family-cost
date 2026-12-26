@@ -73,8 +73,11 @@ struct RecordBankSMSIntent: AppIntent {
     var sender: String?
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        if BankTextParser.isSensitiveOrOTP(content) {
+            return .result(value: "已阻断：验证码/敏感信息不入账不留痕")
+        }
         guard let parsed = BankTextParser.parse(content: content, sender: sender) else {
-            SMSDebugLogStore.append(raw: content, outcome: "已忽略（未匹配到动账金额或关键词）")
+            SMSDebugLogStore.append(raw: content, outcome: "已忽略（非有效扣款或营销/失败提醒）")
             return .result(value: "已忽略：非动账短信")
         }
         let summary = try await persistSilently(parsed: parsed)
@@ -122,6 +125,9 @@ struct RecordApplePayIntent: AppIntent {
 private func persistSilently(parsed: ParsedBill) async throws -> String {
     let resolved = try BillResolver.resolve(parsed)
     let (saved, isDuplicate) = try DatabaseManager.shared.insertTransaction(resolved.record)
+    if !isDuplicate {
+        await RemoteAIClassifier.shared.refineTransactionIfNeeded(saved, channel: parsed.channel.rawValue)
+    }
     if !isDuplicate && saved.ledgerId == DatabaseManager.familyLedgerID {
         await CloudKitSyncManager.shared.enqueueTransactionUpload(saved)
         await RemoteCloudSyncManager.shared.syncNow(reason: "无感入账")
@@ -141,6 +147,9 @@ private func persistAndBuildState(parsed: ParsedBill) async throws -> BillSnippe
     let resolved = try BillResolver.resolve(parsed)
     let (saved, isDuplicate) = try DatabaseManager.shared.insertTransaction(resolved.record)
 
+    if !isDuplicate {
+        await RemoteAIClassifier.shared.refineTransactionIfNeeded(saved, channel: parsed.channel.rawValue)
+    }
     if !isDuplicate && saved.ledgerId == DatabaseManager.familyLedgerID {
         await CloudKitSyncManager.shared.enqueueTransactionUpload(saved)
         await RemoteCloudSyncManager.shared.syncNow(reason: "自动入账")

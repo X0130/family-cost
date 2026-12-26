@@ -23,6 +23,10 @@ services:
       - PORT=8787
       - DATA_DIR=/data
       - API_KEY=请替换成你自己的随机强密钥
+      # 可选：开启陌生商户脱敏 AI 自动分类（支持 DeepSeek / 通义千问 / 智谱等 OpenAI 兼容接口）
+      # - AI_API_URL=https://api.deepseek.com/v1/chat/completions
+      # - AI_MODEL=deepseek-chat
+      # - AI_API_KEY=sk-替换成你的密钥
     volumes:
       - ./node-server.mjs:/app/node-server.mjs:ro
       - ./data:/data

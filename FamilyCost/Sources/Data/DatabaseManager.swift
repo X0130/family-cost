@@ -935,7 +935,24 @@ final class DatabaseManager {
         return (archive.transactions.count, archive.accounts.count)
     }
 
+    func applyAICategoryIfUnedited(id: String, categoryId: String) throws -> TransactionRecord? {
+        let now = Int64(Date().timeIntervalSince1970)
+        return try dbPool.write { db in
+            guard var tx = try TransactionRecord.fetchOne(db, key: id),
+                  !tx.isDeleted,
+                  tx.categoryRevision == 0,
+                  tx.categoryId == "other_expense" else {
+                return nil
+            }
+            tx.categoryId = categoryId
+            tx.updatedAt = max(now, tx.updatedAt + 1)
+            try tx.update(db)
+            return tx
+        }
+    }
+
     private func upsertMerchantRule(db: Database, key: String, categoryId: String, ledgerId: String, now: Int64) throws {
+        if RemoteAIClassifier.isGenericMerchant(key) { return }
         if var rule = try MerchantRule.fetchOne(db, key: key) {
             rule.categoryId = categoryId
             rule.defaultLedgerId = ledgerId
