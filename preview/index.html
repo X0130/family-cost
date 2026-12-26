@@ -1371,9 +1371,9 @@
         </div>
         <div class="segmented" id="scopeBar">
           <div class="seg-thumb" id="segThumb"></div>
-          <button class="seg-btn active" data-scope="family" onclick="setScope('family')">家庭</button>
+          <button class="seg-btn active" data-scope="all" onclick="setScope('all')">全部</button>
+          <button class="seg-btn" data-scope="family" onclick="setScope('family')">家庭</button>
           <button class="seg-btn" data-scope="personal" onclick="setScope('personal')">我的</button>
-          <button class="seg-btn" data-scope="all" onclick="setScope('all')">全部</button>
         </div>
       </div>
 
@@ -1617,7 +1617,7 @@ function makePhoneDB(who) {
 
 const state = {
   perspective: 'me',
-  scope: 'family',
+  scope: 'all',
   tab: 'bills',
   phones: {
     me: makePhoneDB('me'),
@@ -2082,7 +2082,7 @@ function setPerspective(who) {
 const MAIN_TABS = ['bills', 'accounts', 'stats', 'my'];
 
 function setScope(scope) {
-  const order = { family: 0, personal: 1, all: 2 };
+  const order = { all: 0, family: 1, personal: 2 };
   const idx = order[scope] ?? 0;
   state.scope = scope;
   const thumb = document.getElementById('segThumb');

@@ -56,9 +56,9 @@ enum RecurringCycle: String, Codable, DatabaseValueConvertible, CaseIterable {
 }
 
 enum ViewScope: String, CaseIterable, Identifiable {
+    case all = "全部"
     case family = "家庭"
     case personal = "我的"
-    case all = "全部"
 
     var id: String { rawValue }
 }

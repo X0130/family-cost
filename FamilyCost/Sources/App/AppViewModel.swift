@@ -23,7 +23,7 @@ final class AppViewModel: ObservableObject {
         return NSDecimalNumber(decimal: Decimal(amount) * 100).rounding(accordingToBehavior:
             NSDecimalNumberHandler(roundingMode: .plain, scale: 0, raiseOnExactness: false, raiseOnOverflow: false, raiseOnUnderflow: false, raiseOnDivideByZero: false)).intValue
     }
-    @Published var scope: ViewScope = .family
+    @Published var scope: ViewScope = .all
     @Published var selectedMonth: Date = Date()
     @Published var allMonthTransactions: [TransactionRecord] = []
     @Published var accountSummaries: [AccountBalanceSummary] = []
