@@ -240,6 +240,12 @@ final class DatabaseManager {
                 CREATE INDEX idx_tx_refund ON transactions(refund_of);
                 """)
         }
+        migrator.registerMigration("v5_fix_seed_keywords") { db in
+            try db.execute(
+                sql: "UPDATE accounts SET match_keywords = ? WHERE id = ? AND match_keywords = ?",
+                arguments: [#"["8821"]"#, "acc_private_cmb", #"["8821","招商银行","招行"]"#]
+            )
+        }
         return migrator
     }
 
