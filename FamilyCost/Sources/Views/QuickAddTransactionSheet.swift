@@ -1,0 +1,382 @@
+import SwiftUI
+
+struct QuickAddTransactionSheet: View {
+    @EnvironmentObject private var viewModel: AppViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    let initialScope: ViewScope
+    var template: TransactionRecord? = nil
+    var linkingRefund: Bool = false
+    let onSaved: () -> Void
+
+    @AppStorage("fc_hide_amounts") private var hidden = false
+    @AppStorage("fc_default_ledger") private var defaultLedger = "family"
+    @State private var configured = false
+    @State private var recent: [TransactionRecord] = []
+    @State private var showSaved = false
+    @State private var preselectRefund = false
+    @State private var savedCount = 0
+    @State private var confirmSharing = false
+
+    @State private var amountString = ""
+    @State private var type: TransactionType = .expense
+    @State private var categoryId = "groceries"
+    @State private var isFamily = true
+    @State private var selectedAccountId: String = ""
+    @State private var note = ""
+    @State private var merchant = ""
+    @State private var eventTag = ""
+    @State private var targetId = ""
+    @State private var feeText = ""
+    @State private var date = Date()
+    @State private var refundId = ""
+    @State private var originals: [TransactionRecord] = []
+    @State private var showMoreOptions = false
+    @FocusState private var amountFocused: Bool
+
+    private var ledger: String { isFamily ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID }
+
+    private var parsedYuan: Double {
+        Double(MoneyFormat.expressionCents(amountString) ?? 0) / 100
+    }
+
+    private var availableCategories: [BillCategory] {
+        BillCategory.all.filter { type == .refund ? $0.type == .expense : $0.type == type }
+    }
+
+    private var account: Account? {
+        viewModel.accountSummaries.first { $0.id == selectedAccountId }?.account
+    }
+
+    private var canSave: Bool {
+        parsedYuan > 0 && (selectedAccountId.isEmpty || account != nil)
+            && (type != .transfer || (!selectedAccountId.isEmpty && !targetId.isEmpty && targetId != selectedAccountId))
+    }
+
+    private var frequent: [BillCategory] {
+        let counts = Dictionary(grouping: recent.filter { $0.type == type }, by: \.categoryId)
+        return Array(availableCategories.sorted {
+            (counts[$0.id]?.count ?? 0) > (counts[$1.id]?.count ?? 0)
+        }.prefix(4))
+    }
+
+    private var suggestions: [String] {
+        var seen = Set<String>()
+        return Array(recent.filter { $0.categoryId == categoryId && $0.type == type }
+            .map(\.note)
+            .filter { !$0.isEmpty && $0 != note && (note.isEmpty || $0.localizedCaseInsensitiveContains(note)) && seen.insert($0).inserted }
+            .prefix(4))
+    }
+
+    private var categoryShortcuts: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 68), spacing: 4)], spacing: 6) {
+            ForEach(frequent) { item in
+                let selected = item.id == categoryId
+                Button { categoryId = item.id } label: {
+                    VStack(spacing: 5) {
+                        Image(systemName: item.symbol).font(.title3)
+                        Text(item.name).font(.caption).lineLimit(1).minimumScaleFactor(0.75)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 58)
+                    .foregroundStyle(selected ? Color.white : Color.primary)
+                    .background(selected ? Color(red: 0.06, green: 0.46, blue: 0.43) : Color(.secondarySystemGroupedBackground),
+                                in: RoundedRectangle(cornerRadius: 14))
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    VStack(spacing: 16) {
+                        Picker("类型", selection: $type) {
+                            Text("支出").tag(TransactionType.expense)
+                            Text("收入").tag(TransactionType.income)
+                            Text("退款").tag(TransactionType.refund)
+                            Text("转账").tag(TransactionType.transfer)
+                        }
+                        .pickerStyle(.segmented)
+
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text("¥")
+                                .font(.system(size: 32, weight: .bold, design: .rounded))
+                                .foregroundStyle(Color.secondary)
+                            TextField("0.00", text: $amountString)
+                                .font(.largeTitle.bold().monospacedDigit())
+                                .foregroundStyle(type == .expense ? Color.primary : Color.teal)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.center)
+                                .focused($amountFocused)
+                                .frame(minWidth: 120, maxWidth: 240)
+                        }
+                        if amountString.contains("+") || amountString.contains("-") {
+                            if let total = MoneyFormat.expressionCents(amountString) {
+                                Text("合计 \(MoneyFormat.yuan(fromCents: total))").monospacedDigit()
+                            } else {
+                                Text("请补全金额，最多两位小数").font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                        if type == .expense || type == .income { categoryShortcuts }
+                        if showSaved { Label("上一笔已保存", systemImage: "checkmark.circle.fill").foregroundStyle(.teal) }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+
+                Section {
+                    Picker("账本", selection: Binding(get: { isFamily }, set: { value in
+                        guard value != isFamily else { return }
+                        if value && (!note.isEmpty || !merchant.isEmpty || !eventTag.isEmpty) {
+                            confirmSharing = true
+                        } else {
+                            changeLedger(toFamily: value)
+                        }
+                    })) {
+                        Text("家庭").tag(true)
+                        Text("个人").tag(false)
+                    }
+
+                    if type != .transfer && !(type == .refund && !refundId.isEmpty) {
+                        Picker("分类", selection: $categoryId) {
+                            ForEach(availableCategories) { cat in
+                                Label(cat.name, systemImage: cat.symbol).tag(cat.id)
+                            }
+                        }
+                    }
+
+                    Picker(type == .transfer ? "转出账户" : "账户", selection: $selectedAccountId) {
+                        Text(type == .transfer ? "请选择" : "不关联账户").tag("")
+                        ForEach(viewModel.accountSummaries) { item in
+                            Text(item.account.name).tag(item.account.id)
+                        }
+                    }
+                    .onChange(of: selectedAccountId) { _, newID in
+                        if newID == targetId { targetId = "" }
+                    }
+                    if isFamily && account?.scope == .private {
+                        Label("家庭成员可见这笔账单和备注，私密卡信息仅自己可见。", systemImage: "lock")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else if !isFamily && account?.scope == .shared {
+                        Label("个人账单仅在本机扣款，两台手机上的共享账户余额可能不同。", systemImage: "info.circle")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+
+                    if type == .transfer {
+                        Picker("转入账户", selection: $targetId) {
+                            Text("请选择").tag("")
+                            ForEach(viewModel.accountSummaries.filter { $0.account.id != selectedAccountId }) { item in
+                                Text(item.account.name).tag(item.account.id)
+                            }
+                        }
+                        HStack {
+                            Text("手续费")
+                                .foregroundStyle(Color.secondary)
+                            TextField("0.00（可选）", text: $feeText)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                        }
+                    } else if type == .refund {
+                        Picker("关联原消费", selection: $refundId) {
+                            Text("不关联原单").tag("")
+                            ForEach(originals) { item in
+                                Text("\(item.occurredDate.formatted(date: .numeric, time: .omitted)) · \(item.merchant) · \(MoneyFormat.display(item.amountCents, hidden: hidden))").tag(item.id)
+                            }
+                        }
+                        .task(id: ledger) {
+                            do {
+                                originals = try DatabaseManager.shared.expenses(ledger: ledger)
+                                if preselectRefund, let template, originals.contains(where: { $0.id == template.id }) {
+                                    refundId = template.id
+                                } else if !originals.contains(where: { $0.id == refundId }) {
+                                    refundId = ""
+                                }
+                                preselectRefund = false
+                            } catch { viewModel.problem = error.localizedDescription }
+                        }
+                    }
+                }
+
+                Section("备注") {
+                    TextField("添加备注", text: $note)
+                    if !hidden && !suggestions.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack {
+                                ForEach(suggestions, id: \.self) { value in
+                                    Button { note = value } label: {
+                                        Text(value).lineLimit(1).frame(maxWidth: 180)
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    DisclosureGroup("更多选项", isExpanded: $showMoreOptions) {
+                        HStack {
+                            Text("商户")
+                                .foregroundStyle(Color.secondary)
+                            TextField("可选（默认用分类名）", text: $merchant)
+                                .multilineTextAlignment(.trailing)
+                        }
+                        DatePicker("交易时间", selection: $date, in: ...Date())
+                        Picker("专项标签", selection: $eventTag) {
+                            Text("无").tag("")
+                            ForEach(BillCategory.presetEventTags, id: \.self) { tag in
+                                Text("#\(tag)").tag(tag)
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(12)
+            .contentMargins(.top, 6, for: .scrollContent)
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(linkingRefund && type == .refund ? "关联退款" : "记一笔")
+            .navigationBarTitleDisplayMode(.inline)
+            .ledgerAlert(viewModel)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    if amountFocused {
+                        Button("＋") { amountString.append("+") }
+                        Button("−") { amountString.append("-") }
+                    }
+                    Spacer()
+                    Button("收起") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                HStack {
+                    Button("保存再记") { commitSave(again: true) }.buttonStyle(.bordered)
+                    Button { commitSave(again: false) } label: {
+                        Text("保存到\(isFamily ? "家庭" : "个人")账本").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .disabled(!canSave)
+                .controlSize(.large)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .background(.regularMaterial)
+            }
+            .confirmationDialog("切换到家庭账本后，保存时会一并分享商户、备注和标签。",
+                                isPresented: $confirmSharing, titleVisibility: .visible) {
+                Button("切换到家庭账本") { changeLedger(toFamily: true) }
+            }
+            .onAppear { prepare() }
+            .onChange(of: type) { _, newType in
+                if !availableCategories.contains(where: { $0.id == categoryId }) {
+                    categoryId = availableCategories.first?.id ?? "other_expense"
+                }
+                if newType != .refund { refundId = ""; preselectRefund = false }
+                if newType != .transfer { targetId = ""; feeText = "" }
+            }
+            .onChange(of: amountString) { _, new in
+                if !new.isEmpty { showSaved = false }
+            }
+            .sensoryFeedback(.success, trigger: savedCount)
+        }
+    }
+
+    private func prepare() {
+        guard !configured else { return }
+        configured = true
+        isFamily = initialScope == .family || (initialScope == .all && defaultLedger != "personal")
+        if let template { isFamily = template.isFamilyBill }
+        selectRecentAccount()
+        if let template {
+            type = linkingRefund ? .refund : template.type
+            categoryId = template.categoryId
+            merchant = template.merchant
+            eventTag = template.eventTag
+            showMoreOptions = true
+            preselectRefund = linkingRefund
+            if let id = template.accountId, viewModel.accountSummaries.contains(where: { $0.id == id }) {
+                selectedAccountId = id
+            } else {
+                selectedAccountId = ""
+            }
+            if !linkingRefund {
+                note = template.note
+                if !hidden { amountString = String(format: "%.2f", Double(template.amountCents) / 100) }
+                if let id = template.targetAccountId, viewModel.accountSummaries.contains(where: { $0.id == id }) {
+                    targetId = id
+                }
+            }
+        }
+        amountFocused = true
+    }
+
+    private func changeLedger(toFamily value: Bool) {
+        isFamily = value
+        preselectRefund = false
+        refundId = ""
+        originals = []
+        if value && (!merchant.isEmpty || !eventTag.isEmpty) { showMoreOptions = true }
+        selectRecentAccount()
+    }
+
+    private func selectRecentAccount() {
+        let key = "fc_recent_account_" + ledger
+        let accounts = viewModel.accountSummaries
+        let remembered = UserDefaults.standard.string(forKey: key)
+        let preferred = accounts.first { $0.id == remembered }
+        let fallback = accounts.first { $0.account.scope == (isFamily ? .shared : .private) }
+        selectedAccountId = remembered == "" ? "" : (preferred?.id ?? fallback?.id ?? "")
+        do {
+            recent = try DatabaseManager.shared.fetchTransactions(scope: isFamily ? .family : .personal, limit: 100)
+        } catch {
+            recent = []
+            viewModel.problem = error.localizedDescription
+        }
+    }
+
+    private func commitSave(again: Bool) {
+        guard canSave else { return }
+        let acc = account
+        let fee = feeText.isEmpty ? 0 : (MoneyFormat.parse(feeText) ?? -1)
+        if type == .transfer && fee < 0 { viewModel.problem = "请填写有效手续费"; return }
+        if viewModel.addManualTransaction(
+            merchant: merchant,
+            note: note,
+            eventTag: eventTag,
+            amountYuan: parsedYuan,
+            type: type,
+            categoryId: categoryId,
+            ledgerId: isFamily ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID,
+            account: acc,
+            target: type == .transfer ? targetId : nil,
+            fee: fee,
+            refundOf: refundId.isEmpty ? nil : refundId,
+            date: date
+        ) {
+            UserDefaults.standard.set(selectedAccountId, forKey: "fc_recent_account_" + ledger)
+            if again {
+                amountString = ""
+                note = ""
+                merchant = ""
+                eventTag = ""
+                targetId = ""
+                feeText = ""
+                refundId = ""
+                date = Date()
+                savedCount += 1
+                showSaved = true
+                amountFocused = true
+            } else {
+                onSaved()
+                dismiss()
+            }
+        }
+    }
+}

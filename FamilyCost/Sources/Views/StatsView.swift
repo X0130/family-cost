@@ -1,249 +1,425 @@
 import SwiftUI
+import Charts
+
+private enum ReportPeriod: String, CaseIterable {
+    case week = "周", month = "月", quarter = "季", year = "年", custom = "自定"
+}
+
+private struct SpendingGroup: Identifiable {
+    let id: String
+    let records: [TransactionRecord]
+    let net: Int
+}
 
 struct StatsView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @AppStorage("fc_hide_amounts") private var hideAmounts = false
     @State private var showAddRecurring = false
     @State private var recordedToast: String?
+    @State private var period: ReportPeriod = .month
+    @State private var customStart = Calendar.current.dateInterval(of: .month, for: Date())?.start ?? Date()
+    @State private var customEnd = Date()
+    @State private var weekAnchor = Date()
+    @State private var records: [TransactionRecord] = []
+    @State private var trend: [MonthlyValue] = []
+    @State private var previous: Int?
+    @State private var selected: String?
+
+    private var interval: DateInterval {
+        let cal = Calendar.current
+        let anchor = viewModel.selectedMonth
+        switch period {
+        case .week:
+            return cal.dateInterval(of: .weekOfYear, for: weekAnchor) ?? DateInterval(start: weekAnchor, duration: 86400)
+        case .custom:
+            let last = cal.startOfDay(for: customEnd)
+            return DateInterval(start: cal.startOfDay(for: customStart), end: cal.date(byAdding: .day, value: 1, to: last) ?? customEnd)
+        case .quarter:
+            let month = cal.dateInterval(of: .month, for: anchor)?.start ?? anchor
+            let offset = (cal.component(.month, from: month) - 1) % 3
+            let start = cal.date(byAdding: .month, value: -offset, to: month) ?? month
+            return DateInterval(start: start, end: cal.date(byAdding: .month, value: 3, to: start) ?? start)
+        case .month, .year:
+            return cal.dateInterval(of: period == .year ? .year : .month, for: anchor) ?? DateInterval(start: anchor, duration: 86400)
+        }
+    }
+
+    private var displayed: [TransactionRecord] {
+        period == .month ? viewModel.transactions : records
+    }
+
+    @State private var renderedRange = ""
+    private var queryID: String { "\(viewModel.dataRevision)-\(rangeID)" }
+    private var rangeID: String {
+        "\(viewModel.scope.rawValue)-\(period.rawValue)-\(interval.start.timeIntervalSince1970)-\(interval.end.timeIntervalSince1970)"
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                Section("所选账本 · 当月收支") {
-                    let gross = viewModel.transactions.reduce(0) { $0 + max(0, $1.netCost) }
-                    LabeledContent("消费及手续费", value: MoneyFormat.yuan(fromCents: gross))
-                    LabeledContent("退款", value: MoneyFormat.yuan(fromCents: gross - viewModel.totalExpenseCents))
-                    LabeledContent("净支出", value: MoneyFormat.yuan(fromCents: viewModel.totalExpenseCents))
-                    LabeledContent("收入", value: MoneyFormat.yuan(fromCents: viewModel.totalIncomeCents))
-                    LabeledContent("结余", value: MoneyFormat.yuan(fromCents: viewModel.totalIncomeCents - viewModel.totalExpenseCents))
+                Section {
+                    LedgerScopePicker()
+                    Picker("时间范围", selection: $period) {
+                        ForEach(ReportPeriod.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    periodControls
                 }
-                Section("本月家庭财务体检") {
-                    let insight = viewModel.familyHealthInsight
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "waveform.path.ecg.rectangle.fill")
-                                .foregroundStyle(Color.teal)
-                            Text(insight.summaryHeadline)
-                                .font(.subheadline.weight(.semibold))
-                        }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 3, trailing: 0))
 
-                        HStack(spacing: 12) {
-                            metricChip(
-                                title: "每月躺着固定花",
-                                value: MoneyFormat.display(insight.fixedMonthlyCents, hidden: hideAmounts),
-                                tint: Color.orange
-                            )
-                            metricChip(
-                                title: "剩余日均可用",
-                                value: MoneyFormat.display(insight.dailyRemainingCents, hidden: hideAmounts),
-                                tint: Color.teal
-                            )
+                overview
+                if period == .month && !hideAmounts && !trend.isEmpty {
+                    Section("近六个月净支出") {
+                        MonthlyChart(values: trend, selection: $selected)
+                        if let point = trend.first(where: { $0.id == selected }) {
+                            Button("切换到 \(point.id)") {
+                                viewModel.selectedMonth = point.date
+                                viewModel.reload()
+                                selected = nil
+                            }
                         }
+                    }
+                }
+                categories
+                members
+                if viewModel.scope != .personal && period == .month {
+                    familyOverview
+                }
+                Section("更多") {
+                    NavigationLink { recurringList } label: {
+                        Label("家庭固定支出与订阅", systemImage: "calendar.badge.clock")
+                    }
+                    NavigationLink { eventList } label: {
+                        Label("专项消费 · 跨月", systemImage: "tag")
+                    }
+                }
+            }
+            .listSectionSpacing(16)
+            .contentMargins(.top, 6, for: .scrollContent)
+            .navigationTitle("统计")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { hideAmounts.toggle() } label: { Image(systemName: hideAmounts ? "eye.slash" : "eye") }
+                        .accessibilityLabel(hideAmounts ? "显示金额" : "隐藏金额")
+                }
+            }
+            .refreshable { await viewModel.refreshFromCloud() }
+            .task(id: queryID) { await refreshReport() }
+        }
+    }
 
-                        if insight.topCategoryCents > 0 {
-                            Text("本月最大支出项：\(insight.topCategoryName)（\(MoneyFormat.yuan(fromCents: insight.topCategoryCents))）")
-                                .font(.caption)
-                                .foregroundStyle(Color.secondary)
+    @ViewBuilder private var periodControls: some View {
+        switch period {
+        case .custom:
+            DatePicker("从", selection: $customStart, in: ...customEnd, displayedComponents: .date)
+            DatePicker("至", selection: $customEnd, in: customStart..., displayedComponents: .date)
+        case .week:
+            DatePicker("选择一周内的日期", selection: $weekAnchor, displayedComponents: .date)
+            Text(dateRange).font(.footnote).foregroundStyle(.secondary)
+        case .month:
+            LedgerMonthPicker().frame(maxWidth: .infinity)
+        case .quarter, .year:
+            let step = period == .year ? 12 : 3
+            HStack {
+                Button { viewModel.shiftMonth(by: -step) } label: {
+                    Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                }.accessibilityLabel("上一期")
+                Spacer()
+                Text(dateRange).font(.subheadline)
+                Spacer()
+                Button { viewModel.shiftMonth(by: step) } label: {
+                    Image(systemName: "chevron.right").frame(width: 44, height: 44)
+                }.accessibilityLabel("下一期")
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var dateRange: String {
+        let first = interval.start.formatted(date: .numeric, time: .omitted)
+        let last = interval.end.addingTimeInterval(-1).formatted(date: .numeric, time: .omitted)
+        return "\(first) – \(last)"
+    }
+
+    private func money(_ amount: Int) -> String {
+        MoneyFormat.display(amount, hidden: hideAmounts)
+    }
+
+    private var overview: some View {
+        let rows = displayed
+        let net = rows.reduce(0) { $0 + $1.netCost }
+        let gross = rows.reduce(0) { $0 + max(0, $1.netCost) }
+        let income = rows.filter { $0.type == .income }.reduce(0) { $0 + $1.amountCents }
+        return Section {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("净支出").font(.subheadline).foregroundStyle(.secondary)
+                Text(money(net)).font(.largeTitle.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.5)
+                if period == .month, !hideAmounts, let previous {
+                    let title = Calendar.current.isDate(viewModel.selectedMonth, equalTo: Date(), toGranularity: .month)
+                        ? "较上月同期" : "较上月"
+                    Text("\(title) \(MoneyFormat.yuan(fromCents: net - previous, signed: true))")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 6)
+            LabeledContent("收入", value: money(income))
+            LabeledContent("结余", value: money(income - net))
+            DisclosureGroup("收支明细") {
+                LabeledContent("消费及手续费", value: money(gross))
+                LabeledContent("退款", value: money(gross - net))
+                NavigationLink("全部 \(rows.count) 笔") { BillList(title: "收支明细", records: rows) }
+            }
+        }
+    }
+
+    private func grouped(by key: KeyPath<TransactionRecord, String>) -> [SpendingGroup] {
+        let items = Dictionary(grouping: displayed.filter { $0.netCost != 0 }, by: { $0[keyPath: key] })
+        return items.map { id, rows in
+            SpendingGroup(id: id, records: rows, net: rows.reduce(0) { $0 + $1.netCost })
+        }.sorted { $0.net > $1.net }
+    }
+
+    private var categories: some View {
+        let groups = grouped(by: \.costCategory)
+        let total = max(1, groups.reduce(0) { $0 + max(0, $1.net) })
+        return Section("支出分类") {
+            if groups.isEmpty { Text("这段时间暂无支出").foregroundStyle(.secondary) }
+            ForEach(groups) { group in
+                let category = BillCategory.find(group.id)
+                NavigationLink { BillList(title: category.name, records: group.records) } label: {
+                    VStack(spacing: 8) {
+                        HStack {
+                            Label(category.name, systemImage: category.symbol)
+                            Spacer()
+                            Text(money(group.net)).monospacedDigit()
+                        }
+                        if !hideAmounts && group.net > 0 {
+                            ProgressView(value: Double(group.net) / Double(total))
+                        }
+                    }.padding(.vertical, 4)
+                }
+            }
+        }
+    }
+
+    private var members: some View {
+        let groups = grouped(by: \.paidByName)
+        return Section("成员支出") {
+            if groups.isEmpty { Text("暂无成员支出").foregroundStyle(.secondary) }
+            ForEach(groups) { group in
+                NavigationLink { BillList(title: group.id, records: group.records) } label: {
+                    LabeledContent(group.id, value: money(group.net))
+                }
+            }
+        }
+    }
+
+    private var familyOverview: some View {
+        let insight = viewModel.familyHealthInsight
+        let rest = viewModel.familyBudgetCents - insight.thisMonthExpenseCents
+        return Section("家庭概览") {
+            LabeledContent(rest < 0 ? "超出预算" : "预算剩余", value: money(abs(rest)))
+            if Calendar.current.isDate(Date(), equalTo: viewModel.selectedMonth, toGranularity: .month) {
+                LabeledContent("剩余日均可用", value: money(insight.dailyRemainingCents))
+            }
+            LabeledContent("每月固定支出", value: money(insight.fixedMonthlyCents))
+            if insight.topCategoryCents > 0 {
+                LabeledContent("最大支出 · \(insight.topCategoryName)", value: money(insight.topCategoryCents))
+            }
+        }
+    }
+
+    private func refreshReport() async {
+        let dates = interval
+        let scope = viewModel.scope
+        let monthly = period == .month
+        if renderedRange != rangeID {
+            renderedRange = rangeID
+            selected = nil
+            records = []
+            trend = []
+            previous = nil
+        }
+        do {
+            let result = try await Task.detached(priority: .userInitiated) { () -> ([TransactionRecord], [MonthlyValue], Int?) in
+                let cal = Calendar.current
+                let db = DatabaseManager.shared
+                guard monthly, let start = cal.date(byAdding: .month, value: -5, to: dates.start) else {
+                    return (try db.fetchTransactions(scope: scope, interval: dates), [], nil)
+                }
+                let range = DateInterval(start: start, end: dates.end)
+                let rows = try db.fetchTransactions(scope: scope, interval: range)
+                let months = MonthlyValue.series(ending: dates.start, rows: rows) { $0.netCost }
+                guard let last = cal.date(byAdding: .month, value: -1, to: dates.start) else { return ([], months, nil) }
+                var cutoff = dates.start
+                if cal.isDate(dates.start, equalTo: Date(), toGranularity: .month) {
+                    let days = cal.component(.day, from: Date())
+                    cutoff = min(cutoff, cal.date(byAdding: .day, value: days, to: last) ?? cutoff)
+                }
+                let comparison = rows.filter { $0.occurredDate >= last && $0.occurredDate < cutoff }
+                return ([], months, comparison.isEmpty ? nil : comparison.reduce(0) { $0 + $1.netCost })
+            }.value
+            guard !Task.isCancelled else { return }
+            (records, trend, previous) = result
+        } catch {
+            if !Task.isCancelled { viewModel.problem = error.localizedDescription }
+        }
+    }
+
+    private var recurringList: some View {
+        List {
+            Section {
+                if viewModel.recurringItems.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("添加房贷、物业或订阅，查看每月固定开销。")
+                            .font(.caption)
+                            .foregroundStyle(Color.secondary)
+                        HStack(spacing: 10) {
+                            Button("导入常见模板") {
+                                viewModel.importStarterRecurringTemplates()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.teal)
+
+                            Button("手动添加") {
+                                showAddRecurring = true
+                            }
+                            .buttonStyle(.bordered)
                         }
                     }
                     .padding(.vertical, 4)
-                }
-
-                Section {
-                    if viewModel.recurringItems.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("把房贷、物业、宽带、iCloud、山姆年费放进雷达，一眼看清家里每月固定开销并提前预警扣款。")
-                                .font(.caption)
-                                .foregroundStyle(Color.secondary)
-                            HStack(spacing: 10) {
-                                Button("导入常见模板") {
-                                    viewModel.importStarterRecurringTemplates()
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(.teal)
-
-                                Button("手动添加") {
-                                    showAddRecurring = true
-                                }
-                                .buttonStyle(.bordered)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    } else {
-                        ForEach(viewModel.recurringItems) { item in
-                            let days = item.daysUntilNextDue()
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Text(item.name)
-                                            .font(.subheadline.weight(.medium))
-                                        if days <= 3 {
-                                            Text(days == 0 ? "今日扣款" : "\(days)天后扣")
-                                                .font(.caption2.weight(.semibold))
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 1)
-                                                .background(Color.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
-                                                .foregroundStyle(Color.red)
-                                        }
+                } else {
+                    ForEach(viewModel.recurringItems) { item in
+                        let days = item.daysUntilNextDue()
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(item.name)
+                                        .font(.subheadline.weight(.medium))
+                                    if days <= 3 {
+                                        Text(days == 0 ? "今日扣款" : "\(days)天后扣")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Color.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                                            .foregroundStyle(Color.red)
                                     }
-                                    Text("\(item.cycle.displayName)\(item.billingDay)日 · 折合月均 \(MoneyFormat.yuan(fromCents: item.monthlyEquivalentCents))")
-                                        .font(.caption2)
-                                        .foregroundStyle(Color.secondary)
                                 }
-                                Spacer()
-                                VStack(alignment: .trailing, spacing: 4) {
-                                    Text(MoneyFormat.yuan(fromCents: item.amountCents))
-                                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                                    Button("入账") {
-                                        viewModel.recordRecurringItemNow(item)
-                        guard viewModel.problem == nil else { return }
-                                        recordedToast = "已将「\(item.name)」记入家庭账本"
-                                    }
-                                    .font(.caption2.weight(.semibold))
-                                    .buttonStyle(.bordered)
-                                    .tint(.teal)
-                                }
+                                Text("\(item.cycle.displayName)\(item.billingDay)日 · 折合月均 \(money(item.monthlyEquivalentCents))")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.secondary)
                             }
-                            .padding(.vertical, 2)
-                            .contextMenu {
-                                Button(role: .destructive) {
-                                    viewModel.deleteRecurringItem(item)
-                                } label: {
-                                    Label("移除该固定支出", systemImage: "trash")
-                                }
-                            }
-                        }
-                    }
-
-                    if let recordedToast {
-                        Text(recordedToast)
-                            .font(.caption)
-                            .foregroundStyle(Color.teal)
-                    }
-                } header: {
-                    HStack {
-                        Text("家庭隐形固定支出 / 订阅雷达")
-                        Spacer()
-                        Text("月均 \(MoneyFormat.yuan(fromCents: viewModel.monthlyFixedCostCents))")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(Color.orange)
-                    }
-                }
-
-                Section("家庭专项事件账本（跨月汇总）") {
-                    if viewModel.eventTagSummaries.isEmpty {
-                        Text("记账或编辑账单时打上专项标签（如 #房子装修、#国庆旅游、#宝宝成长），这里会自动跨月汇总总花销。")
-                            .font(.caption)
-                            .foregroundStyle(Color.secondary)
-                    } else {
-                        ForEach(viewModel.eventTagSummaries) { item in
-                            HStack {
-                                Label("#\(item.tag)", systemImage: "tag.fill")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(Color.teal)
-                                Spacer()
-                                VStack(alignment: .trailing, spacing: 2) {
-                                    Text(MoneyFormat.display(item.totalExpenseCents, hidden: hideAmounts))
-                                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                                    Text("共 \(item.count) 笔")
-                                        .font(.caption2)
-                                        .foregroundStyle(Color.secondary)
-                                }
-                            }
-                            .padding(.vertical, 2)
-                        }
-                    }
-                }
-
-                Section("分类净支出 · 进度按正向消费额计算") {
-                    if categoryTotals.isEmpty {
-                        Text("暂无支出数据")
-                            .foregroundStyle(Color.secondary)
-                    } else {
-                        ForEach(categoryTotals, id: \.category.id) { item in
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Label(item.category.name, systemImage: item.category.symbol)
-                                        .font(.subheadline)
-                                    Spacer()
-                                    Text(MoneyFormat.display(item.cents, hidden: hideAmounts))
-                                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                                }
-                                ProgressView(value: item.ratio)
-                                    .tint(Color.teal)
-                                    .animation(.spring(response: 0.4, dampingFraction: 0.85), value: item.ratio)
-                            }
-                            .padding(.vertical, 2)
-                        }
-                    }
-                }
-
-                Section("所选账本 · 成员净支出") {
-                    ForEach(memberTotals, id: \.name) { item in
-                        HStack {
-                            Text(item.name)
                             Spacer()
-                            Text(MoneyFormat.display(item.cents, hidden: hideAmounts))
-                                .font(.subheadline.weight(.semibold).monospacedDigit())
+                            VStack(alignment: .trailing, spacing: 4) {
+                                Text(money(item.amountCents))
+                                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                                Button("入账") {
+                                    viewModel.recordRecurringItemNow(item)
+                                    guard viewModel.problem == nil else { return }
+                                    recordedToast = "已将「\(item.name)」记入家庭账本"
+                                }
+                                .font(.caption2.weight(.semibold))
+                                .buttonStyle(.bordered)
+                                .tint(.teal)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                viewModel.deleteRecurringItem(item)
+                            } label: {
+                                Label("移除该固定支出", systemImage: "trash")
+                            }
                         }
                     }
                 }
-            }
-            .contentMargins(.bottom, 108, for: .scrollContent)
-            .navigationTitle("统计")
-            .navigationBarTitleDisplayMode(.inline)
-            .ledgerAlert(viewModel)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showAddRecurring = true
-                    } label: {
-                        Image(systemName: "calendar.badge.plus")
-                    }
+
+                if let recordedToast {
+                    Text(recordedToast)
+                        .font(.caption)
+                        .foregroundStyle(Color.teal)
+                }
+            } header: {
+                HStack {
+                    Text("固定支出与订阅")
+                    Spacer()
+                    Text("月均 \(money(viewModel.monthlyFixedCostCents))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(Color.orange)
                 }
             }
-            .sheet(isPresented: $showAddRecurring) {
-                AddRecurringSheet()
-                    .presentationDetents([.medium])
-                    .presentationDragIndicator(.visible)
+
+        }
+        .navigationTitle("固定支出与订阅")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { showAddRecurring = true } label: { Image(systemName: "plus") }.accessibilityLabel("添加固定支出")
             }
-            .refreshable {
-                await viewModel.refreshFromCloud()
+        }
+        .sheet(isPresented: $showAddRecurring) {
+            AddRecurringSheet().presentationDetents([.medium, .large])
+        }
+    }
+
+    private var eventList: some View {
+        List {
+            if viewModel.eventTagSummaries.isEmpty {
+                ContentUnavailableView("暂无专项消费", systemImage: "tag", description: Text("给账单添加标签，跨月汇总旅行、装修等开销。"))
+            }
+            ForEach(viewModel.eventTagSummaries) { item in
+                LabeledContent("\(item.tag) · \(item.count) 笔", value: money(item.totalExpenseCents))
             }
         }
+        .navigationTitle("全部账本 · 专项消费")
     }
+}
 
-    private func metricChip(title: String, value: String, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(Color.secondary)
-            Text(value)
-                .font(.subheadline.weight(.bold).monospacedDigit())
-                .foregroundStyle(tint)
-                .contentTransition(.numericText())
+struct MonthlyValue: Identifiable {
+    let date: Date
+    let cents: Int
+    var id: String { date.formatted(.dateTime.year().month()) }
+    var label: String { date.formatted(.dateTime.month(.abbreviated)) }
+
+    static func series(ending: Date, rows: [TransactionRecord],
+                       amount: (TransactionRecord) -> Int) -> [MonthlyValue] {
+        let cal = Calendar.current
+        return (-5...0).compactMap { offset in
+            guard let date = cal.date(byAdding: .month, value: offset, to: ending),
+                  let range = cal.dateInterval(of: .month, for: date) else { return nil }
+            let sum = rows.reduce(0) { total, tx in
+                total + (tx.occurredDate >= range.start && tx.occurredDate < range.end ? amount(tx) : 0)
+            }
+            return MonthlyValue(date: range.start, cents: sum)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color(.secondarySystemFill), in: RoundedRectangle(cornerRadius: 9))
     }
+}
 
-    private var categoryTotals: [(category: BillCategory, cents: Int, ratio: Double)] {
-        let expenses = viewModel.transactions.filter { $0.netCost != 0 }
-        let total = max(expenses.reduce(0) { $0 + max(0, $1.netCost) }, 1)
-        let grouped = Dictionary(grouping: expenses, by: \.costCategory)
-        return grouped.map { key, list in
-            let sum = list.reduce(0) { $0 + $1.netCost }
-            return (BillCategory.find(key), sum, Double(max(0,sum)) / Double(total))
+struct MonthlyChart: View {
+    let values: [MonthlyValue]
+    @Binding var selection: String?
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            if let point = values.first(where: { $0.id == selection }) ?? values.last {
+                Text("\(point.id)  \(MoneyFormat.yuan(fromCents: point.cents))").font(.subheadline.monospacedDigit())
+            }
+            Chart(values) { point in
+                BarMark(x: .value("月份", point.label), y: .value("金额", Double(point.cents) / 100))
+                    .cornerRadius(5)
+                    .foregroundStyle(point.id == (selection ?? values.last?.id) ? Color.teal : Color.teal.opacity(0.35))
+            }
+            .frame(height: 160)
+            .chartXSelection(value: Binding<String?>(
+                get: { values.first { $0.id == selection }?.label },
+                set: { label in
+                    if let point = values.first(where: { $0.label == label }) { selection = point.id }
+                }
+            ))
         }
-        .sorted { $0.cents > $1.cents }
-    }
-
-    private var memberTotals: [(name: String, cents: Int)] {
-        let expenses = viewModel.transactions.filter { $0.netCost != 0 }
-        let grouped = Dictionary(grouping: expenses, by: \.paidByName)
-        return grouped.map { ($0.key, $0.value.reduce(0) { $0 + $1.netCost }) }
-            .sorted { $0.cents > $1.cents }
+        .padding(.vertical, 6)
     }
 }
 

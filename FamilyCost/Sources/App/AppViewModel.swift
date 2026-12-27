@@ -25,6 +25,7 @@ final class AppViewModel: ObservableObject {
     }
     @Published var scope: ViewScope = .all
     @Published var selectedMonth: Date = Date()
+    @Published private(set) var dataRevision = 0
     @Published var allMonthTransactions: [TransactionRecord] = []
     @Published var accountSummaries: [AccountBalanceSummary] = []
     @Published var merchantRules: [MerchantRule] = []
@@ -264,6 +265,7 @@ final class AppViewModel: ObservableObject {
            let family = ledgers.first(where: { $0.id == DatabaseManager.familyLedgerID }) {
             familyBudgetCents = family.monthlyBudgetCents
         }
+        dataRevision += 1
         } catch { problem = "读取账本失败：" + error.localizedDescription }
     }
 
@@ -324,31 +326,23 @@ final class AppViewModel: ObservableObject {
     }
 
     func toggleLedger(for tx: TransactionRecord) {
-        if let updated = change({ try DatabaseManager.shared.toggleTransactionLedger(id: tx.id) }) {
+        if let updated = change({ try DatabaseManager.shared.toggleTransactionLedger(id: tx.id, expectedLedger: tx.ledgerId) }) {
             Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(updated) }
             triggerRemoteSync(reason: "切换账本")
             reload()
         }
     }
 
-    func updateCategory(for tx: TransactionRecord, categoryId: String) {
-        if let updated = change({ try DatabaseManager.shared.updateTransactionCategory(id: tx.id, categoryId: categoryId) }) {
-            if updated.ledgerId == DatabaseManager.familyLedgerID {
-                Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(updated) }
-                triggerRemoteSync(reason: "修改分类")
-            }
-            reload()
+    func saveEdit(original: TransactionRecord, draft: TransactionRecord, remember: Bool) -> Bool {
+        guard let updated = attempt({
+            try DatabaseManager.shared.saveEdit(original: original, draft: draft, remember: remember)
+        }) else { return false }
+        if updated.ledgerId == DatabaseManager.familyLedgerID || original.ledgerId == DatabaseManager.familyLedgerID {
+            Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(updated) }
+            triggerRemoteSync(reason: "编辑账单")
         }
-    }
-
-    func updateTransactionDetails(for tx: TransactionRecord, merchant: String, note: String, eventTag: String? = nil) {
-        if let updated = change({ try DatabaseManager.shared.updateTransactionDetails(id: tx.id, merchant: merchant, note: note, eventTag: eventTag) }) {
-            if updated.ledgerId == DatabaseManager.familyLedgerID {
-                Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(updated) }
-                triggerRemoteSync(reason: "更新账单详情")
-            }
-            reload()
-        }
+        reload()
+        return true
     }
 
     func acknowledgeTransaction(_ tx: TransactionRecord, comment: String) {

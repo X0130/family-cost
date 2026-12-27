@@ -363,15 +363,25 @@ final class DatabaseManager {
     func fetchTransactions(scope: ViewScope, month: Date) throws -> [TransactionRecord] {
         let calendar = Calendar.current
         guard let interval = calendar.dateInterval(of: .month, for: month) else { return [] }
-        let start = Int64(interval.start.timeIntervalSince1970)
-        let end = Int64(interval.end.timeIntervalSince1970)
+        return try fetchTransactions(scope: scope, interval: interval)
+    }
 
-        return try dbPool.read { db in
+    func fetchTransactions(scope: ViewScope, interval: DateInterval? = nil,
+                           accountID: String? = nil, limit: Int? = nil) throws -> [TransactionRecord] {
+        try dbPool.read { db in
             var request = TransactionRecord
                 .filter(Column("is_deleted") == false)
                 .filter(Column("duplicate_of") == nil && Column("unresolved_transfer") == false)
-                .filter(Column("occurred_at") >= start && Column("occurred_at") < end)
-                .order(Column("occurred_at").desc)
+                .order(Column("occurred_at").desc, Column("id").desc)
+            if let interval {
+                let start = Int64(interval.start.timeIntervalSince1970)
+                let end = Int64(interval.end.timeIntervalSince1970)
+                request = request.filter(Column("occurred_at") >= start && Column("occurred_at") < end)
+            }
+            if let accountID {
+                request = request.filter(Column("account_id") == accountID || Column("target_account_id") == accountID)
+            }
+            if let limit { request = request.limit(limit) }
 
             switch scope {
             case .family:
@@ -542,14 +552,73 @@ final class DatabaseManager {
     }
 
 
-    func toggleTransactionLedger(id: String) throws -> TransactionRecord? {
+    func transaction(id: String) throws -> TransactionRecord? {
+        try dbPool.read { db in
+            try TransactionRecord.filter(Column("id") == id && Column("is_deleted") == false).fetchOne(db)
+        }
+    }
+
+    // Apply a sheet's changes in one write. A concurrent edit must never reverse a share decision.
+    func saveEdit(original: TransactionRecord, draft: TransactionRecord, remember: Bool) throws -> TransactionRecord {
+        try dbPool.write { db in
+            guard var tx = try TransactionRecord.fetchOne(db, key: original.id),
+                  !tx.isDeleted, tx == original else {
+                throw LedgerError("账单已更新，请重新打开后再编辑")
+            }
+            let now = max(tx.updatedAt + 1, Int64(Date().timeIntervalSince1970))
+            if draft.ledgerId != tx.ledgerId {
+                try Self.checkLedgerChange(tx, in: db)
+                tx.ledgerId = draft.ledgerId
+                tx.movedOutOfFamilyAt = tx.ledgerId == Self.familyLedgerID ? nil : now
+            }
+            if draft.categoryId != tx.categoryId {
+                guard tx.refundOf == nil else { throw LedgerError("请在原消费中修改关联退款的分类") }
+                tx.categoryId = draft.categoryId
+                tx.categoryRevision = now
+                try Self.updateLinkedRefunds(for: tx, in: db)
+            }
+            let merchant = draft.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !merchant.isEmpty { tx.merchant = merchant }
+            tx.note = draft.note.trimmingCharacters(in: .whitespacesAndNewlines)
+            tx.eventTag = draft.eventTag
+            if tx.note != original.note || tx.eventTag != original.eventTag || tx.merchant != original.merchant {
+                tx.detailsRevision = now
+            }
+            tx.needsReview = tx.unresolvedTransfer || tx.duplicateOf != nil
+            tx.updatedAt = now
+            try tx.update(db)
+            if remember && tx.type == .expense {
+                let key = BillResolver.normalizeMerchantKey(tx.merchant)
+                try upsertMerchantRule(db: db, key: key, categoryId: tx.categoryId, ledgerId: tx.ledgerId, now: now)
+            }
+            return tx
+        }
+    }
+
+    private static func checkLedgerChange(_ tx: TransactionRecord, in db: Database) throws {
+        let linked = try Int.fetchOne(db, sql: "SELECT count(*) FROM transactions WHERE refund_of=? AND is_deleted=0",
+                                      arguments: [tx.id]) ?? 0
+        if tx.refundOf != nil || linked > 0 {
+            throw LedgerError("已关联退款的交易不能单独切换账本")
+        }
+    }
+
+    private static func updateLinkedRefunds(for tx: TransactionRecord, in db: Database) throws {
+        guard tx.type == .expense else { return }
+        try db.execute(sql: """
+            UPDATE transactions SET category_id=?, category_revision=MAX(updated_at+1,?),
+            updated_at=MAX(updated_at+1,?) WHERE refund_of=?
+            """, arguments: [tx.categoryId, tx.categoryRevision, tx.categoryRevision, tx.id])
+    }
+
+    func toggleTransactionLedger(id: String, expectedLedger: String? = nil) throws -> TransactionRecord? {
         let now = Int64(Date().timeIntervalSince1970)
         return try dbPool.write { db in
             guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
-            let linked = try Int.fetchOne(db, sql: "SELECT count(*) FROM transactions WHERE refund_of=? AND is_deleted=0", arguments: [id]) ?? 0
-            if tx.refundOf != nil || linked > 0 {
-                throw LedgerError("已关联退款的交易不能单独切换账本")
+            guard !tx.isDeleted, expectedLedger == nil || expectedLedger == tx.ledgerId else {
+                throw LedgerError("账单已更新，请重新查看")
             }
+            try Self.checkLedgerChange(tx, in: db)
             let wasFamily = (tx.ledgerId == Self.familyLedgerID)
             tx.ledgerId = wasFamily ? Self.personalLedgerID : Self.familyLedgerID
             tx.movedOutOfFamilyAt = wasFamily ? max(now, tx.updatedAt + 1) : nil
@@ -573,9 +642,7 @@ final class DatabaseManager {
             tx.updatedAt = max(now, tx.updatedAt + 1)
             tx.categoryRevision = tx.updatedAt
             try tx.update(db)
-            if tx.type == .expense {
-                try db.execute(sql: "UPDATE transactions SET category_id=?, category_revision=MAX(updated_at+1,?), updated_at=MAX(updated_at+1,?) WHERE refund_of=?", arguments: [categoryId, now, now, id])
-            }
+            try Self.updateLinkedRefunds(for: tx, in: db)
 
             let key = BillResolver.normalizeMerchantKey(tx.merchant)
             if tx.type == .expense && !key.isEmpty {
@@ -988,4 +1055,3 @@ final class DatabaseManager {
         }
     }
 }
-

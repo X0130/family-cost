@@ -81,6 +81,7 @@ struct RecordBankSMSIntent: AppIntent {
             return .result(value: "已忽略：非动账短信")
         }
         let summary = try await persistSilently(parsed: parsed)
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "fc_last_sms")
         SMSDebugLogStore.append(raw: content, outcome: summary)
         return .result(value: summary)
     }
@@ -117,6 +118,7 @@ struct RecordApplePayIntent: AppIntent {
             confidence: 0.98
         )
         let summary = try await persistSilently(parsed: parsed)
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "fc_last_pay")
         SMSDebugLogStore.append(raw: "Apple Pay \(merchant) \(cardName) ¥\(amount)", outcome: summary)
         return .result(value: summary)
     }
@@ -135,13 +137,14 @@ private func persistSilently(parsed: ParsedBill) async throws -> String {
     await MainActor.run {
         NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
     }
+    if saved.duplicateOf != nil { return "疑似重复，等待核对" }
     if saved.unresolvedTransfer { return "已存入待核对转账（缺少目标账户）" }
     if isDuplicate {
-        return "已去重：\(saved.merchant) \(saved.formattedAmount)"
+        return "已去重：\(saved.merchant) \(MoneyFormat.display(saved.amountCents, hidden: MoneyFormat.isHidden))"
     }
     AutoNotifyPreference.postRecordedBanner(merchant: saved.merchant, amountCents: saved.amountCents, type: saved.type)
     let ledgerName = saved.ledgerId == DatabaseManager.familyLedgerID ? "家庭账本" : "个人账本"
-    return "已记账：\(saved.merchant) \(saved.formattedAmount) -> \(ledgerName)"
+    return "已记账：\(saved.merchant) \(MoneyFormat.display(saved.amountCents, hidden: MoneyFormat.isHidden)) -> \(ledgerName)"
 }
 
 private func persistAndBuildState(parsed: ParsedBill) async throws -> BillSnippetView.State {
@@ -159,6 +162,7 @@ private func persistAndBuildState(parsed: ParsedBill) async throws -> BillSnippe
         NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
     }
 
+    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "fc_last_capture")
     return .recorded(
         transaction: saved,
         reason: isDuplicate ? "重复订单已跳过" : saved.needsReview ? "请在待确认中核对" : "\(parsed.channel.rawValue) · \(resolved.routingReason)"
@@ -288,6 +292,7 @@ struct QuickCheckFamilyBudgetIntent: AppIntent {
         let budget = try DatabaseManager.shared.fetchLedgers()
             .first(where: { $0.id == DatabaseManager.familyLedgerID })?.monthlyBudgetCents ?? 800_000
         let remaining = max(0, budget - netCents)
+        if MoneyFormat.isHidden { return .result(dialog: IntentDialog("已隐藏金额")) }
         return .result(dialog: IntentDialog("本月家庭净支出 \(MoneyFormat.yuan(fromCents: netCents))，预算剩余 \(MoneyFormat.yuan(fromCents: remaining))。"))
     }
 }
@@ -361,7 +366,7 @@ struct BillSnippetView: View {
 
                     Spacer()
 
-                    Text(tx.formattedAmount)
+                    Text(MoneyFormat.display(tx.amountCents, hidden: MoneyFormat.isHidden))
                         .font(.title3.weight(.bold).monospacedDigit())
                         .foregroundStyle(tx.type == .expense ? Color.red : Color.green)
                 }

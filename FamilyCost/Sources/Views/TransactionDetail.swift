@@ -1,0 +1,215 @@
+import SwiftUI
+
+struct TransactionDetail: View {
+    @EnvironmentObject private var model: AppViewModel
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("fc_hide_amounts") private var hidden = false
+    @State private var current: TransactionRecord
+    @State private var comment = ""
+    @State private var action: Action?
+    @State private var deleting = false
+
+    private enum Action: String, Identifiable {
+        case edit, repeatBill, refund
+        var id: String { rawValue }
+    }
+
+    init(tx: TransactionRecord) {
+        _current = State(initialValue: tx)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                VStack(spacing: 8) {
+                    Image(systemName: BillCategory.find(current.categoryId).symbol)
+                        .font(.title2).foregroundStyle(.tint)
+                        .frame(width: 54, height: 54)
+                        .background(Color.accentColor.opacity(0.12), in: Circle())
+                    Text(current.merchant).font(.title3.weight(.medium))
+                    Text(current.amountLabel(hidden: hidden))
+                        .font(.largeTitle.bold().monospacedDigit()).minimumScaleFactor(0.5).lineLimit(1)
+                    Text(current.occurredDate.formatted(date: .abbreviated, time: .shortened))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .multilineTextAlignment(.center)
+                .listRowBackground(Color.clear)
+
+                Section {
+                    Button { action = .edit } label: {
+                        LabeledContent("分类", value: BillCategory.find(current.categoryId).name)
+                    }
+                    LabeledContent("账本", value: current.isFamilyBill ? "家庭" : "个人")
+                    LabeledContent("付款人", value: current.paidByName)
+                    LabeledContent(current.type == .transfer ? "转出账户" : "支付方式", value: current.paymentLabel)
+                    if current.type == .transfer {
+                        let target = model.accountSummaries.first { $0.id == current.targetAccountId }
+                        LabeledContent("转入账户", value: target?.account.name ?? "未显示")
+                    }
+                    if current.feeCents > 0 {
+                        LabeledContent("手续费", value: MoneyFormat.display(current.feeCents, hidden: hidden))
+                    }
+                    if !current.eventTag.isEmpty { LabeledContent("专项", value: current.eventTag) }
+                    if !current.note.isEmpty { Text(current.note) }
+                }
+                if current.isFamilyBill {
+                    Section("家庭留言") {
+                        if !current.partnerAckBy.isEmpty {
+                            Label("\(current.partnerAckBy) 已阅", systemImage: "checkmark.circle")
+                            if !current.partnerComment.isEmpty { Text(current.partnerComment) }
+                        }
+                        HStack {
+                            TextField("添加留言（可选）", text: $comment)
+                            Button("标为已阅") {
+                                model.acknowledgeTransaction(current, comment: comment)
+                                if model.problem == nil { comment = "" }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+                Section {
+                    Button { action = .repeatBill } label: { Label("再记一笔", systemImage: "plus.square.on.square") }
+                    if current.type == .expense {
+                        Button { action = .refund } label: { Label("关联退款", systemImage: "arrow.uturn.backward") }
+                    }
+                    Button("删除账单", role: .destructive) { deleting = true }
+                }
+            }
+            .navigationTitle("账单详情")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                ToolbarItem(placement: .primaryAction) { Button("编辑") { action = .edit } }
+            }
+            .confirmationDialog("删除这笔账单？", isPresented: $deleting, titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    model.deleteTransaction(current)
+                    if model.problem == nil { dismiss() }
+                }
+            }
+            .ledgerAlert(model)
+            .sheet(item: $action) { item in
+                if item == .edit {
+                    EditTransactionSheet(tx: current)
+                } else {
+                    QuickAddTransactionSheet(initialScope: current.isFamilyBill ? .family : .personal,
+                                              template: current, linkingRefund: item == .refund,
+                                              onSaved: { })
+                }
+            }
+            .onChange(of: model.dataRevision, initial: true) { _, _ in
+                do {
+                    guard let latest = try DatabaseManager.shared.transaction(id: current.id) else {
+                        dismiss()
+                        return
+                    }
+                    current = latest
+                } catch { model.problem = error.localizedDescription }
+            }
+        }
+    }
+}
+
+struct EditTransactionSheet: View {
+    @EnvironmentObject private var model: AppViewModel
+    @Environment(\.dismiss) private var dismiss
+    private let original: TransactionRecord
+    @State private var draft: TransactionRecord
+    @State private var remember = false
+    @State private var confirmSharing = false
+
+    init(tx: TransactionRecord) {
+        original = tx
+        _draft = State(initialValue: tx)
+    }
+
+    private var shouldLearn: Bool {
+        draft.type == .expense && !RemoteAIClassifier.isGenericMerchant(draft.merchant)
+            && (draft.ledgerId != original.ledgerId || draft.categoryId != original.categoryId)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("商户", text: $draft.merchant)
+                    if draft.refundOf == nil && draft.type != .transfer {
+                        Picker("分类", selection: $draft.categoryId) {
+                            ForEach(BillCategory.all.filter { $0.type == (draft.type == .refund ? .expense : draft.type) }) { cat in
+                                Label(cat.name, systemImage: cat.symbol).tag(cat.id)
+                            }
+                        }
+                    }
+                    Picker("账本", selection: $draft.ledgerId) {
+                        Text("家庭").tag(DatabaseManager.familyLedgerID)
+                        Text("个人").tag(DatabaseManager.personalLedgerID)
+                    }
+                    .disabled(draft.refundOf != nil)
+                    Picker("专项标签", selection: $draft.eventTag) {
+                        Text("无").tag("")
+                        if !draft.eventTag.isEmpty && !BillCategory.presetEventTags.contains(draft.eventTag) {
+                            Text(draft.eventTag).tag(draft.eventTag)
+                        }
+                        ForEach(BillCategory.presetEventTags, id: \.self) { Text($0).tag($0) }
+                    }
+                }
+                Section("备注") {
+                    TextField("添加备注", text: $draft.note, axis: .vertical).lineLimit(2...6)
+                }
+                if shouldLearn {
+                    Section {
+                        Toggle("记住这个商户的分类和账本", isOn: $remember)
+                    } footer: {
+                        Text("以后自动识别到这个商户时，优先使用这里的分类和账本。")
+                    }
+                }
+            }
+            .navigationTitle("编辑账单")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        if draft.isFamilyBill && !original.isFamilyBill { confirmSharing = true }
+                        else { save() }
+                    }
+                }
+            }
+            .confirmationDialog("家庭成员将看到商户、金额、备注和标签。私密卡信息仅自己可见。",
+                                isPresented: $confirmSharing, titleVisibility: .visible) {
+                Button("共享到家庭账本") { save() }
+            }
+            .ledgerAlert(model)
+        }
+    }
+
+    private func save() {
+        if draft == original || model.saveEdit(original: original, draft: draft, remember: remember && shouldLearn) {
+            dismiss()
+        }
+    }
+}
+
+struct BillList: View {
+    let title: String
+    let records: [TransactionRecord]
+    @State private var detail: TransactionRecord?
+
+    var body: some View {
+        List(records) { tx in
+            Button { detail = tx } label: {
+                VStack(alignment: .leading) {
+                    TransactionRow(tx: tx)
+                    Text(tx.occurredDate.formatted(date: .abbreviated, time: .shortened))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $detail) { TransactionDetail(tx: $0) }
+    }
+}

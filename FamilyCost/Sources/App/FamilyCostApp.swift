@@ -47,6 +47,7 @@ struct FamilyCostApp: App {
                     if lockManager.isLocked {
                         lockManager.unlock()
                     }
+                    viewModel.reload()
                     let mode = RemoteCloudSyncManager.shared.loadConfig().syncMode
                     RemoteCloudSyncManager.shared.applyTransportLifecycle(for: mode)
                     await CloudKitSyncManager.shared.start()

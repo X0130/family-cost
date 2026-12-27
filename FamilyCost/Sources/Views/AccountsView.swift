@@ -4,7 +4,8 @@ struct AccountsView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @AppStorage("fc_hide_amounts") private var hideAmounts = false
     @State private var showAddAccount = false
-    @State private var editingAccount: Account?
+    @AppStorage("fc_compact_accounts") private var compact = false
+    @State private var showingAccount: Account?
     @State private var showAddGoal = false
     @State private var contributingGoal: SavingsGoal?
 
@@ -36,10 +37,13 @@ struct AccountsView: View {
                     .animation(.snappy(duration: 0.3), value: viewModel.sharedTotalCents)
                 }
 
+                accountSection("家庭共享账户", summaries: viewModel.sharedAccounts)
+                accountSection("我的私密账户", summaries: viewModel.privateAccounts)
+
                 Section {
                     if viewModel.savingsGoals.isEmpty {
                         HStack {
-                            Text("创建家庭共同目标（如：年底存款 10 万、换车基金）")
+                            Text("和家人一起为旅行、换车等目标存钱")
                                 .font(.caption)
                                 .foregroundStyle(Color.secondary)
                             Spacer()
@@ -63,7 +67,7 @@ struct AccountsView: View {
                                         }
                                     }
                                     Spacer()
-                                    Button("+ 存一笔") {
+                                    Button("存一笔") {
                                         contributingGoal = goal
                                     }
                                     .font(.caption.weight(.semibold))
@@ -97,7 +101,7 @@ struct AccountsView: View {
                     }
                 } header: {
                     HStack {
-                        Text("家庭目标存钱罐（双方同步进度）")
+                        Text("家庭存钱目标")
                         Spacer()
                         Button("新增目标") {
                             showAddGoal = true
@@ -105,44 +109,8 @@ struct AccountsView: View {
                         .font(.caption)
                     }
                 }
-
-                Section("家庭共享账户（双方同步可见）") {
-                    ForEach(viewModel.sharedAccounts) { summary in
-                        Button {
-                            editingAccount = summary.account
-                        } label: {
-                            AccountRow(summary: summary, hideAmounts: hideAmounts)
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button(role: .destructive) {
-                                viewModel.deleteAccount(summary.account)
-                            } label: {
-                                Label("删除账户", systemImage: "trash")
-                            }
-                        }
-                    }
-                }
-
-                Section("我的私密账户（仅自己可见 · 新尾号自动建卡）") {
-                    ForEach(viewModel.privateAccounts) { summary in
-                        Button {
-                            editingAccount = summary.account
-                        } label: {
-                            AccountRow(summary: summary, hideAmounts: hideAmounts)
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button(role: .destructive) {
-                                viewModel.deleteAccount(summary.account)
-                            } label: {
-                                Label("删除账户", systemImage: "trash")
-                            }
-                        }
-                    }
-                }
             }
-            .contentMargins(.bottom, 108, for: .scrollContent)
+            .listSectionSpacing(16)
             .navigationTitle("账户")
             .navigationBarTitleDisplayMode(.inline)
             .ledgerAlert(viewModel)
@@ -158,6 +126,12 @@ struct AccountsView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
+                    Button { compact.toggle() } label: {
+                        Image(systemName: compact ? "rectangle.stack" : "list.bullet")
+                    }
+                    .accessibilityLabel(compact ? "卡片视图" : "列表视图")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showAddAccount = true
                     } label: {
@@ -168,8 +142,8 @@ struct AccountsView: View {
             .sheet(isPresented: $showAddAccount) {
                 AddAccountSheet()
             }
-            .sheet(item: $editingAccount) { acc in
-                EditAccountSheet(account: acc)
+            .navigationDestination(item: $showingAccount) { acc in
+                AccountDetails(accountID: acc.id)
             }
             .sheet(isPresented: $showAddGoal) {
                 AddSavingsGoalSheet()
@@ -183,41 +157,141 @@ struct AccountsView: View {
             }
         }
     }
+
+    private func accountSection(_ title: String, summaries: [AccountBalanceSummary]) -> some View {
+        Section(title) {
+            if summaries.isEmpty { Text("还没有账户").foregroundStyle(.secondary) }
+            ForEach(summaries) { item in
+                Button { showingAccount = item.account } label: {
+                    AccountRow(summary: item, compact: compact, hideAmounts: hideAmounts)
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(compact ? Color(.secondarySystemGroupedBackground) : Color.clear)
+                .listRowInsets(compact ? EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16)
+                                      : EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                .listRowSeparator(.hidden)
+            }
+        }
+    }
 }
 
 private struct AccountRow: View {
     let summary: AccountBalanceSummary
-    var hideAmounts: Bool = false
+    let compact: Bool
+    let hideAmounts: Bool
 
     var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(summary.account.name)
-                        .font(.subheadline.weight(.medium))
-                    if summary.account.scope == .shared {
-                        Image(systemName: "person.2.fill")
-                            .font(.caption2)
-                            .foregroundStyle(Color.teal)
-                    } else {
-                        Image(systemName: "lock.fill")
-                            .font(.caption2)
-                            .foregroundStyle(Color.secondary)
+        let account = summary.account
+        let shared = account.scope == .shared
+        let amount = MoneyFormat.display(summary.currentBalanceCents, hidden: hideAmounts)
+        if compact {
+            HStack {
+                Label(account.name, systemImage: shared ? "person.2" : "lock")
+                Spacer()
+                Text(amount).font(.headline.monospacedDigit())
+                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack {
+                    Label(account.name, systemImage: shared ? "person.2.fill" : "lock.fill")
+                        .font(.headline)
+                    Spacer()
+                    Text(account.type.displayName).font(.footnote).foregroundStyle(.white.opacity(0.85))
+                }
+                Text(amount).font(.title2.bold().monospacedDigit())
+                    .lineLimit(1).minimumScaleFactor(0.5)
+            }
+            .padding(18)
+            .foregroundStyle(.white)
+            .background((shared ? Color(red: 0.04, green: 0.31, blue: 0.29) : Color(red: 0.12, green: 0.17, blue: 0.23)).gradient,
+                        in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+    }
+}
+
+private struct AccountDetails: View {
+    @EnvironmentObject private var model: AppViewModel
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("fc_hide_amounts") private var hidden = false
+    let accountID: String
+    @State private var transactions: [TransactionRecord] = []
+    @State private var edit = false
+    @State private var selection: String?
+    @State private var detail: TransactionRecord?
+
+    private var summary: AccountBalanceSummary? { model.accountSummaries.first { $0.id == accountID } }
+
+    // Mirror the ledger's balance calculation, including both sides of transfers.
+    private func delta(_ tx: TransactionRecord) -> Int {
+        if tx.type == .transfer && tx.targetAccountId == accountID { return tx.amountCents }
+        return tx.type == .expense || tx.type == .transfer ? -tx.amountCents - tx.feeCents : tx.amountCents
+    }
+
+    private func balances(_ balance: Int) -> [MonthlyValue] {
+        let changes = MonthlyValue.series(ending: Date(), rows: transactions, amount: delta)
+        var remaining = balance
+        let reversed = changes.reversed().map { change in
+            defer { remaining -= change.cents }
+            return MonthlyValue(date: change.date, cents: remaining)
+        }
+        return Array(reversed.reversed())
+    }
+
+    var body: some View {
+        List {
+            if let summary {
+                Section {
+                    AccountRow(summary: summary, compact: false, hideAmounts: hidden)
+                        .listRowInsets(EdgeInsets())
+                    let month = transactions.filter { Calendar.current.isDate($0.occurredDate, equalTo: Date(), toGranularity: .month) }
+                    let amounts = month.map(delta)
+                    LabeledContent("本月流入", value: MoneyFormat.display(amounts.filter { $0 > 0 }.reduce(0, +), hidden: hidden))
+                    LabeledContent("本月流出", value: MoneyFormat.display(-amounts.filter { $0 < 0 }.reduce(0, +), hidden: hidden))
+                }
+                if !hidden && !transactions.isEmpty {
+                    Section("近六个月余额") {
+                        MonthlyChart(values: balances(summary.currentBalanceCents), selection: $selection)
                     }
                 }
-                if !summary.account.matchKeywords.isEmpty {
-                    Text("识别词：" + summary.account.matchKeywords.joined(separator: "、"))
-                        .font(.caption2)
-                        .foregroundStyle(Color.secondary)
+                Section("账户流水") {
+                    if transactions.isEmpty { Text("暂无流水").foregroundStyle(.secondary) }
+                    ForEach(transactions) { tx in
+                        Button { detail = tx } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                TransactionRow(tx: tx)
+                                HStack {
+                                    Text(tx.occurredDate.formatted(date: .abbreviated, time: .shortened))
+                                    if tx.type == .transfer {
+                                        Text(tx.targetAccountId == accountID ? "转入" : "转出")
+                                    }
+                                }
+                                .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
-            Spacer()
-            Text(MoneyFormat.display(summary.currentBalanceCents, hidden: hideAmounts))
-                .font(.subheadline.weight(.semibold).monospacedDigit())
-                .contentTransition(.numericText())
-                .animation(.snappy(duration: 0.3), value: summary.currentBalanceCents)
         }
-        .padding(.vertical, 2)
+        .navigationTitle("账户详情")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) { Button("编辑") { edit = true } }
+        }
+        .sheet(isPresented: $edit, onDismiss: { if summary == nil { dismiss() } }) {
+            if let summary { EditAccountSheet(account: summary.account) }
+        }
+        .sheet(item: $detail) { TransactionDetail(tx: $0) }
+        .task(id: model.dataRevision) {
+            do {
+                let id = accountID
+                let rows = try await Task.detached(priority: .userInitiated) {
+                    try DatabaseManager.shared.fetchTransactions(scope: .all, accountID: id)
+                }.value
+                if !Task.isCancelled { transactions = rows }
+            } catch { model.problem = error.localizedDescription }
+        }
     }
 }
 
@@ -358,6 +432,7 @@ private struct EditAccountSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let account: Account
+    @AppStorage("fc_hide_amounts") private var hidden = false
     @State private var name = ""
     @State private var scope: AccountScope = .private
     @State private var type: AccountType = .debit
@@ -379,8 +454,11 @@ private struct EditAccountSheet: View {
                             Text(t.displayName).tag(t)
                         }
                     }
-                    TextField("期初余额（元）", text: $initialText)
-                        .keyboardType(.decimalPad)
+                    if hidden {
+                        LabeledContent("期初余额", value: "¥****")
+                    } else {
+                        TextField("期初余额（元）", text: $initialText).keyboardType(.decimalPad)
+                    }
                     TextField("自动识别关键词（如 4 位尾号）", text: $keywordsText)
                 }
 
@@ -414,7 +492,7 @@ private struct EditAccountSheet: View {
                             name: name,
                             scope: scope,
                             type: type,
-                            initialYuan: Double(initialText) ?? 0,
+                            initialYuan: hidden ? Double(account.initialBalanceCents) / 100 : Double(initialText) ?? 0,
                             keywordsCSV: keywordsText
                         ) {
                             dismiss()

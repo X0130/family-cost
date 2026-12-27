@@ -18,23 +18,29 @@ struct ContentView: View {
     private let accentColor = Color(red: 0.06, green: 0.46, blue: 0.43)
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            TabView(selection: $selectedTab) {
-                LedgerHomeView()
-                    .tag(AppTab.bills)
+        TabView(selection: $selectedTab) {
+            LedgerHomeView()
+                .tag(AppTab.bills)
 
-                AccountsView()
-                    .tag(AppTab.accounts)
+            AccountsView()
+                .tag(AppTab.accounts)
 
-                StatsView()
-                    .tag(AppTab.stats)
+            StatsView()
+                .tag(AppTab.stats)
 
-                AutomationGuideView()
-                    .tag(AppTab.my)
+            AutomationGuideView()
+                .tag(AppTab.my)
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 6) {
+                if let message = viewModel.undoToastMessage {
+                    UndoBanner(message: message)
+                }
+                floatingTabBar
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-
-            floatingTabBar
+            .padding(.horizontal, 14)
+            .padding(.bottom, 4)
         }
         .ledgerAlert(viewModel)
         .tint(accentColor)
@@ -52,39 +58,30 @@ struct ContentView: View {
     }
 
     private var floatingTabBar: some View {
-        HStack(spacing: 4) {
-            tabButton(.bills, title: "账单", icon: "list.bullet.rectangle")
-            tabButton(.accounts, title: "账户", icon: "creditcard")
+        HStack(spacing: 10) {
+            HStack(spacing: 2) {
+                tabButton(.bills, title: "账单", icon: "list.bullet.rectangle")
+                tabButton(.accounts, title: "账户", icon: "creditcard")
+                tabButton(.stats, title: "统计", icon: "chart.bar")
+                tabButton(.my, title: "我的", icon: "person.circle")
+            }
+            .padding(5)
+            .modifier(NavigationMaterial())
+            .animation(.snappy(duration: 0.25), value: selectedTab)
 
             Button {
                 addTapTick += 1
                 showQuickAdd = true
             } label: {
                 Image(systemName: "plus")
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(Color.white)
-                    .frame(width: 48, height: 48)
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 56, height: 56)
                     .background(accentColor, in: Circle())
-                    .shadow(color: accentColor.opacity(0.36), radius: 8, y: 4)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("快捷记一笔")
-            .padding(.horizontal, 4)
-
-            tabButton(.stats, title: "统计", icon: "chart.bar")
-            tabButton(.my, title: "我的", icon: "person.circle")
+            .accessibilityLabel("记一笔")
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.12), radius: 16, y: 6)
-        .padding(.horizontal, 14)
-        .padding(.bottom, 6)
-        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: selectedTab)
     }
 
     private func tabButton(_ tab: AppTab, title: String, icon: String) -> some View {
@@ -98,11 +95,12 @@ struct ContentView: View {
                 Image(systemName: icon)
                     .font(.system(size: 17, weight: .semibold))
                 Text(title)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
+                    .lineLimit(1)
             }
             .foregroundStyle(active ? accentColor : Color.secondary)
             .frame(maxWidth: .infinity)
-            .frame(height: 48)
+            .frame(minHeight: 48)
             .background {
                 if active {
                     Capsule()
@@ -114,9 +112,125 @@ struct ContentView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 
+
+private struct NavigationMaterial: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26, *) {
+            content.glassEffect(.regular, in: Capsule())
+        } else {
+            content.background(.regularMaterial, in: Capsule())
+        }
+        #else
+        content.background(.regularMaterial, in: Capsule())
+        #endif
+    }
+}
+
+struct UndoBanner: View {
+    @EnvironmentObject private var model: AppViewModel
+    let message: String
+
+    var body: some View {
+        HStack {
+            Text(message).lineLimit(1)
+            Spacer()
+            Button("撤销") { model.undoLastDelete() }.fontWeight(.semibold)
+        }
+        .font(.subheadline)
+        .padding(.horizontal)
+        .frame(minHeight: 46)
+        .background(.regularMaterial, in: Capsule())
+    }
+}
+
+struct LedgerScopePicker: View {
+    @EnvironmentObject private var model: AppViewModel
+
+    var body: some View {
+        Picker("账本范围", selection: $model.scope) {
+            ForEach(ViewScope.allCases) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.segmented)
+    }
+}
+
+struct LedgerMonthPicker: View {
+    @EnvironmentObject private var model: AppViewModel
+    @State private var showingPicker = false
+    @State private var year = 0
+    @State private var month = 1
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button { model.shiftMonth(by: -1) } label: {
+                Image(systemName: "chevron.left").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("上个月")
+            Button {
+                let calendar = Calendar.current
+                year = calendar.component(.year, from: model.selectedMonth)
+                month = calendar.component(.month, from: model.selectedMonth)
+                showingPicker = true
+            } label: {
+                HStack(spacing: 5) {
+                    Text(model.selectedMonthTitle).font(.headline.monospacedDigit())
+                    Image(systemName: "chevron.down").font(.caption)
+                }
+                .frame(minHeight: 44)
+            }
+            Button { model.shiftMonth(by: 1) } label: {
+                Image(systemName: "chevron.right").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("下个月")
+        }
+        .buttonStyle(.plain)
+        .sheet(isPresented: $showingPicker) {
+            NavigationStack {
+                HStack {
+                    Picker("年份", selection: $year) {
+                        ForEach(years, id: \.self) { Text(String($0) + "年").tag($0) }
+                    }
+                    Picker("月份", selection: $month) {
+                        ForEach(1...12, id: \.self) { Text("\($0)月").tag($0) }
+                    }
+                }
+                .pickerStyle(.wheel)
+                .navigationTitle("选择月份")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("回到本月") { select(Date()) }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") {
+                            if let date = Calendar.current.date(from: DateComponents(year: year, month: month, day: 1)) {
+                                select(date)
+                            }
+                        }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+        }
+    }
+
+    private var years: ClosedRange<Int> {
+        let current = Calendar.current.component(.year, from: Date())
+        let selected = Calendar.current.component(.year, from: model.selectedMonth)
+        return min(current - 100, selected)...max(current + 5, selected)
+    }
+
+    private func select(_ date: Date) {
+        model.selectedMonth = date
+        model.reload()
+        showingPicker = false
+    }
+}
 
 extension View {
     @MainActor func ledgerAlert(_ model: AppViewModel) -> some View {

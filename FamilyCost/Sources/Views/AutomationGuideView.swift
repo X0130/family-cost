@@ -29,7 +29,6 @@ struct ShortcutSelfCheckResult: Identifiable {
 
 struct AutomationGuideView: View {
     @EnvironmentObject private var viewModel: AppViewModel
-    @Environment(\.openURL) private var openURL
 
     @State private var includeSyncSettings = false
     @State private var showExporter: Bool = false
@@ -44,6 +43,10 @@ struct AutomationGuideView: View {
     @State private var faceIDEnabled: Bool = AppLockManager.shared.isLockEnabled
     @State private var autoNotifyEnabled: Bool = AutoNotifyPreference.isEnabled
     @State private var notifyHint: String?
+    @AppStorage("fc_default_ledger") private var defaultLedger = "family"
+    @AppStorage("fc_last_sms") private var lastSMS = 0.0
+    @AppStorage("fc_last_pay") private var lastPay = 0.0
+    @AppStorage("fc_last_capture") private var lastCapture = 0.0
     @AppStorage("shortcut_icloud_link") private var savedShortcutURL: String = "https://www.icloud.com/shortcuts/a3aedddf07dd46398c426a7e22ebbb09"
     @AppStorage("shortcut_sms_icloud_link") private var savedSMSShortcutURL: String = "https://www.icloud.com/shortcuts/3f7d0ea6150b4964b0e98fcd76bb50c4"
 
@@ -94,200 +97,36 @@ struct AutomationGuideView: View {
                     Text("我的家庭")
                 }
 
-                // 1.5 Privacy & Lightweight Auto-Record Notification
-                Section("隐私与提醒") {
-                    Toggle("面容 ID 解锁保护", isOn: $faceIDEnabled)
-                        .onChange(of: faceIDEnabled) { _, newValue in
-                            AppLockManager.shared.isLockEnabled = newValue
-                        }
-
-                    Toggle("隐藏页面金额（¥****）", isOn: $hideAmounts)
-
-                    Toggle("短信自动入账轻量通知", isOn: $autoNotifyEnabled)
-                        .onChange(of: autoNotifyEnabled) { _, newValue in
-                            AutoNotifyPreference.requestPermissionAndEnable(newValue) { granted in
-                                autoNotifyEnabled = granted
-                                notifyHint = newValue && !granted ? "请在系统设置 -> 通知 -> FamilyCost 中允许通知" : nil
-                            }
-                        }
-
-                    if let notifyHint {
-                        Text(notifyHint)
-                            .font(.caption)
-                            .foregroundStyle(Color.orange)
-                    } else {
-                        Text("开启通知后，后台静默记账完成会弹出简短横幅（仅含商户与金额，绝不显示卡号或余额）。")
-                            .font(.caption2)
-                            .foregroundStyle(Color.secondary)
+                Section("自动记账") {
+                    Button { showShortcutWizard = true } label: {
+                        Label("安装与设置快捷指令", systemImage: "wand.and.stars")
+                    }
+                    activity("银行短信", lastSMS)
+                    activity("Apple Pay", lastPay)
+                    activity("支付截图", lastCapture)
+                    NavigationLink { ClassificationSettings() } label: {
+                        Label("智能分类", systemImage: "sparkles")
                     }
                 }
 
-                // 2. Built-in One-Tap Apple Shortcuts Installer & Self-Check
-                Section("自动记账与快捷指令") {
-                    Button {
-                        let target = savedShortcutURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let finalStr = target.hasPrefix("https://") ? target : "https://www.icloud.com/shortcuts/a3aedddf07dd46398c426a7e22ebbb09"
-                        if let url = URL(string: finalStr) {
-                            openURL(url)
-                        }
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "icloud.and.arrow.down.fill")
-                                .font(.title3)
-                                .foregroundStyle(Color.white)
-                                .frame(width: 36, height: 36)
-                                .background(Color.teal, in: RoundedRectangle(cornerRadius: 9))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("一键安装「截屏自动记账」快捷指令")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Color.primary)
-                                Text("已内置官方预配动作，点一下直接添加（再绑定轻点背面即可）")
-                                    .font(.caption)
-                                    .foregroundStyle(Color.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "arrow.up.forward")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.teal)
-                        }
-                        .padding(.vertical, 4)
+                Section("偏好设置") {
+                    Picker("从「全部」记账时默认使用", selection: $defaultLedger) {
+                        Text("家庭").tag("family")
+                        Text("个人").tag("personal")
                     }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        let target = savedSMSShortcutURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let finalStr = target.hasPrefix("https://") ? target : "https://www.icloud.com/shortcuts/3f7d0ea6150b4964b0e98fcd76bb50c4"
-                        if let url = URL(string: finalStr) {
-                            openURL(url)
-                        }
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "message.badge.filled.fill")
-                                .font(.title3)
-                                .foregroundStyle(Color.white)
-                                .frame(width: 36, height: 36)
-                                .background(Color.green, in: RoundedRectangle(cornerRadius: 9))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("一键安装「银行短信自动记账」快捷指令")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Color.primary)
-                                Text("已内置你的短信自动化链接，点一下直接添加（收到即直接入账）")
-                                    .font(.caption)
-                                    .foregroundStyle(Color.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "arrow.up.forward")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.green)
-                        }
-                        .padding(.vertical, 4)
+                    NavigationLink { privacySettings } label: {
+                        Label("隐私与提醒", systemImage: "lock.shield")
                     }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        showShortcutWizard = true
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "wand.and.stars")
-                                .font(.title3)
-                                .foregroundStyle(Color.white)
-                                .frame(width: 36, height: 36)
-                                .background(Color.teal, in: RoundedRectangle(cornerRadius: 9))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("招行短信无感引导 · 链接管理与引擎自检")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Color.primary)
-                                Text("查看 95555 短信无感步骤、替换自定义链接或运行 4 项引擎自检")
-                                    .font(.caption)
-                                    .foregroundStyle(Color.secondary)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Color.secondary)
-                        }
-                        .padding(.vertical, 4)
-                    }
-                    .buttonStyle(.plain)
-
-                    ShortcutsLink()
-                        .shortcutsLinkStyle(.automatic)
-                }
-
-                // 3. Monthly Official WeChat / Alipay CSV Reconciler
-                Section("月末官方账单查漏去重（微信 / 支付宝 CSV）") {
-                    Text("自动记账偶尔漏单时，导入微信或支付宝导出的 CSV 账单，按北京时间解析，支持 GBK/UTF-8 编码，相同订单自动跳过，疑似重复或转账信息不全的记录暂不计入余额。")
-                        .font(.caption)
-                        .foregroundStyle(Color.secondary)
-
-                    Button {
-                        showCSVImporter = true
-                    } label: {
-                        Label("导入微信 / 支付宝 CSV 查漏补录", systemImage: "doc.text.magnifyingglass")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .tint(.teal)
-
-                    if let csvReportMessage {
-                        Text(csvReportMessage)
-                            .font(.caption)
-                            .foregroundStyle(Color.teal)
+                    NavigationLink { rulesList } label: {
+                        Label("商户规则", systemImage: "tag")
                     }
                 }
-
-                // 4. Backup & Restore
-                Section("数据安全与换机备份") {
-                    Toggle("导入和导出时包含同步配置", isOn: $includeSyncSettings)
-                    Text(includeSyncSettings ? "JSON 包含明文同步口令和密钥，请妥善保管。只恢复自己的备份。" : "默认只备份账本数据，导入时保留本机同步设置。").font(.caption)
-                    Button {
-                        if let data = try? DatabaseManager.shared.exportFullBackupData(includeSyncSettings: includeSyncSettings) {
-                            exportDocument = BackupJSONDocument(data: data)
-                            showExporter = true
-                        } else {
-                            backupMessage = "生成备份失败"
-                        }
-                    } label: {
-                        Label("备份全部数据到「文件 / iCloud Drive」", systemImage: "square.and.arrow.up")
-                    }
-
-                    Button {
-                        showImporter = true
-                    } label: {
-                        Label("从备份文件一键恢复", systemImage: "square.and.arrow.down")
-                    }
-
-                    if let msg = backupMessage {
-                        Text(msg)
-                            .font(.caption)
-                            .foregroundStyle(Color.teal)
-                    }
-                }
-
-                // 5. Local Merchant Rules
-                Section("已记住的商户规则（\(viewModel.merchantRules.count) 条）") {
-                    if viewModel.merchantRules.isEmpty {
-                        Text("修改任意账单的分类或家庭/个人归属后会自动记住")
-                            .font(.caption)
-                            .foregroundStyle(Color.secondary)
-                    } else {
-                        ForEach(viewModel.merchantRules) { rule in
-                            HStack {
-                                Text(rule.merchantKey)
-                                Spacer()
-                                Text(BillCategory.find(rule.categoryId).name)
-                                    .foregroundStyle(Color.secondary)
-                                Text(rule.defaultLedgerId == DatabaseManager.familyLedgerID ? "家庭" : "个人")
-                                    .font(.caption)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.teal.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
-                                    .foregroundStyle(Color.teal)
-                            }
-                        }
+                Section("数据管理") {
+                    NavigationLink { dataManagement } label: {
+                        Label("导入、备份与恢复", systemImage: "externaldrive")
                     }
                 }
             }
-            .contentMargins(.bottom, 108, for: .scrollContent)
             .navigationTitle("我的")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showShortcutWizard) {
@@ -356,6 +195,176 @@ struct AutomationGuideView: View {
             }
         }
     }
+
+    private func activity(_ name: String, _ timestamp: Double) -> some View {
+        LabeledContent(name) {
+            if timestamp > 0 {
+                Text("上次处理 \(Date(timeIntervalSince1970: timestamp).formatted(date: .abbreviated, time: .shortened))")
+            } else {
+                Text("暂无成功记录")
+            }
+        }
+        .font(.subheadline)
+    }
+
+    private var privacySettings: some View {
+        Form {
+            Section("隐私与提醒") {
+                Toggle("面容 ID 解锁保护", isOn: $faceIDEnabled)
+                    .onChange(of: faceIDEnabled) { _, newValue in
+                        AppLockManager.shared.isLockEnabled = newValue
+                    }
+
+                Toggle("隐藏金额", isOn: $hideAmounts)
+
+                Toggle("自动记账通知", isOn: $autoNotifyEnabled)
+                    .onChange(of: autoNotifyEnabled) { _, newValue in
+                        AutoNotifyPreference.requestPermissionAndEnable(newValue) { granted in
+                            autoNotifyEnabled = granted
+                            notifyHint = newValue && !granted ? "请在系统设置 -> 通知 -> FamilyCost 中允许通知" : nil
+                        }
+                    }
+
+                if let notifyHint {
+                    Text(notifyHint)
+                        .font(.caption)
+                        .foregroundStyle(Color.orange)
+                } else {
+                    Text("短信或 Apple Pay 入账后显示通知。隐藏金额时只显示交易类型。")
+                        .font(.caption2)
+                        .foregroundStyle(Color.secondary)
+                }
+            }
+
+        }
+        .navigationTitle("隐私与提醒")
+    }
+
+    private var rulesList: some View {
+        List {
+            // 5. Local Merchant Rules
+            Section("已记住的商户规则（\(viewModel.merchantRules.count) 条）") {
+                if viewModel.merchantRules.isEmpty {
+                    Text("编辑支出时，开启「记住这个商户的分类和账本」即可添加规则。")
+                        .font(.caption)
+                        .foregroundStyle(Color.secondary)
+                } else {
+                    ForEach(viewModel.merchantRules) { rule in
+                        HStack {
+                            Text(rule.merchantKey)
+                            Spacer()
+                            Text(BillCategory.find(rule.categoryId).name)
+                                .foregroundStyle(Color.secondary)
+                            Text(rule.defaultLedgerId == DatabaseManager.familyLedgerID ? "家庭" : "个人")
+                                .font(.caption)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.teal.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                                .foregroundStyle(Color.teal)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("商户规则")
+    }
+
+    private var dataManagement: some View {
+        List {
+            // 3. Monthly Official WeChat / Alipay CSV Reconciler
+            Section("微信与支付宝账单") {
+                Text("自动记账偶尔漏单时，导入微信或支付宝导出的 CSV 账单，按北京时间解析，支持 GBK/UTF-8 编码，相同订单自动跳过，疑似重复或转账信息不全的记录暂不计入余额。")
+                    .font(.caption)
+                    .foregroundStyle(Color.secondary)
+
+                Button {
+                    showCSVImporter = true
+                } label: {
+                    Label("导入微信 / 支付宝 CSV 查漏补录", systemImage: "doc.text.magnifyingglass")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .tint(.teal)
+
+                if let csvReportMessage {
+                    Text(csvReportMessage)
+                        .font(.caption)
+                        .foregroundStyle(Color.teal)
+                }
+            }
+
+            // 4. Backup & Restore
+            Section("数据安全与换机备份") {
+                Toggle("导入和导出时包含同步配置", isOn: $includeSyncSettings)
+                Text(includeSyncSettings ? "JSON 包含明文同步口令和密钥，请妥善保管。只恢复自己的备份。" : "默认只备份账本数据，导入时保留本机同步设置。").font(.caption)
+                Button {
+                    if let data = try? DatabaseManager.shared.exportFullBackupData(includeSyncSettings: includeSyncSettings) {
+                        exportDocument = BackupJSONDocument(data: data)
+                        showExporter = true
+                    } else {
+                        backupMessage = "生成备份失败"
+                    }
+                } label: {
+                    Label("备份全部数据到「文件 / iCloud Drive」", systemImage: "square.and.arrow.up")
+                }
+
+                Button {
+                    showImporter = true
+                } label: {
+                    Label("从备份文件一键恢复", systemImage: "square.and.arrow.down")
+                }
+
+                if let msg = backupMessage {
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundStyle(Color.teal)
+                }
+            }
+
+        }
+        .navigationTitle("导入、备份与恢复")
+    }
+}
+
+private struct ClassificationSettings: View {
+    @State private var aiEnabled = RemoteAIClassifier.isEnabled
+    @State private var aiTestStatus: String?
+    @State private var testing = false
+    @State private var success = false
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("通义千问自动分类", isOn: $aiEnabled)
+                    .onChange(of: aiEnabled) { _, newValue in
+                        RemoteAIClassifier.isEnabled = newValue
+                    }
+                Text("先在本机记账。遇到未分类的陌生商户，家庭服务器会将商户名和支付渠道发给通义千问。调用可能消耗百炼额度。")
+                    .font(.caption)
+                    .foregroundStyle(Color.secondary)
+                Button("测试通义千问 AI 分类（样例：途虎养车）") {
+                    aiTestStatus = "正在测试…"
+                    testing = true
+                    success = false
+                    Task {
+                        let (category, detail) = await RemoteAIClassifier.shared.classifyMerchant(merchant: "途虎养车", channel: "微信支付")
+                        aiTestStatus = detail
+                        success = category != nil
+                        testing = false
+                    }
+                }
+                .disabled(testing || !aiEnabled)
+                if let aiTestStatus {
+                    Text(aiTestStatus)
+                        .font(.footnote)
+                        .foregroundStyle(success ? Color.teal : Color.secondary)
+                }
+            } header: {
+                Text("陌生商户")
+            }
+
+        }
+        .navigationTitle("智能分类")
+    }
 }
 
 // MARK: - Hidden Secondary Page for Sensitive Cloud Sync Configuration
@@ -370,10 +379,9 @@ private struct CloudSyncSettingsView: View {
     @State private var endpointURL: String = ""
     @State private var apiKey: String = ""
     @State private var familyCode: String = ""
+    @State private var expanded = false
     @State private var revealSecrets: Bool = false
     @State private var copiedHint: Bool = false
-    @State private var aiEnabled: Bool = RemoteAIClassifier.isEnabled
-    @State private var aiTestStatus: String?
 
     var body: some View {
         Form {
@@ -406,88 +414,57 @@ private struct CloudSyncSettingsView: View {
             }
 
             if syncMode.usesNAS {
-            Section {
-                Picker("同步服务", selection: $provider) {
-                    ForEach(RemoteSyncProvider.allCases) { item in
-                        Text(item.rawValue).tag(item)
+                DisclosureGroup("高级连接设置", isExpanded: $expanded) {
+                    Picker("同步服务", selection: $provider) {
+                        ForEach(RemoteSyncProvider.allCases) { item in
+                            Text(item.rawValue).tag(item)
+                        }
                     }
-                }
 
-                if revealSecrets {
-                    TextField(
-                        provider == .supabase
-                            ? "Supabase URL"
-                            : "NAS HTTPS 地址（如 https://xxx.ts.net）",
-                        text: $endpointURL
-                    )
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-
-                    TextField("API Key / Anon Key", text: $apiKey)
+                    if revealSecrets {
+                        TextField(
+                            provider == .supabase
+                                ? "Supabase URL"
+                                : "NAS HTTPS 地址（如 https://xxx.ts.net）",
+                            text: $endpointURL
+                        )
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .keyboardType(.URL)
 
-                    TextField("家庭同步口令", text: $familyCode)
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled()
-                } else {
-                    HStack {
-                        Text("NAS 地址")
-                            .foregroundStyle(Color.secondary)
-                        Spacer()
-                        Text(endpointURL.isEmpty ? "未填写" : "••••••••")
-                            .foregroundStyle(Color.secondary)
-                    }
-                    HStack {
-                        Text("API Key")
-                            .foregroundStyle(Color.secondary)
-                        Spacer()
-                        Text(apiKey.isEmpty ? "未填写" : "••••••••")
-                            .foregroundStyle(Color.secondary)
-                    }
-                    HStack {
-                        Text("家庭口令")
-                            .foregroundStyle(Color.secondary)
-                        Spacer()
-                        Text(familyCode.isEmpty ? "未填写" : "••••••••")
-                            .foregroundStyle(Color.secondary)
-                    }
-                }
+                        TextField("API Key / Anon Key", text: $apiKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
 
-                Toggle("显示明文配置信息", isOn: $revealSecrets)
-            } header: {
-                Text("私有云 NAS 连接参数（默认隐藏）")
-            }
-            }
-
-            Section {
-                Toggle("通义千问 AI 脱敏自动分类", isOn: $aiEnabled)
-                    .onChange(of: aiEnabled) { _, newValue in
-                        RemoteAIClassifier.isEnabled = newValue
+                        TextField("家庭同步口令", text: $familyCode)
+                            .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                    } else {
+                        HStack {
+                            Text("NAS 地址")
+                                .foregroundStyle(Color.secondary)
+                            Spacer()
+                            Text(endpointURL.isEmpty ? "未填写" : "••••••••")
+                                .foregroundStyle(Color.secondary)
+                        }
+                        HStack {
+                            Text("API Key")
+                                .foregroundStyle(Color.secondary)
+                            Spacer()
+                            Text(apiKey.isEmpty ? "未填写" : "••••••••")
+                                .foregroundStyle(Color.secondary)
+                        }
+                        HStack {
+                            Text("家庭口令")
+                                .foregroundStyle(Color.secondary)
+                            Spacer()
+                            Text(familyCode.isEmpty ? "未填写" : "••••••••")
+                                .foregroundStyle(Color.secondary)
+                        }
                     }
-                Text("本地规则先 0 秒直接入账；仅对未命中的陌生商户发送「商户名 + 支付渠道」到你家极空间 /v1/ai/classify，绝不上传金额、卡号、余额或短信原文。")
-                    .font(.caption)
-                    .foregroundStyle(Color.secondary)
-                Button("测试通义千问 AI 分类（样例：途虎养车）") {
-                    aiTestStatus = "正在请求极空间 /v1/ai/classify..."
-                    Task {
-                        let (_, detail) = await RemoteAIClassifier.shared.classifyMerchant(merchant: "途虎养车", channel: "微信支付")
-                        await MainActor.run { aiTestStatus = detail }
-                    }
-                }
-                .tint(.teal)
-                if let aiTestStatus {
-                    Text(aiTestStatus)
-                        .font(.caption)
-                        .foregroundStyle(Color.teal)
-                }
-            } header: {
-                Text("通义千问 AI 智能分类（可随时关闭）")
-            }
 
-            Section {
-                if syncMode.usesNAS {
+                    Toggle("显示明文配置信息", isOn: $revealSecrets)
+
                     HStack(spacing: 12) {
                         Button("生成随机口令") {
                             familyCode = RemoteCloudSyncManager.generateFamilyCode()
@@ -508,27 +485,8 @@ private struct CloudSyncSettingsView: View {
                     }
                 }
 
-                Button {
-                    viewModel.updateMemberName(nameInput)
-                    let cfg = RemoteSyncConfig(
-                        syncMode: syncMode,
-                        provider: provider,
-                        endpointURL: endpointURL,
-                        apiKey: apiKey,
-                        familyCode: familyCode
-                    )
-                    viewModel.saveRemoteConfigAndSync(cfg)
-                    dismiss()
-                } label: {
-                    Text("保存并立即同步")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.teal)
             }
         }
-        .contentMargins(.bottom, 120, for: .scrollContent)
         .navigationTitle("云同步配置")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -557,6 +515,7 @@ private struct CloudSyncSettingsView: View {
             apiKey = cfg.apiKey
             familyCode = cfg.familyCode
             // Automatically show plain text only if not configured yet
+            expanded = !cfg.isConfigured
             revealSecrets = !cfg.isConfigured
         }
     }
@@ -576,6 +535,7 @@ private struct OneTapShortcutSetupSheet: View {
     @AppStorage("step_applepay_done") private var stepApplePayDone = false
 
     @State private var selfCheckResults: [ShortcutSelfCheckResult] = []
+    @AppStorage("fc_hide_amounts") private var hideAmounts = false
     @State private var smsLogs: [SMSDebugLogEntry] = []
     @State private var hintText: String?
 
@@ -587,7 +547,7 @@ private struct OneTapShortcutSetupSheet: View {
         NavigationStack {
             List {
                 if hasValidIcloudLink {
-                    Section("已就绪 · 真正一键导入（含全部预填动作）") {
+                    Section("安装快捷指令") {
                         Button {
                             if let url = URL(string: savedShortcutURL.trimmingCharacters(in: .whitespacesAndNewlines)) {
                                 openURL(url)
@@ -617,7 +577,7 @@ private struct OneTapShortcutSetupSheet: View {
                     }
                 }
 
-                Section("为什么不能直接塞动作 & 正确的一键共享法") {
+                DisclosureGroup("自定义截屏快捷指令") {
                     Text("苹果系统限制：App 不能直接往空白快捷指令里写入动作，只有通过「iCloud 快捷指令链接」才能真正一键导入全部预填动作。")
                         .font(.caption)
                         .foregroundStyle(Color.secondary)
@@ -661,15 +621,23 @@ private struct OneTapShortcutSetupSheet: View {
                     .tint(.teal)
                 }
 
-                Section("招商银行短信无感记账（避坑版 3 步）") {
-                    Text("① 快捷指令 -> 自动化 -> + -> 信息\n② 发件人留空不要填（招行实际号码常为 106980095555），只在「信息包含」填 招商银行 -> 下方务必选「立即运行」\n③ 添加动作「FamilyCost · 银行短信/邮件无感记账」-> 选「快捷指令输入」后再点一下蓝色标签把类型改为「内容」")
+                Section("截屏与 Apple Pay") {
+                    Text("截屏记账：在系统设置的「辅助功能 → 触控 → 轻点背面」中选择已安装的截屏快捷指令。")
+                    Text("Apple Pay：在快捷指令中添加「交易」自动化，选择支付卡和「立即运行」，绑定 FamilyCost 的 Apple Pay 动作。")
+                    ShortcutsLink().shortcutsLinkStyle(.automatic)
+                }
+
+                Section("银行短信自动化") {
+                    Text("① 快捷指令 -> 自动化 -> + -> 信息\n② 发件人选择手机收到短信的实际银行号码，点蓝色箭头选择「立即运行」\n③ 添加动作「FamilyCost · 银行短信/邮件无感记账」-> 选「快捷指令输入」后再点一下蓝色标签把类型改为「内容」")
                         .font(.caption)
                         .foregroundStyle(Color.secondary)
                 }
 
-                Section("最近短信自动记账触发日志") {
-                    if smsLogs.isEmpty {
-                        Text("暂无触发记录。如果已收到招行短信但此处为空，说明系统自动化尚未触发（请确认发件人已留空、且选了「立即运行」）。")
+                Section("自动化诊断") {
+                    if hideAmounts {
+                        Text("隐藏金额时暂不显示日志").foregroundStyle(.secondary)
+                    } else if smsLogs.isEmpty {
+                        Text("暂无触发记录。如果已收到招行短信但此处为空，说明系统自动化尚未触发（请确认填写了实际发件号码，并选择「立即运行」）。")
                             .font(.caption)
                             .foregroundStyle(Color.secondary)
                     } else {
@@ -693,13 +661,13 @@ private struct OneTapShortcutSetupSheet: View {
                     }
                 }
 
-                Section("配置完成清单") {
+                Section("手动核对清单") {
                     Toggle("轻点背面两下 -> 截屏自动记账", isOn: $stepBackTapDone)
                     Toggle("银行短信 / 邮件「立即运行」无感记账", isOn: $stepSmsDone)
                     Toggle("Apple Pay 交易「立即运行」无感记账", isOn: $stepApplePayDone)
                 }
 
-                Section("内置 4 项识别引擎自检") {
+                DisclosureGroup("识别引擎自检") {
                     Button {
                         runFullSelfCheck()
                     } label: {

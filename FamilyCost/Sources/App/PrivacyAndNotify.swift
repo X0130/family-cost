@@ -38,7 +38,7 @@ enum AutoNotifyPreference {
         let content = UNMutableNotificationContent()
         content.title = "FamilyCost 已自动记账"
         let sign = type == .expense ? "-" : (type == .transfer ? "⇄ " : "+")
-        content.body = "\(merchant) \(sign)\(MoneyFormat.yuan(fromCents: amountCents))"
+        content.body = MoneyFormat.isHidden ? "已记录一笔\(type.displayName)" : "\(merchant) \(sign)\(MoneyFormat.yuan(fromCents: amountCents))"
         content.sound = .default
         let req = UNNotificationRequest(identifier: "fc_auto_\(UUID().uuidString)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req)

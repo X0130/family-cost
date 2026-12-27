@@ -12,7 +12,7 @@ const MAX_JSON_BYTES = 5 * 1024 * 1024;
 const MAX_IPA_BYTES = 80 * 1024 * 1024;
 const AI_API_URL = process.env.AI_API_URL || "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions";
 const AI_API_KEY = process.env.AI_API_KEY || "";
-const AI_MODEL = process.env.AI_MODEL || "qwen-turbo";
+const AI_MODEL = process.env.AI_MODEL || "qwen-flash";
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(OTA_DIR, { recursive: true });

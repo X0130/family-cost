@@ -47,7 +47,6 @@ actor RemoteAIClassifier {
     private struct ClassifyRequest: Encodable {
         let merchant: String
         let channel: String
-        let note: String
         let allowed: [String]
     }
 
@@ -58,7 +57,7 @@ actor RemoteAIClassifier {
         let reason: String?
     }
 
-    func classifyMerchant(merchant: String, channel: String, note: String = "") async -> (category: String?, detail: String) {
+    func classifyMerchant(merchant: String, channel: String) async -> (category: String?, detail: String) {
         guard Self.isEnabled else {
             return (nil, "AI 分类开关已关闭")
         }
@@ -66,7 +65,7 @@ actor RemoteAIClassifier {
             return (nil, "通用渠道词不调用 AI")
         }
         let cfg = RemoteCloudSyncManager.shared.loadConfig()
-        guard cfg.provider == .customHTTP,
+        guard cfg.syncMode.usesNAS, cfg.provider == .customHTTP,
               !cfg.endpointURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return (nil, "未配置极空间 NAS 地址，已使用本地规则")
         }
@@ -86,7 +85,6 @@ actor RemoteAIClassifier {
         let payload = ClassifyRequest(
             merchant: String(merchant.prefix(40)),
             channel: String(channel.prefix(20)),
-            note: String(note.prefix(40)),
             allowed: Self.allowedExpenseCategories
         )
         guard let body = try? JSONEncoder().encode(payload) else {
@@ -96,12 +94,30 @@ actor RemoteAIClassifier {
 
         do {
             let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                return (nil, "NAS 返回非 200（请确认 Z4S 已更新最新版 node-server.mjs）")
+            guard let http = resp as? HTTPURLResponse else { return (nil, "家庭服务器未响应") }
+            switch http.statusCode {
+            case 200...299: break
+            case 401, 403: return (nil, "家庭服务器验证失败，请检查同步密钥")
+            case 404: return (nil, "家庭服务器尚未提供智能分类，请更新服务")
+            default: return (nil, "家庭服务器暂时不可用（\(http.statusCode)）")
             }
             let decoded = try JSONDecoder().decode(ClassifyResponse.self, from: data)
             if decoded.configured == false {
                 return (nil, "极空间尚未配置 AI_API_KEY，已安全降级为纯本地规则")
+            }
+            if let reason = decoded.reason {
+                switch reason {
+                case "upstream_http_401", "upstream_http_403":
+                    return (nil, "百炼授权失败，请检查密钥和模型权限")
+                case "upstream_http_404":
+                    return (nil, "模型或接口不可用，请检查服务器上的模型名称和地址")
+                case "upstream_http_429":
+                    return (nil, "百炼调用受限，请检查额度或稍后重试")
+                case "timeout_or_parse_error":
+                    return (nil, "模型超时或返回格式异常，请稍后重试")
+                default:
+                    if reason.hasPrefix("upstream_http_") { return (nil, "模型服务异常（\(reason.suffix(3))）") }
+                }
             }
             if let cat = decoded.category,
                cat != "other_expense",
@@ -117,8 +133,8 @@ actor RemoteAIClassifier {
     /// Post-save background refinement: only runs when local rules fell back to "other_expense".
     /// Strictly checks categoryRevision == 0 so it never overwrites a user's manual edit or creates duplicates.
     func refineTransactionIfNeeded(_ tx: TransactionRecord, channel: String) async {
-        guard tx.type == .expense, tx.categoryId == "other_expense" else { return }
-        let (picked, _) = await classifyMerchant(merchant: tx.merchant, channel: channel, note: tx.note)
+        guard tx.type == .expense, tx.categoryId == "other_expense", tx.duplicateOf == nil, tx.categoryRevision == 0 else { return }
+        let (picked, _) = await classifyMerchant(merchant: tx.merchant, channel: channel)
         guard let categoryId = picked else { return }
         if let updated = try? DatabaseManager.shared.applyAICategoryIfUnedited(id: tx.id, categoryId: categoryId) {
             if updated.ledgerId == DatabaseManager.familyLedgerID {

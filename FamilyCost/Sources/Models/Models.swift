@@ -443,6 +443,21 @@ struct LedgerError: LocalizedError {
 }
 
 enum MoneyFormat {
+    static var isHidden: Bool { UserDefaults.standard.bool(forKey: "fc_hide_amounts") }
+
+    static func expressionCents(_ text: String) -> Int? {
+        let input = text.replacingOccurrences(of: ",", with: ".")
+        let terms = input.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "+" || $0 == "-" })
+        guard let first = terms.first, var result = parse(String(first)) else { return nil }
+        let operators = input.filter { $0 == "+" || $0 == "-" }
+        for (op, term) in zip(operators, terms.dropFirst()) {
+            guard let value = parse(String(term)) else { return nil }
+            result += op == "+" ? value : -value
+            guard abs(result) < 1_000_000_000_000 else { return nil }
+        }
+        return result
+    }
+
     static func parse(_ text: String) -> Int? {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard value.range(of: #"^[0-9]{1,10}([.][0-9]{0,2})?$"#, options: .regularExpression) != nil,
