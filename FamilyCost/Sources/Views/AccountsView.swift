@@ -386,16 +386,22 @@ private struct AddSavingsGoalSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("创建") {
+                        guard let target = openingBalance(targetText), target > 0,
+                              let initial = initialText.isEmpty ? 0.0 : openingBalance(initialText),
+                              initial >= 0 else {
+                            viewModel.problem = "请输入正数目标和非负的已存金额，最多两位小数"
+                            return
+                        }
                         viewModel.addSavingsGoal(
                             name: name,
-                            targetYuan: Double(targetText) ?? 0,
+                            targetYuan: target,
                             initialYuan: initial,
                             deadlineText: deadlineText
                         )
                         guard viewModel.problem == nil else { return }
                         dismiss()
                     }
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || (Double(targetText) ?? 0) <= 0)
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || targetText.isEmpty)
                 }
             }
         }
