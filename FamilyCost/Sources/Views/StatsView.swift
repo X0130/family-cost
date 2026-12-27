@@ -45,7 +45,8 @@ struct StatsView: View {
     }
 
     private var displayed: [TransactionRecord] {
-        period == .month ? viewModel.transactions : records
+        if period == .month { return viewModel.transactions }
+        return renderedRange == rangeID ? records : []
     }
 
     @State private var renderedRange = ""
@@ -70,7 +71,7 @@ struct StatsView: View {
                 .listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 3, trailing: 0))
 
                 overview
-                if period == .month && !hideAmounts && !trend.isEmpty {
+                if period == .month && renderedRange == rangeID && !hideAmounts && !trend.isEmpty {
                     Section("近六个月净支出") {
                         MonthlyChart(values: trend, selection: $selected)
                         if let point = trend.first(where: { $0.id == selected }) {
@@ -157,7 +158,7 @@ struct StatsView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("净支出").font(.subheadline).foregroundStyle(.secondary)
                 Text(money(net)).font(.largeTitle.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.5)
-                if period == .month, !hideAmounts, let previous {
+                if period == .month, renderedRange == rangeID, !hideAmounts, let previous {
                     let title = Calendar.current.isDate(viewModel.selectedMonth, equalTo: Date(), toGranularity: .month)
                         ? "较上月同期" : "较上月"
                     Text("\(title) \(MoneyFormat.yuan(fromCents: net - previous, signed: true))")
@@ -221,6 +222,11 @@ struct StatsView: View {
         let insight = viewModel.familyHealthInsight
         let rest = viewModel.familyBudgetCents - insight.thisMonthExpenseCents
         return Section("家庭概览") {
+            NavigationLink {
+                MonthlyBudgetEditor()
+            } label: {
+                LabeledContent("家庭月预算", value: money(viewModel.familyBudgetCents))
+            }
             LabeledContent(rest < 0 ? "超出预算" : "预算剩余", value: money(abs(rest)))
             if Calendar.current.isDate(Date(), equalTo: viewModel.selectedMonth, toGranularity: .month) {
                 LabeledContent("剩余日均可用", value: money(insight.dailyRemainingCents))
@@ -420,6 +426,47 @@ struct MonthlyChart: View {
             ))
         }
         .padding(.vertical, 6)
+    }
+}
+
+private struct MonthlyBudgetEditor: View {
+    @EnvironmentObject private var model: AppViewModel
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("fc_hide_amounts") private var hidden = false
+    @State private var input = ""
+    @FocusState private var focused: Bool
+
+    private var cents: Int? {
+        MoneyFormat.parse(input.replacingOccurrences(of: ",", with: "."))
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("当前月预算", value: MoneyFormat.display(model.familyBudgetCents, hidden: hidden))
+                HStack {
+                    Text("新月预算")
+                    TextField("金额（元）", text: $input)
+                        .multilineTextAlignment(.trailing)
+                        .keyboardType(.decimalPad)
+                        .focused($focused)
+                }
+            } footer: {
+                Text("每个月共用这项预算，保存后会同步给家庭成员。")
+            }
+        }
+        .navigationTitle("家庭月预算")
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") {
+                    guard let cents, cents > 0 else { return }
+                    model.updateFamilyBudget(yuan: Double(cents) / 100)
+                    if model.problem == nil { dismiss() }
+                }
+                .disabled((cents ?? 0) <= 0)
+            }
+        }
+        .onAppear { focused = true }
     }
 }
 

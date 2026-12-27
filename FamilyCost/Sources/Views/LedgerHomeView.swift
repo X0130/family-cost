@@ -25,6 +25,8 @@ struct LedgerHomeView: View {
     @State private var filterMemberName = ""
     @State private var range = SearchRange.month
     @State private var history: [TransactionRecord] = []
+    @State private var loadedHistoryKey = ""
+    private var historyKey: String { "\(range.rawValue)-\(viewModel.scope.rawValue)" }
     @State private var detail: TransactionRecord?
     @State private var editing: TransactionRecord?
     @State private var moveCandidate: TransactionRecord?
@@ -35,7 +37,8 @@ struct LedgerHomeView: View {
     }
 
     private var source: [TransactionRecord] {
-        range == .month ? viewModel.transactions : history
+        if range == .month { return viewModel.transactions }
+        return loadedHistoryKey == historyKey ? history : []
     }
 
     private var results: [TransactionRecord] {
@@ -83,17 +86,24 @@ struct LedgerHomeView: View {
             .sensoryFeedback(.selection, trigger: viewModel.selectedMonth)
             .onChange(of: viewModel.scope) { filterMemberName = "" }
             .task(id: "\(range.rawValue)-\(viewModel.scope.rawValue)-\(viewModel.dataRevision)") {
-                guard range != .month else { history = []; return }
+                guard range != .month else { history = []; loadedHistoryKey = ""; return }
                 let interval = range.interval(ending: viewModel.selectedMonth)
                 let scope = viewModel.scope
-                history = []
+                let key = historyKey
                 do {
                     let records = try await Task.detached(priority: .userInitiated) {
                         try DatabaseManager.shared.fetchTransactions(scope: scope, interval: interval)
                     }.value
-                    if !Task.isCancelled { history = records }
+                    if !Task.isCancelled && key == historyKey {
+                        history = records
+                        loadedHistoryKey = key
+                    }
                 } catch {
-                    if !Task.isCancelled { viewModel.problem = error.localizedDescription }
+                    if !Task.isCancelled && key == historyKey {
+                        history = []
+                        loadedHistoryKey = key
+                        viewModel.problem = error.localizedDescription
+                    }
                 }
             }
         }
@@ -142,14 +152,16 @@ struct LedgerHomeView: View {
             if !filtering && !viewModel.pendingReviewTransactions.isEmpty {
                 Button { showPendingReview = true } label: {
                     HStack {
-                        Label("\(viewModel.pendingReviewTransactions.count) 笔待确认", systemImage: "tray.full.fill")
+                        Label("\(viewModel.pendingReviewTransactions.count) 笔待确认 · 全部月份", systemImage: "tray.full.fill")
                         Spacer()
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
 
-            if rows.isEmpty {
+            if range != .month && loadedHistoryKey != historyKey {
+                ProgressView("正在查找账单…").frame(maxWidth: .infinity)
+            } else if rows.isEmpty {
                 ContentUnavailableView {
                     Label(filtering ? "没有匹配的账单" : "本月还没有账单", systemImage: filtering ? "magnifyingglass" : "receipt")
                 } description: {

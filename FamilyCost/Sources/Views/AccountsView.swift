@@ -295,6 +295,13 @@ private struct AccountDetails: View {
     }
 }
 
+private func openingBalance(_ text: String) -> Double? {
+    let value = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+    let negative = value.hasPrefix("-")
+    guard let cents = MoneyFormat.parse(negative ? String(value.dropFirst()) : value) else { return nil }
+    return Double(negative ? -cents : cents) / 100
+}
+
 private struct AddAccountSheet: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
@@ -330,11 +337,15 @@ private struct AddAccountSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
+                        guard let initial = initialText.isEmpty ? 0.0 : openingBalance(initialText) else {
+                            viewModel.problem = "期初余额最多保留两位小数"
+                            return
+                        }
                         viewModel.addAccount(
                             name: name,
                             scope: scope,
                             type: type,
-                            initialYuan: Double(initialText) ?? 0,
+                            initialYuan: initial,
                             keywordsCSV: keywordsText
                         )
                         guard viewModel.problem == nil else { return }
@@ -378,7 +389,7 @@ private struct AddSavingsGoalSheet: View {
                         viewModel.addSavingsGoal(
                             name: name,
                             targetYuan: Double(targetText) ?? 0,
-                            initialYuan: Double(initialText) ?? 0,
+                            initialYuan: initial,
                             deadlineText: deadlineText
                         )
                         guard viewModel.problem == nil else { return }
@@ -479,6 +490,7 @@ private struct EditAccountSheet: View {
                 }
                 Button("取消", role: .cancel) {}
             }
+            .ledgerAlert(viewModel)
             .navigationTitle("编辑账户")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -487,12 +499,16 @@ private struct EditAccountSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
+                        guard let initial = hidden ? Double(account.initialBalanceCents) / 100 : openingBalance(initialText) else {
+                            viewModel.problem = "请填写有效的期初余额，最多两位小数"
+                            return
+                        }
                         if viewModel.updateAccount(
                             account,
                             name: name,
                             scope: scope,
                             type: type,
-                            initialYuan: hidden ? Double(account.initialBalanceCents) / 100 : Double(initialText) ?? 0,
+                            initialYuan: initial,
                             keywordsCSV: keywordsText
                         ) {
                             dismiss()

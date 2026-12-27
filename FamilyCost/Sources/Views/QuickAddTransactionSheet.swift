@@ -113,9 +113,13 @@ struct QuickAddTransactionSheet: View {
                                 .focused($amountFocused)
                                 .frame(minWidth: 120, maxWidth: 240)
                         }
-                        if amountString.contains("+") || amountString.contains("-") {
+                        if !amountString.isEmpty {
                             if let total = MoneyFormat.expressionCents(amountString) {
-                                Text("合计 \(MoneyFormat.yuan(fromCents: total))").monospacedDigit()
+                                if total <= 0 {
+                                    Text("合计金额需要大于零").font(.footnote).foregroundStyle(.secondary)
+                                } else if amountString.contains("+") || amountString.contains("-") {
+                                    Text("合计 \(MoneyFormat.yuan(fromCents: total))").monospacedDigit()
+                                }
                             } else {
                                 Text("请补全金额，最多两位小数").font(.footnote).foregroundStyle(.secondary)
                             }
@@ -344,7 +348,7 @@ struct QuickAddTransactionSheet: View {
     private func commitSave(again: Bool) {
         guard canSave else { return }
         let acc = account
-        let fee = feeText.isEmpty ? 0 : (MoneyFormat.parse(feeText) ?? -1)
+        let fee = feeText.isEmpty ? 0 : (MoneyFormat.parse(feeText.replacingOccurrences(of: ",", with: ".")) ?? -1)
         if type == .transfer && fee < 0 { viewModel.problem = "请填写有效手续费"; return }
         if viewModel.addManualTransaction(
             merchant: merchant,

@@ -32,7 +32,14 @@ final class AppViewModel: ObservableObject {
     @Published var recurringItems: [RecurringItem] = []
     @Published var savingsGoals: [SavingsGoal] = []
     @Published var eventTagSummaries: [EventTagSummary] = []
-    @Published var pendingReviewTransactions: [TransactionRecord] = []
+    @Published private var allPendingReviews: [TransactionRecord] = []
+    var pendingReviewTransactions: [TransactionRecord] {
+        switch scope {
+        case .all: return allPendingReviews
+        case .family: return allPendingReviews.filter { $0.ledgerId == DatabaseManager.familyLedgerID }
+        case .personal: return allPendingReviews.filter { $0.ledgerId == DatabaseManager.personalLedgerID }
+        }
+    }
     @Published var lastMonthFamilyExpenseCents: Int = 0
     @Published var familyBudgetCents: Int = 800_000
     @Published var syncBannerText: String?
@@ -253,7 +260,7 @@ final class AppViewModel: ObservableObject {
         recurringItems = try db.fetchRecurringItems()
         savingsGoals = try db.fetchSavingsGoals()
         eventTagSummaries = try db.fetchEventTagSummaries()
-        pendingReviewTransactions = try db.fetchPendingReviewTransactions()
+        allPendingReviews = try db.fetchPendingReviewTransactions()
 
         if let prevMonth = Calendar.current.date(byAdding: .month, value: -1, to: selectedMonth) {
             let prevTxs = try db.fetchTransactions(scope: .family, month: prevMonth)

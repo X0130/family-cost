@@ -68,6 +68,54 @@ final class LedgerTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(TransactionRecord.self,from:JSONEncoder().encode(marker)),marker)
     }
 
+    func testAmountExpressions() {
+        XCTAssertEqual(MoneyFormat.expressionCents("0.10+0.20"), 30)
+        XCTAssertEqual(MoneyFormat.expressionCents("19.99+1,01-5"), 1600)
+        XCTAssertEqual(MoneyFormat.expressionCents("5-5"), 0)
+        for text in ["", "2+", "5--3", "0.005", "2x3", "9999999999.99+0.01"] {
+            XCTAssertNil(MoneyFormat.expressionCents(text))
+        }
+        XCTAssertEqual(MoneyFormat.display(1500, hidden: true), "¥****")
+    }
+
+    func testScopedSearchAndAtomicEdits() throws {
+        let db = try database()
+        let expense = row()
+        _ = try db.insertTransaction(expense, manual: true)
+        var draft = expense
+        draft.ledgerId = DatabaseManager.personalLedgerID
+        draft.note = "已修改"
+        draft.categoryId = "shopping"
+        let saved = try db.saveEdit(original: expense, draft: draft, remember: false)
+        XCTAssertThrowsError(try db.saveEdit(original: expense, draft: expense, remember: false))
+        XCTAssertThrowsError(try db.toggleTransactionLedger(id: saved.id, expectedLedger: expense.ledgerId))
+        let end = Date(timeIntervalSince1970: 100)
+        XCTAssertTrue(try db.fetchTransactions(scope: .personal, interval: DateInterval(start: end.addingTimeInterval(-50), end: end)).isEmpty)
+        XCTAssertTrue(try db.fetchTransactions(scope: .family).isEmpty)
+        let rows = try db.fetchTransactions(scope: .personal, interval: DateInterval(start: end, duration: 10),
+                                            accountID: "acc_shared_pot", limit: 1)
+        XCTAssertEqual(rows, [saved])
+        XCTAssertEqual(rows.first?.note, draft.note)
+        XCTAssertEqual(rows.first?.categoryId, draft.categoryId)
+    }
+
+    func testLinkedRefundFollowsCategoryButCannotMoveAlone() throws {
+        let db = try database()
+        let expense = row()
+        _ = try db.insertTransaction(expense, manual: true)
+        var refund = row(.refund)
+        refund.refundOf = expense.id
+        _ = try db.insertTransaction(refund, manual: true)
+        var draft = expense
+        draft.categoryId = "medical"
+        let saved = try db.saveEdit(original: expense, draft: draft, remember: false)
+        XCTAssertEqual(try db.transaction(id: refund.id)?.categoryId, draft.categoryId)
+        draft.ledgerId = DatabaseManager.personalLedgerID
+        draft.note = "不应写入"
+        XCTAssertThrowsError(try db.saveEdit(original: saved, draft: draft, remember: false))
+        XCTAssertEqual(try db.transaction(id: expense.id), saved)
+    }
+
     func testCashAndCSV() {
         XCTAssertEqual(MoneyFormat.parse("19.99"),1999)
         XCTAssertNil(MoneyFormat.parse("19.999"))
