@@ -3,7 +3,11 @@ options:
   bundleIdPrefix: com.familycost
   deploymentTarget:
     iOS: "18.0"
-  xcodeVersion: "15.4"
+  xcodeVersion: "16.4"
+settings:
+  base:
+    ALWAYS_SEARCH_USER_PATHS: NO
+    IPHONEOS_DEPLOYMENT_TARGET: "18.0"
 packages:
   GRDB:
     url: https://github.com/groue/GRDB.swift.git
@@ -60,7 +64,9 @@ targets:
       - path: Sources/Intents/WidgetEntry.swift
     settings:
       base:
+        PRODUCT_NAME: FamilyWidgets
         PRODUCT_BUNDLE_IDENTIFIER: com.familycost.i4trial.widgets
+        APPLICATION_EXTENSION_API_ONLY: YES
         INFOPLIST_FILE: Widgets/Info.plist
         CODE_SIGN_ENTITLEMENTS: Widgets/Widgets.entitlements
         SWIFT_VERSION: "5.9"

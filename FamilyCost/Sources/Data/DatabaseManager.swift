@@ -822,6 +822,26 @@ final class DatabaseManager {
         try restoreTransactions(ids: [id]).first
     }
 
+    func calibrate(_ expected: AccountBalanceSummary, to target: Int) throws {
+        try dbPool.write { db in
+            guard var card = try Account.fetchOne(db, key: expected.id), card == expected.account, !card.isDeleted else {
+                throw LedgerError("账户已变动，请重新核对余额")
+            }
+            let delta = try Int.fetchOne(db, sql: """
+                SELECT COALESCE(SUM(CASE WHEN account_id=? THEN
+                    CASE WHEN type IN ('expense','transfer') THEN -amount_cents-fee_cents ELSE amount_cents END
+                    ELSE 0 END + CASE WHEN type='transfer' AND target_account_id=? THEN amount_cents ELSE 0 END),0)
+                FROM transactions WHERE is_deleted=0 AND duplicate_of IS NULL AND unresolved_transfer=0
+                """, arguments: [card.id, card.id]) ?? 0
+            guard expected.currentBalanceCents == card.initialBalanceCents + delta else {
+                throw LedgerError("有新流水，请重新核对余额")
+            }
+            card.initialBalanceCents = target - delta
+            card.updatedAt = max(card.updatedAt + 1, Int64(Date().timeIntervalSince1970))
+            try card.update(db)
+        }
+    }
+
     func saveAccount(_ account: Account) throws {
         try dbPool.write { db in
             try account.save(db)

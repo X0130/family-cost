@@ -55,7 +55,7 @@ struct SpokenLedger {
         for word in words { q = q.replacingOccurrences(of: word, with: "") }
         let exact = BillCategory.all.first { $0.name == q }?.id ?? ["餐饮":"dining","交通":"transport","购物":"shopping","医疗":"medical","娱乐":"entertainment"][q]
         let rows = try DatabaseManager.shared.fetchTransactions(scope: scope, interval: range).filter { tx in
-            guard income ? tx.type == .income : tx.netCost != 0 else { return false }
+            guard (income ? tx.type == .income : tx.netCost != 0) else { return false }
             if q.isEmpty { return true }
             if let exact { return tx.costCategory == exact }
             return [tx.merchant,tx.note,tx.eventTag,tx.paidByName,tx.paymentLabel,BillCategory.find(tx.costCategory).name]

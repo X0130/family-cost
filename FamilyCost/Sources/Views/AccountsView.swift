@@ -5,6 +5,7 @@ struct AccountsView: View {
     @AppStorage("fc_hide_amounts") private var hideAmounts = false
     @State private var showAddAccount = false
     @AppStorage("fc_compact_accounts") private var compact = false
+    @AppStorage("fc_stack_accounts") private var stacked = false
     @State private var showingAccount: Account?
     @State private var showAddGoal = false
     @State private var contributingGoal: SavingsGoal?
@@ -13,6 +14,7 @@ struct AccountsView: View {
         NavigationStack {
             List {
                 Section {
+                    BalanceSummary(accounts: viewModel.accountSummaries, hidden: hideAmounts)
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("家庭共享资产")
@@ -39,6 +41,20 @@ struct AccountsView: View {
 
                 accountSection("家庭共享账户", summaries: viewModel.sharedAccounts)
                 accountSection("我的私密账户", summaries: viewModel.privateAccounts)
+                if !viewModel.archivedAccounts.isEmpty {
+                    DisclosureGroup("已归档账户") {
+                        ForEach(viewModel.archivedAccounts) { summary in
+                            HStack {
+                                Text(summary.account.name)
+                                Spacer()
+                                Button("恢复") {
+                                    WalletPrefs.setArchived(false, id: summary.id)
+                                    viewModel.reload()
+                                }.buttonStyle(.bordered)
+                            }
+                        }
+                    }
+                }
 
                 Section {
                     if viewModel.savingsGoals.isEmpty {
@@ -75,19 +91,20 @@ struct AccountsView: View {
                                     .tint(.teal)
                                 }
 
-                                ProgressView(value: goal.progress)
+                                if !hideAmounts { ProgressView(value: goal.progress)
                                     .tint(goal.progress >= 1.0 ? Color.green : Color.teal)
-                                    .animation(.spring(response: 0.4, dampingFraction: 0.85), value: goal.progress)
+                                    .animation(.spring(response: 0.4, dampingFraction: 0.85), value: goal.progress) }
 
                                 HStack {
                                     Text("已存 \(MoneyFormat.display(goal.currentCents, hidden: hideAmounts))")
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(Color.teal)
                                     Spacer()
-                                    Text("目标 \(MoneyFormat.display(goal.targetCents, hidden: hideAmounts)) · \(Int(goal.progress * 100))%")
+                                    Text(hideAmounts ? "目标 ¥****" : "目标 \(MoneyFormat.display(goal.targetCents, hidden: false)) · \(Int(goal.progress * 100))%")
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(Color.secondary)
                                 }
+                                DepositShares(goal: goal, hidden: hideAmounts)
                             }
                             .padding(.vertical, 4)
                             .contextMenu {
@@ -128,10 +145,11 @@ struct AccountsView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { compact.toggle() } label: {
-                        Image(systemName: compact ? "rectangle.stack" : "list.bullet")
-                    }
-                    .accessibilityLabel(compact ? "卡片视图" : "列表视图")
+                    Menu {
+                        Button("卡片") { withAnimation(.snappy) { compact = false; stacked = false } }
+                        Button("堆叠") { withAnimation(.snappy) { compact = false; stacked = true } }
+                        Button("列表") { withAnimation(.snappy) { compact = true; stacked = false } }
+                    } label: { Label("账户显示方式", systemImage: "rectangle.stack") }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -163,6 +181,18 @@ struct AccountsView: View {
     private func accountSection(_ title: String, summaries: [AccountBalanceSummary]) -> some View {
         Section(title) {
             if summaries.isEmpty { Text("还没有账户").foregroundStyle(.secondary) }
+            if stacked && !compact && summaries.count > 1 {
+                Button {
+                    withAnimation(.snappy) { stacked = false }
+                } label: {
+                    VStack(spacing: -56) {
+                        ForEach(summaries) { item in
+                            AccountRow(summary: item, compact: false, hideAmounts: hideAmounts)
+                        }
+                    }
+                }.buttonStyle(.plain).listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets()).accessibilityHint("展开所有账户")
+            } else {
             ForEach(summaries) { item in
                 Button { showingAccount = item.account } label: {
                     AccountRow(summary: item, compact: compact, hideAmounts: hideAmounts)
@@ -172,6 +202,11 @@ struct AccountsView: View {
                 .listRowInsets(compact ? EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16)
                                       : EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 .listRowSeparator(.hidden)
+            }
+            .onMove { from, to in
+                WalletPrefs.order(summaries, source: from, destination: to)
+                viewModel.reload()
+            }
             }
         }
     }
@@ -184,11 +219,10 @@ private struct AccountRow: View {
 
     var body: some View {
         let account = summary.account
-        let shared = account.scope == .shared
         let amount = MoneyFormat.display(summary.currentBalanceCents, hidden: hideAmounts)
         if compact {
             HStack {
-                Label(account.name, systemImage: shared ? "person.2" : "lock")
+                Label(account.name, systemImage: account.brand.symbol)
                 Spacer()
                 Text(amount).font(.headline.monospacedDigit())
                 Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
@@ -196,7 +230,7 @@ private struct AccountRow: View {
         } else {
             VStack(alignment: .leading, spacing: 18) {
                 HStack {
-                    Label(account.name, systemImage: shared ? "person.2.fill" : "lock.fill")
+                    Label(account.name, systemImage: account.brand.symbol)
                         .font(.headline)
                     Spacer()
                     Text(account.type.displayName).font(.footnote).foregroundStyle(.white.opacity(0.85))
@@ -206,7 +240,7 @@ private struct AccountRow: View {
             }
             .padding(18)
             .foregroundStyle(.white)
-            .background((shared ? Color(red: 0.04, green: 0.31, blue: 0.29) : Color(red: 0.12, green: 0.17, blue: 0.23)).gradient,
+            .background(account.brand.color.gradient,
                         in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
     }
@@ -219,6 +253,7 @@ private struct AccountDetails: View {
     let accountID: String
     @State private var transactions: [TransactionRecord] = []
     @State private var edit = false
+    @State private var archive = false
     @State private var selection: String?
     @State private var detail: TransactionRecord?
     @State private var editingBill: TransactionRecord?
@@ -257,6 +292,15 @@ private struct AccountDetails: View {
                         MonthlyChart(values: balances(summary.currentBalanceCents), selection: $selection)
                     }
                 }
+                Section {
+                    if !hidden {
+                        NavigationLink("校准余额") { CalibrateBalance(summary: summary) }
+                    }
+                    if summary.account.type == .credit {
+                        NavigationLink("账单日与还款提醒") { CardDates(account: summary.account) }
+                    }
+                    Button("归档账户") { archive = true }
+                }
                 Section("账户流水") {
                     if transactions.isEmpty { Text("暂无流水").foregroundStyle(.secondary) }
                     ForEach(transactions) { tx in
@@ -277,6 +321,13 @@ private struct AccountDetails: View {
                         .billSwipeActions(tx, editing: $editingBill, model: model)
                     }
                 }
+            }
+        }
+        .confirmationDialog("仅在本机隐藏账户，停止自动匹配并移出资产总计。保留历史流水。", isPresented: $archive, titleVisibility: .visible) {
+            Button("归档") {
+                WalletPrefs.setArchived(true, id: accountID)
+                model.reload()
+                dismiss()
             }
         }
         .navigationTitle("账户详情")

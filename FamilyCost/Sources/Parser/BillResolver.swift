@@ -65,7 +65,8 @@ enum BillResolver {
         let memoryRule = try db.fetchMerchantRule(for: merchantKey)
         let semanticText = "\(bill.merchant) \(bill.suggestedNote)"
 
-        var matchedAccount = matchAccount(paymentMethod: bill.paymentMethod, accounts: accounts)
+        let archived = WalletPrefs.archived
+        var matchedAccount = matchAccount(paymentMethod: bill.paymentMethod, accounts: accounts.filter { !archived.contains($0.id) })
         if matchedAccount == nil, let tail = extractFourDigitTail(in: bill.paymentMethod) {
             matchedAccount = autoCreatePrivateCardAccount(
                 paymentMethod: bill.paymentMethod,

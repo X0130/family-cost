@@ -27,6 +27,7 @@ final class AppViewModel: ObservableObject {
     @Published var selectedMonth: Date = Date()
     @Published private(set) var dataRevision = 0
     @Published var allMonthTransactions: [TransactionRecord] = []
+    @Published var archivedAccounts: [AccountBalanceSummary] = []
     @Published var accountSummaries: [AccountBalanceSummary] = []
     @Published var merchantRules: [MerchantRule] = []
     @Published var recurringItems: [RecurringItem] = []
@@ -257,7 +258,10 @@ final class AppViewModel: ObservableObject {
         let db = DatabaseManager.shared
         do {
         allMonthTransactions = try db.fetchTransactions(scope: .all, month: selectedMonth)
-        accountSummaries = try db.fetchAccountBalanceSummaries()
+        let accounts = WalletPrefs.sorted(try db.fetchAccountBalanceSummaries())
+        let archived = WalletPrefs.archived
+        accountSummaries = accounts.filter { !archived.contains($0.id) }
+        archivedAccounts = accounts.filter { archived.contains($0.id) }
         merchantRules = try db.fetchAllMerchantRules()
         recurringItems = try db.fetchRecurringItems()
         savingsGoals = try db.fetchSavingsGoals()
@@ -586,6 +590,7 @@ final class AppViewModel: ObservableObject {
         updated.initialBalanceCents = initialCents
         updated.updatedAt = max(now, original.updatedAt + 1)
         guard write({ try DatabaseManager.shared.saveAccount(updated) }) else { return false }
+        if original.type == .credit && type != .credit { CardReminder.clear(original.id) }
         if scope == .shared || original.scope == .shared {
             triggerRemoteSync(reason: "更新账户设置")
         }
@@ -599,6 +604,7 @@ final class AppViewModel: ObservableObject {
               deleted != nil else {
             return false
         }
+        CardReminder.clear(account.id)
         if account.scope == .shared {
             triggerRemoteSync(reason: "删除共享账户")
         }

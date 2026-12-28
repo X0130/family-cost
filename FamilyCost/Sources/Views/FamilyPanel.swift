@@ -139,12 +139,12 @@ private struct AvatarPicker: View {
         .alert("无法读取照片，请换一张", isPresented: $failed) { Button("好") {} }
         .task(id: item) {
             guard let item else { return }
-            let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                            kCGImageSourceCreateThumbnailWithTransform: true,
-                           kCGImageSourceThumbnailMaxPixelSize: 240] as CFDictionary
+                           kCGImageSourceThumbnailMaxPixelSize: 240]
             guard let data = try? await item.loadTransferable(type: Data.self),
                   let src = CGImageSourceCreateWithData(data as CFData, nil),
-                  let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, options),
+                  let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary),
                   let jpeg = UIImage(cgImage: thumb).jpegData(compressionQuality: 0.84) else {
                 if !Task.isCancelled { failed = true }
                 return

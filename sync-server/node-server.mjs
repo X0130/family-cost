@@ -318,6 +318,44 @@ const server = http.createServer((req, res) => {
   }
 
   // Sanitized AI Merchant Classification Endpoint (receives merchant + channel ONLY; never amounts, card numbers, or raw SMS)
+  if (req.method === "POST" && reqUrl === "/v1/ai/review") {
+    if (!API_KEY || req.headers["x-api-key"] !== API_KEY) return sendJSON(res, 401, {error: "Unauthorized"});
+    if (!AI_API_KEY) return sendJSON(res, 503, {error: "AI not configured"});
+    let data = "";
+    req.on("data", chunk => {
+      if (data.length + chunk.length > 4096) { req.destroy(); return; }
+      data += chunk;
+    });
+    req.on("end", async () => {
+      let shares;
+      try { shares = JSON.parse(data).shares; }
+      catch { return sendJSON(res, 400, {error: "Invalid JSON"}); }
+      const categories = {dining:"餐饮",groceries:"买菜日用",utilities:"水电",transport:"交通",shopping:"购物",
+        housing:"住房",medical:"医疗",entertainment:"娱乐",telecom:"通信",bank_fee:"手续费",other_expense:"其他"};
+      const pairs = Object.entries(shares ?? {});
+      if (!pairs.length || pairs.length > 5 ||
+          pairs.some(([id,pct]) => !Object.hasOwn(categories,id) || !Number.isInteger(pct) || pct < 0 || pct > 100) ||
+          pairs.reduce((total, [,pct]) => total + pct,0) > 100) {
+        return sendJSON(res,400,{error:"Expected up to five category percentages"});
+      }
+      try {
+        const result = await fetch(AI_API_URL, {
+          method:"POST", signal: AbortSignal.timeout(5500),
+          headers:{"Content-Type":"application/json", Authorization:"Bearer " + AI_API_KEY},
+          body:JSON.stringify({model:AI_MODEL,temperature:0.2,max_tokens:180,messages:[
+            {role:"system",content:"用简体中文两句话简明概括本月主要开销占比，再给一条可以核对的记账建议。只提供了部分正支出分类，禁止推断收支金额、其他月份、成员身份和消费原因。"},
+            {role:"user",content:pairs.map(([id,pct]) => categories[id] + " " + pct + "%").join("，")}
+          ]})
+        });
+        if (!result.ok) return sendJSON(res,502,{error:"Model unavailable"});
+        const review = (await result.json())?.choices?.[0]?.message?.content;
+        if (typeof review !== "string" || !review.trim()) return sendJSON(res,502,{error:"No summary"});
+        return sendJSON(res,200,{review:review.trim().slice(0,400)});
+      } catch { return sendJSON(res,502,{error:"Review unavailable"}); }
+    });
+    return;
+  }
+
   if (req.method === "POST" && reqUrl === "/v1/ai/classify") {
     if (API_KEY && req.headers["x-api-key"] !== API_KEY) {
       return sendJSON(res, 401, { error: "Unauthorized" });
