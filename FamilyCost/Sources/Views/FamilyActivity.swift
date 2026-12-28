@@ -187,4 +187,4 @@ struct Wishes: View {
             model.triggerRemoteSync(reason:"心愿清单")
         } catch { model.problem = error.localizedDescription }
     }
-}\n
+}

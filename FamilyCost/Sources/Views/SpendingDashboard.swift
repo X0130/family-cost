@@ -183,4 +183,4 @@ struct YearTrend: View {
             } else { Text("轻点或滑动图表查看月份").font(.caption).foregroundStyle(.secondary) }
         }
     }
-}\n
+}

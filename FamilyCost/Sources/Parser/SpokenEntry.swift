@@ -51,4 +51,4 @@ extension SpokenLedger {
             return row
         }
     }
-}\n
+}

@@ -244,4 +244,4 @@ private struct AnswerMembers: View {
             }
         }
     }
-}\n
+}

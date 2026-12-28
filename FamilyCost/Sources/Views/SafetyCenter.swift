@@ -170,4 +170,4 @@ private struct SnapshotInfo: View {
             }
         }
     }
-}\n
+}

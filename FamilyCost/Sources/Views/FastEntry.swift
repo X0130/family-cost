@@ -174,4 +174,4 @@ struct BatchPreview: View {
             }.navigationTitle("核对多笔收支").toolbar { Button("返回") { dismiss() } }
         }
     }
-}\n
+}

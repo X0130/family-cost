@@ -182,4 +182,4 @@ private struct CategoryOptions: View {
             dismiss()
         } catch { errorText = error.localizedDescription; target = "" }
     }
-}\n
+}
