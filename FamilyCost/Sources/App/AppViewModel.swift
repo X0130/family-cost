@@ -451,7 +451,8 @@ final class AppViewModel: ObservableObject {
         let prefs = UserDefaults.standard
         for item in recurringItems {
             let key = "fc_recurring_start_" + item.id
-            guard let start = prefs.object(forKey: key) as? Date, start <= now,
+            guard item.amountCents > 0, item.amountCents < 1_000_000_000_000,
+                  let start = prefs.object(forKey: key) as? Date, start <= now,
                   var anchor = c.dateInterval(of: .month, for: start)?.start else { continue }
             while anchor <= now {
                 if let due = ScheduleMath.due(in: anchor, day: item.billingDay, annualMonth: item.annualMonth),

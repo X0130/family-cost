@@ -981,6 +981,12 @@ final class DatabaseManager {
 
     func applyFamilySyncPacket(_ packet: FamilySyncPacket) throws -> Int {
         var merged = 0
+        var notify = false
+        let owner = currentMemberId
+        let configured = UserDefaults.standard.integer(forKey: "fc_alert_amount")
+        let threshold = (configured > 0 ? min(configured,100000) : 1000) * 100
+        let now = Int64(Date().timeIntervalSince1970)
+        let enabled = AutoNotifyPreference.isEnabled
         try dbPool.write { db in
             for acc in packet.sharedAccounts where acc.scope == .shared {
                 if let local = try Account.fetchOne(db, key: acc.id), local.updatedAt >= acc.updatedAt {
@@ -991,8 +997,14 @@ final class DatabaseManager {
             }
 
             for tx in packet.familyTransactions where tx.ledgerId == Self.familyLedgerID {
-                if try mergeTransaction(tx, db: db) { merged += 1 }
-
+                let qualifies = enabled && !notify && !tx.isDeleted && !tx.needsReview &&
+                    tx.type == .expense && tx.amountCents >= threshold && tx.paidByMemberId != owner &&
+                    tx.occurredAt >= now - 86400 && tx.occurredAt <= now && tx.duplicateOf == nil
+                let fresh = qualifies ? try TransactionRecord.fetchOne(db, key: tx.id) == nil : false
+                if try mergeTransaction(tx, db: db) {
+                    merged += 1
+                    if fresh { notify = true }
+                }
             }
 
             let remoteBudgetTs = packet.familyBudgetUpdatedAt ?? Int64(Date().timeIntervalSince1970)
@@ -1023,6 +1035,7 @@ final class DatabaseManager {
                 merged += 1
             }
         }
+        if notify { AutoNotifyPreference.postFamilyAlert() }
         if let url = packet.sharedShortcutURL?.trimmingCharacters(in: .whitespacesAndNewlines),
            url.hasPrefix("https://www.icloud.com/shortcuts/"),
            (UserDefaults.standard.string(forKey: "shortcut_icloud_link") ?? "").isEmpty {

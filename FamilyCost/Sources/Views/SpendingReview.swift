@@ -61,6 +61,7 @@ struct SpendingReview: View {
                     Text("切换到家庭或个人账本，可分别计算和设置预算。").font(.footnote)
                 } else if let amount = suggestion {
                     LabeledContent("前三个月月均净支出", value: money(history.map(net).reduce(0,+)/3))
+                    ReviewAction(title: "千问预算建议", purpose: "plan", amounts: Dictionary(grouping: history.flatMap { $0 }, by: \.costCategory).mapValues(net))
                     TextField("每月希望额外节省（选填）", text: $target).keyboardType(.decimalPad)
                     let saving = target.isEmpty ? 0 : (MoneyFormat.parse(target) ?? -1)
                     if saving >= 0 && saving < amount {
@@ -110,6 +111,7 @@ struct SpendingReview: View {
         let deltas = current.map { ($0.key, $0.value - (prior.first?[$0.key] ?? 0)) }.filter { $0.1 > 0 }.sorted { $0.1 > $1.1 }
         return Group {
             if let last = samples.first, !last.isEmpty, !deltas.isEmpty {
+                ReviewAction(title: "请千问分析增支", purpose: "change", amounts: Dictionary(uniqueKeysWithValues: deltas))
                 Text(isNow ? "比上月同期多花在哪" : "比上月多花在哪").font(.headline)
                 ForEach(Array(deltas.prefix(3)), id: \.0) { entry in
                     NavigationLink(value: BillBreakdown.category(entry.0)) {
@@ -143,6 +145,7 @@ struct YearReview: View {
             if let top = total.max(by: { $0.value < $1.value }) {
                 LabeledContent("净支出最高 · \(top.key) 月", value: MoneyFormat.yuan(fromCents: top.value))
             }
+            ReviewAction(title: "千问年度回顾", purpose: "year", amounts: Dictionary(grouping: rows, by: \.costCategory).mapValues { entries in entries.reduce(0) { $0 + $1.netCost } })
             DisclosureGroup("逐月收支") {
                 ForEach(months.keys.sorted(), id: \.self) { month in
                     let records = months[month] ?? []
@@ -155,6 +158,41 @@ struct YearReview: View {
                     }
                 }
             }
+        }
+    }
+}
+
+private struct ReviewAction: View {
+    let title: String
+    let purpose: String
+    let amounts: [String:Int]
+    @State private var confirm = false
+    @State private var waiting = false
+    @State private var text = ""
+    @State private var generation = UUID()
+    var body: some View {
+        let positive = amounts.filter { $0.value > 0 }
+        if RemoteAIClassifier.isEnabled && !positive.isEmpty {
+            Button { confirm = true } label: {
+                Label(waiting ? "分析中…" : title, systemImage: "sparkles")
+            }.disabled(waiting)
+                .confirmationDialog("仅向千问发送前五项分类和占比，不含金额、流水、照片、姓名或备注。需要新版 NAS 服务，可能消耗百炼额度。", isPresented: $confirm, titleVisibility: .visible) {
+                    Button("发送分类占比") {
+                        let sum = max(1, positive.values.reduce(0,+))
+                        let pairs = positive.sorted { $0.value > $1.value }.prefix(5)
+                        let shares = Dictionary(uniqueKeysWithValues: pairs.map { ($0.key,Int(Double($0.value)*100/Double(sum))) })
+                        waiting = true
+                        let token = generation
+                        Task {
+                            let result = await RemoteAIClassifier.shared.review(shares: shares, purpose: purpose)
+                            guard generation == token else { return }
+                            text = result
+                            waiting = false
+                        }
+                    }
+                }
+                .onChange(of: amounts) { generation = UUID(); text = ""; waiting = false }
+            if !text.isEmpty { Text(text).font(.subheadline) }
         }
     }
 }

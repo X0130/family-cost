@@ -157,7 +157,7 @@ actor RemoteAIClassifier {
         return reply.period + reply.term + reply.type
     }
 
-    func review(shares: [String:Int]) async -> String {
+    func review(shares: [String:Int], purpose: String = "month") async -> String {
         let cfg = RemoteCloudSyncManager.shared.loadConfig()
         guard Self.isEnabled, cfg.syncMode.usesNAS, cfg.provider == .customHTTP,
               let url = URL(string: cfg.endpointURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")) + "/v1/ai/review")
@@ -167,12 +167,15 @@ actor RemoteAIClassifier {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !cfg.apiKey.isEmpty { request.setValue(cfg.apiKey, forHTTPHeaderField: "X-API-Key") }
         do {
-            request.httpBody = try JSONEncoder().encode(["shares": shares])
+            struct Body: Encodable { let shares: [String:Int]; let purpose: String }
+            request.httpBody = try JSONEncoder().encode(Body(shares: shares, purpose: purpose))
             let (data, response) = try await session.data(for: request)
             if (response as? HTTPURLResponse)?.statusCode == 404 { return "NAS 服务暂不支持月报解读，请更新服务。已显示本机月报。" }
-            struct Reply: Decodable { let review: String }
+            struct Reply: Decodable { let review: String; let purpose: String? }
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { return "云端解读暂时不可用，已保留本机月报。" }
-            return try JSONDecoder().decode(Reply.self, from: data).review
+            let reply = try JSONDecoder().decode(Reply.self, from: data)
+            guard purpose == "month" || reply.purpose == purpose else { return "NAS 服务尚未支持此分析，请更新服务文件。本机统计仍可使用。" }
+            return reply.review
         } catch { return "云端解读失败，已保留本机月报。" }
     }
 

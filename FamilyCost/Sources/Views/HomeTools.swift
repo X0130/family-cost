@@ -128,8 +128,9 @@ struct FavoritesBar: View {
     let copy: (TransactionRecord) -> Void
     var body: some View {
         let visible = items.filter { model.scope == .all || ($0.isFamilyBill ? ViewScope.family : .personal) == model.scope }
-        Group {
+        VStack(alignment: .leading, spacing: 4) {
             if !visible.isEmpty && !hidden {
+                Text("常用账单").font(.caption).foregroundStyle(.secondary)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
                         ForEach(visible) { tx in
@@ -143,6 +144,8 @@ struct FavoritesBar: View {
                         }
                     }
                 }
+            } else if !hidden {
+                Text("本账本暂无常用项，长按账单即可添加").font(.caption).foregroundStyle(.secondary)
             }
         }
         .task(id: pins + ":" + String(model.dataRevision)) {

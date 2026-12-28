@@ -31,6 +31,15 @@ enum AutoNotifyPreference {
         }
     }
 
+    static func postFamilyAlert() {
+        guard isEnabled else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "FamilyCost"
+        content.body = "家庭账本有新的大额支出，打开统计查看。"
+        content.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "family-large", content: content, trigger: nil))
+    }
+
     /// Posts a privacy-safe local banner after silent SMS/Apple Pay recording.
     /// Strictly omits card numbers, balances, and raw SMS text.
     static func postRecordedBanner(merchant: String, amountCents: Int, type: TransactionType) {

@@ -363,11 +363,18 @@ const server = http.createServer((req, res) => {
       data += chunk;
     });
     req.on("end", async () => {
-      let shares;
-      try { shares = JSON.parse(data).shares; }
+      let shares, purpose;
+      try { ({shares,purpose = "month"} = JSON.parse(data)); }
       catch { return sendJSON(res, 400, {error: "Invalid JSON"}); }
       const categories = {dining:"餐饮",groceries:"买菜日用",utilities:"水电",transport:"交通",shopping:"购物",
         housing:"住房",medical:"医疗",entertainment:"娱乐",telecom:"通信",bank_fee:"手续费",other_expense:"其他"};
+      const prompts = {
+        month:"简明概括本月主要开销占比，再给一条可以核对的记账建议。",
+        plan:"按前三个月合并支出的分类占比，指出一个可先核对的弹性开支和一项可能需要预留的固定开支，给出一条可执行的月预算建议。禁止推算预算金额。",
+        change:"以下是相对上期增加的各项支出在所有增加项中的占比。指出增支集中在哪，并给出一条回查建议。不能把增支占比称作总支出占比或增长率。",
+        year:"总结全年主要支出分类占比，再给一条明年可执行的记账计划。"
+      };
+      if (typeof purpose !== "string" || !Object.hasOwn(prompts, purpose)) return sendJSON(res,400,{error:"Unknown purpose"});
       const pairs = Object.entries(shares ?? {});
       if (!pairs.length || pairs.length > 5 ||
           pairs.some(([id,pct]) => !Object.hasOwn(categories,id) || !Number.isInteger(pct) || pct < 0 || pct > 100) ||
@@ -379,14 +386,14 @@ const server = http.createServer((req, res) => {
           method:"POST", signal: AbortSignal.timeout(5500),
           headers:{"Content-Type":"application/json", Authorization:"Bearer " + AI_API_KEY},
           body:JSON.stringify({model:AI_MODEL,temperature:0.2,max_tokens:180,messages:[
-            {role:"system",content:"用简体中文两句话简明概括本月主要开销占比，再给一条可以核对的记账建议。只提供了部分正支出分类，禁止推断收支金额、其他月份、成员身份和消费原因。"},
+            {role:"system",content:"用简体中文两三句话" + prompts[purpose] + "只提供了部分正值分类，禁止推断收支金额、未提供的月份、成员身份和消费原因。"},
             {role:"user",content:pairs.map(([id,pct]) => categories[id] + " " + pct + "%").join("，")}
           ]})
         });
         if (!result.ok) return sendJSON(res,502,{error:"Model unavailable"});
         const review = (await result.json())?.choices?.[0]?.message?.content;
         if (typeof review !== "string" || !review.trim()) return sendJSON(res,502,{error:"No summary"});
-        return sendJSON(res,200,{review:review.trim().slice(0,400)});
+        return sendJSON(res,200,{review:review.trim().slice(0,400),purpose});
       } catch { return sendJSON(res,502,{error:"Review unavailable"}); }
     });
     return;
