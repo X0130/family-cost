@@ -88,3 +88,23 @@ enum ScheduleMath {
         return value >= mean * 2 && value - mean >= 5000
     }
 }
+
+enum MarketMath {
+    static func convert(usd: Decimal, rate: Decimal, gold: Bool) -> Decimal {
+        let gramsPerTroyOunce = Decimal(311034768) / 10000000
+        return gold ? usd * rate / gramsPerTroyOunce : usd * rate
+    }
+    static func number(_ text: String) -> Decimal? {
+        let normalized = text.replacingOccurrences(of:",",with:".")
+        guard normalized.range(of:#"^[0-9]{1,10}(\.[0-9]{1,8})?$"#,options:.regularExpression) != nil,
+              let value = Decimal(string: normalized,locale:Locale(identifier:"en_US_POSIX")), value > 0 else { return nil }
+        return value
+    }
+    static func cents(_ amount: Decimal) -> Int? {
+        guard !amount.isNaN, amount >= 0, amount < 100_000_000_000_000 else { return nil }
+        var raw = amount * 100
+        var result = Decimal()
+        NSDecimalRound(&result,&raw,0,.plain)
+        return NSDecimalNumber(decimal:result).intValue
+    }
+}

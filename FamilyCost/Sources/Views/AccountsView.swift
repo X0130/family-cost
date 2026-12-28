@@ -43,6 +43,7 @@ struct AccountsView: View {
                 if !hideAmounts && !viewModel.sharedAccounts.isEmpty {
                     SharedHistory()
                 }
+                InvestmentLink()
                 NavigationLink { Wishes() } label: { Label("家庭心愿清单",systemImage:"heart.text.square") }
                 accountSection("家庭共享账户", summaries: viewModel.sharedAccounts)
                 accountSection("我的私密账户", summaries: viewModel.privateAccounts)

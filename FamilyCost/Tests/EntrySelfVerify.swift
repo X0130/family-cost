@@ -3,6 +3,17 @@ import Foundation
 @main
 struct EntrySelfVerify {
     static func main() throws {
+        let gold = MarketMath.convert(usd:Decimal(311034768) / 100000,rate:7,gold:true)
+        precondition(MarketMath.cents(gold * 10) == 700000)
+        let bitcoin = MarketMath.convert(usd:50000,rate:7,gold:false)
+        precondition(MarketMath.cents(bitcoin * MarketMath.number("0.00000001")!) == 0)
+        precondition(MarketMath.cents(bitcoin * MarketMath.number("0.12345678")!) == 4320987)
+        precondition(MarketMath.cents(Decimal(1005) / 1000) == 101)
+        precondition(MarketMath.cents(-1) == nil)
+        precondition(MarketMath.cents(100_000_000_000_000) == nil)
+        for invalid in ["-1", "0", "1e5", "0.000000001","NaN",""] {
+            precondition(MarketMath.number(invalid) == nil)
+        }
         let now = Date(timeIntervalSince1970: 1800000000)
         let meal = try SpokenLedger.parse("今天中午和老婆吃火锅花了168", now: now)
         precondition(meal.0 == 16800 && meal.1 == "火锅" && !meal.3)
