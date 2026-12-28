@@ -482,6 +482,7 @@ struct GoalDeposit: Codable, Hashable, Identifiable {
 }
 
 extension SavingsGoal {
+    var isLocalGoal: Bool { id.hasPrefix("local_goal_") }
     var deposits: [GoalDeposit] {
         guard let depositsJSON else { return [] }
         return (try? JSONDecoder().decode([GoalDeposit].self, from: Data(depositsJSON.utf8))) ?? []
@@ -498,7 +499,7 @@ extension SavingsGoal {
 
     func merging(_ other: SavingsGoal) throws -> SavingsGoal {
         var latest = updatedAt >= other.updatedAt ? self : other
-        guard !latest.isDeleted else { return latest }
+        guard !latest.isDeleted, !latest.isPosition else { return latest }
         let entries = Dictionary((deposits + other.deposits).map { ($0.id,$0) }, uniquingKeysWith: { a,_ in a })
         guard !entries.isEmpty else { return latest }
         if entries.count > latest.deposits.count {

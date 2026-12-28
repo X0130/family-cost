@@ -852,6 +852,22 @@ final class DatabaseManager {
         }
     }
 
+    func changeSharedPosition(_ item:Holding, original:Holding?, remove:Bool) throws {
+        let key = LedgerHolding(item:item,shared:true).id
+        try dbPool.write { db in
+            let current = try SavingsGoal.fetchOne(db,key:key)
+            guard current?.sharedPosition?.item == original,
+                  (current == nil) == (original == nil), !remove || original != nil else {
+                throw LedgerError("家人已修改或移除这笔持仓，请重新打开")
+            }
+            let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+            let prior = current?.updatedAt ?? 0
+            guard prior < Int64.max else { throw LedgerError("持仓时间异常") }
+            let row = try SavingsGoal.positionRow(item,removed:remove,revision:max(stamp,prior + 1))
+            try row.save(db)
+        }
+    }
+
     func saveSavingsGoal(_ goal: SavingsGoal) throws {
         try dbPool.write { db in
             try goal.save(db)
@@ -862,7 +878,7 @@ final class DatabaseManager {
         let now = Int64(Date().timeIntervalSince1970)
         try dbPool.write { db in
             guard var goal = try SavingsGoal.fetchOne(db, key: id) else { return }
-            guard deltaCents > 0, !goal.isDeleted else { throw LedgerError("目标已失效或金额无效") }
+            guard deltaCents > 0, !goal.isDeleted, !goal.isPosition else { throw LedgerError("目标已失效或金额无效") }
             try goal.addDeposit(deltaCents, member: currentMemberId, name: currentMemberName)
             goal.updatedAt = max(now, goal.updatedAt + 1)
             try goal.update(db)

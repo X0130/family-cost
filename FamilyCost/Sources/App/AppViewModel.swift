@@ -44,6 +44,7 @@ final class AppViewModel: ObservableObject {
     @Published var merchantRules: [MerchantRule] = []
     @Published var recurringItems: [RecurringItem] = []
     @Published var savingsGoals: [SavingsGoal] = []
+    @Published private(set) var personalGoals: [SavingsGoal] = []
     @Published var eventTagSummaries: [EventTagSummary] = []
     @Published private var allPendingReviews: [TransactionRecord] = []
     var pendingReviewTransactions: [TransactionRecord] {
@@ -279,6 +280,7 @@ final class AppViewModel: ObservableObject {
         merchantRules = try db.fetchAllMerchantRules()
         recurringItems = try db.fetchRecurringItems()
         savingsGoals = try db.fetchSavingsGoals()
+        personalGoals = (try? readPrivateGoals()) ?? []
         eventTagSummaries = try db.fetchEventTagSummaries(scope:scope)
         allPendingReviews = try db.fetchPendingReviewTransactions()
 
@@ -490,11 +492,24 @@ final class AppViewModel: ObservableObject {
 
     // MARK: - Family Savings Goals
 
-    func addSavingsGoal(name: String, targetYuan: Double, initialYuan: Double, deadlineText: String) {
+    private func readPrivateGoals() throws -> [SavingsGoal] {
+        guard let data = UserDefaults.standard.data(forKey:"fc15_local_goals") else { return [] }
+        return try JSONDecoder().decode([SavingsGoal].self,from:data).filter { $0.isLocalGoal }
+    }
+    private func updatePrivateGoals(_ change:(inout [SavingsGoal]) throws -> Void) {
+        _ = write {
+            var rows = try readPrivateGoals()
+            try change(&rows)
+            UserDefaults.standard.set(try JSONEncoder().encode(rows),forKey:"fc15_local_goals")
+            personalGoals = rows
+        }
+    }
+
+    func addSavingsGoal(name: String, targetYuan: Double, initialYuan: Double, deadlineText: String, personal: Bool = false) {
         guard let targetCents = cents(targetYuan), let initial = cents(initialYuan) else { return }
         guard targetCents > 0 else { problem = "请检查金额"; return }
         let goal = SavingsGoal(
-            id: "goal_\(UUID().uuidString.prefix(8))",
+            id: (personal ? "local_goal_" : "goal_") + UUID().uuidString,
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             targetCents: targetCents,
             currentCents: max(0, initial),
@@ -502,6 +517,7 @@ final class AppViewModel: ObservableObject {
             isDeleted: false,
             updatedAt: Int64(Date().timeIntervalSince1970)
         )
+        if personal { updatePrivateGoals { $0.insert(goal,at:0) }; return }
         var attributed = goal
         if initial > 0 {
             attributed.currentCents = 0
@@ -515,12 +531,21 @@ final class AppViewModel: ObservableObject {
     func contributeToSavingsGoal(_ goal: SavingsGoal, amountYuan: Double) {
         guard let cents = cents(amountYuan) else { return }
         guard cents != 0 else { problem = "请检查金额"; return }
+        if goal.isLocalGoal {
+            updatePrivateGoals { rows in
+                guard let i = rows.firstIndex(where:{ $0.id == goal.id }), cents > 0,
+                      rows[i].currentCents <= Int.max - cents else { throw LedgerError("目标或金额无效") }
+                rows[i].currentCents += cents
+            }
+            return
+        }
         guard write({ try DatabaseManager.shared.contributeToSavingsGoal(id: goal.id, deltaCents: cents) }) else { return }
         triggerRemoteSync(reason: "家庭目标存入")
         reload()
     }
 
     func deleteSavingsGoal(_ goal: SavingsGoal) {
+        if goal.isLocalGoal { updatePrivateGoals { $0.removeAll { row in row.id == goal.id } }; return }
         guard write({ try DatabaseManager.shared.softDeleteSavingsGoal(id: goal.id) }) else { return }
         triggerRemoteSync(reason: "删除家庭目标")
         reload()

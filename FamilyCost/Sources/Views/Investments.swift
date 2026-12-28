@@ -52,40 +52,48 @@ final class WalletQuotes: ObservableObject {
 }
 
 struct InvestmentLink: View {
+    let portfolio: PortfolioRows
     @Binding var showing: Bool
     @ObservedObject var quotes: WalletQuotes
-    @AppStorage("fc15_holdings") private var data = Data()
     @AppStorage("fc_hide_amounts") private var hidden = false
     var body: some View {
-        NavigationLink { InvestmentPage(quotes:quotes).onAppear { showing = true }.onDisappear { showing = false } } label: {
+        Button { showing = true } label: {
             HStack(spacing:12) {
                 Image(systemName:"chart.line.uptrend.xyaxis").font(.title3).foregroundStyle(.teal)
                 VStack(alignment:.leading,spacing:3) {
                     Text("理财账户").font(.headline)
-                    if hidden || data.isEmpty { Text("黄金 · BTC · 其他持仓").font(.caption).foregroundStyle(.secondary) }
+                    if hidden || portfolio.rows.isEmpty { Text("黄金 · BTC · 其他持仓").font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer()
-                if !hidden, let items = try? JSONDecoder().decode([Holding].self,from:data), !items.isEmpty {
-                    if let amount = quotes.book.total(items) {
+                if !hidden, !portfolio.rows.isEmpty {
+                    if let amount = quotes.book.total(portfolio.items) {
                         Text(MoneyFormat.yuan(fromCents:amount)).monospacedDigit()
                     } else { Text("待估值").foregroundStyle(.secondary) }
                 }
-            }.padding(.vertical,4)
-        }
+                Image(systemName:"chevron.right").font(.footnote).foregroundStyle(.secondary)
+            }.padding(.vertical,4).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 }
 
 struct InvestmentPage: View {
+    @EnvironmentObject private var model: AppViewModel
     @ObservedObject var quotes: WalletQuotes
     @AppStorage("fc_hide_amounts") private var hidden = false
     @AppStorage("fc15_holdings") private var data = Data()
     @AppStorage("fc15_market_auto") private var auto = true
-    @State private var editing: Holding?
-    @State private var removing: Holding?
-    private var decoded: [Holding]? {
-        data.isEmpty ? [] : (try? JSONDecoder().decode([Holding].self,from:data))
+    @State private var editing: LedgerHolding?
+    @State private var adding = false
+    @State private var removing: LedgerHolding?
+    private var portfolio: PortfolioRows { PortfolioRows(scope:model.scope,privateData:data,goals:model.savingsGoals) }
+    private var items: [Holding] { portfolio.items }
+    private var visibility: String {
+        switch model.scope {
+        case .family: return "家庭持仓会同步给家人。"
+        case .personal: return "个人持仓仅保存在本机。"
+        case .all: return "家庭持仓会同步给家人，个人持仓仅保存在本机。"
+        }
     }
-    private var items: [Holding] { decoded ?? [] }
     private var book: PriceBook { quotes.book }
     private var busy: Bool { quotes.busy }
     private var warning: String { quotes.warning }
@@ -110,21 +118,20 @@ struct InvestmentPage: View {
                 Text("国际金价按金衡盎司换算，不含工费和回收差价。Gold API 美元报价按 Frankfurter 参考汇率折算，汇率非实时。休市或延迟时保留上次价格。")
             }
             Section {
-                if decoded == nil {
-                    Text("本机持仓读取失败，已停止写入以保护原数据。").foregroundStyle(.orange)
-                } else {
-                    ForEach(items) { item in position(item) }
-                    Button { editing = Holding() } label: { Label("添加持仓",systemImage:"plus.circle.fill") }
-                        .disabled(hidden)
-                    if hidden { Text("点右上角眼睛显示金额后可修改持仓").font(.caption).foregroundStyle(.secondary) }
-                }
-            } header: { Text("我的持仓") } footer: {
-                Text("只保存在本机，包含在本机设置快照内。估值计入个人净资产，不计入收支或家庭账本。请勿在现金账户重复登记同一笔资产。")
+                Button { adding = true } label: { Label("添加持仓",systemImage:"plus.circle.fill") }
+                if portfolio.incomplete { Text("部分持仓读取失败，未计入估值。").foregroundStyle(.orange) }
+                ForEach(portfolio.rows) { row in position(row) }
+                if hidden { Text("显示金额后可编辑已有持仓。").font(.caption).foregroundStyle(.secondary) }
+            } header: { Text(model.scope.rawValue + "持仓") } footer: {
+                Text(visibility + "估值计入对应账本净资产，不产生收支。请勿在现金账户重复登记。")
             }
         }
+        .contentMargins(.bottom,90,for:.scrollContent)
+        .ledgerAlert(model)
         .navigationTitle("理财账户")
         .toolbar {
             ToolbarItemGroup(placement:.topBarTrailing) {
+                Button { adding = true } label: { Image(systemName:"plus") }.accessibilityLabel("添加理财持仓")
                 Button { hidden.toggle() } label: { Image(systemName:hidden ? "eye.slash" : "eye") }.accessibilityLabel("切换金额可见性")
                 Button { Task { await quotes.refresh() } } label: {
                     if busy { ProgressView() } else { Image(systemName:"arrow.clockwise") }
@@ -132,25 +139,17 @@ struct InvestmentPage: View {
             }
         }
         .refreshable { await quotes.refresh() }
-        .sheet(item:$editing) { item in
-            HoldingEditor(draft:item) { changed in
-                guard var next = decoded else { return false }
-                if let i = next.firstIndex(where:{ $0.id == changed.id }) { next[i] = changed }
-                else { next.append(changed) }
-                return persist(next)
+        .sheet(isPresented:$adding) { HoldingEditor() }
+        .sheet(item:$editing) { entry in HoldingEditor(original:entry) }
+        .confirmationDialog(removing?.shared == true ? "从家庭账本移除这笔持仓？家人的持仓列表也会更新。" : "从本机移除这笔持仓？",isPresented:Binding(get:{removing != nil},set:{ if !$0 { removing = nil } }),titleVisibility:.visible,presenting:removing) { row in
+            Button("移除持仓",role:.destructive) {
+                do { try model.changePosition(row.item,shared:row.shared,original:row.item,remove:true) }
+                catch { model.problem = error.localizedDescription }
             }
         }
-        .confirmationDialog("从本机移除这笔持仓？不会产生卖出记录。",isPresented:Binding(get:{removing != nil},set:{ if !$0 { removing = nil } }),titleVisibility:.visible,presenting:removing) { item in
-            Button("移除持仓",role:.destructive) { _ = persist(items.filter { $0.id != item.id }) }
-        }
-    }
-    private func persist(_ next:[Holding]) -> Bool {
-        guard decoded != nil, let encoded = try? JSONEncoder().encode(next) else { return false }
-        data = encoded
-        return true
     }
     private var summary: some View {
-        let total = book.total(items)
+        let total = portfolio.incomplete ? nil : book.total(items)
         let cost = items.reduce(0) { $0 + ($1.cost ?? 0) }
         let delayed = items.contains { $0.kind != .other && stale($0.kind) }
         return Section {
@@ -189,11 +188,17 @@ struct InvestmentPage: View {
             }
         }.padding(.vertical,3)
     }
-    private func position(_ item: Holding) -> some View {
+    private func position(_ row: LedgerHolding) -> some View {
+        let item = row.item
         let value = item.value(book)
-        return Button { editing = item } label: {
+        return Button { editing = row } label: {
             VStack(spacing:6) {
-                HStack { Text(item.title).font(.headline); Spacer(); Text(money(value)).monospacedDigit() }
+                HStack {
+                    Text(hidden ? item.kind.label : item.title).font(.headline)
+                    if model.scope == .all { Text(row.shared ? "家庭" : "我的").font(.caption).foregroundStyle(.secondary) }
+                    Spacer()
+                    Text(money(value)).monospacedDigit()
+                }
                 if !hidden {
                     HStack {
                         Text(item.kind.label + " · " + item.units + " " + item.kind.unit)
@@ -205,22 +210,53 @@ struct InvestmentPage: View {
         }.buttonStyle(.plain).disabled(hidden)
         .swipeActions(allowsFullSwipe:false) {
             if !hidden {
-                Button("移除",role:.destructive) { removing = item }
-                Button("编辑") { editing = item }.tint(.teal)
+                Button("移除",role:.destructive) { removing = row }
+                Button("编辑") { editing = row }.tint(.teal)
             }
         }
     }
 
 }
 
-private struct HoldingEditor: View {
+struct HoldingEditor: View {
+    @EnvironmentObject private var model: AppViewModel
     @Environment(\.dismiss) private var dismiss
-    @State var draft: Holding
-    let save: (Holding) -> Bool
-    @State private var error = false
+    let original: LedgerHolding?
+    let onSaved: () -> Void
+    @State private var draft: Holding
+    @State private var chooseFamily = false
+    @State private var failure = ""
+    init(original:LedgerHolding? = nil,onSaved:@escaping () -> Void = {}) {
+        self.original = original
+        self.onSaved = onSaved
+        _draft = State(initialValue:original?.item ?? Holding())
+    }
+    private var shared: Bool {
+        original?.shared ?? (model.scope == .family || (model.scope == .all && chooseFamily))
+    }
+    private var hint: String? {
+        if draft.name.count > 30 { return "名称请控制在 30 个字内" }
+        if draft.kind == .other && draft.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { return "请输入产品名称" }
+        if MarketMath.number(draft.units) == nil { return "请输入大于零的数量，最多 8 位小数" }
+        if draft.cost == nil { return "请输入人民币总成本，最多两位小数" }
+        if !draft.valid { return "请核对数量和当前单价" }
+        return nil
+    }
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    if original == nil && model.scope == .all {
+                        Picker("账本",selection:$chooseFamily) {
+                            Text("家庭").tag(true)
+                            Text("我的").tag(false)
+                        }.pickerStyle(.segmented)
+                    } else {
+                        LabeledContent("账本",value:shared ? "家庭" : "我的")
+                    }
+                } footer: {
+                    Text(shared ? "保存后，家人可以查看和修改名称、数量和成本。" : "这笔持仓仅保存在本机。")
+                }
                 Section {
                     Picker("品种",selection:$draft.kind) {
                         ForEach(InvestmentKind.allCases,id:\.self) { kind in Text(kind.label).tag(kind) }
@@ -230,18 +266,22 @@ private struct HoldingEditor: View {
                     field("总成本（元）",$draft.basis)
                     if draft.kind == .other { field("当前单价（元）",$draft.manual) }
                 } footer: {
-                    Text("请输入全部持仓的人民币总成本，最多两位小数。数量最多八位小数。增减持仓后请同步修改数量和总成本。")
+                    if let hint { Text(hint) }
+                    else { Text("保存后计入净资产，不会从现金账户自动扣款。") }
                 }
-                if error { Text("保存失败，请重新打开后再试。").foregroundStyle(.orange) }
-            }.navigationTitle("理财持仓").navigationBarTitleDisplayMode(.inline)
+                if !failure.isEmpty { Text(failure).foregroundStyle(.orange) }
+            }.navigationTitle(original == nil ? "添加理财持仓" : "编辑理财持仓").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
                     Button("保存") {
                         draft.name = draft.name.trimmingCharacters(in:.whitespacesAndNewlines)
-                        guard draft.valid, save(draft) else { error = true; return }
-                        dismiss()
-                    }.disabled(!draft.valid)
+                        do {
+                            try model.changePosition(draft,shared:shared,original:original?.item)
+                            onSaved()
+                            dismiss()
+                        } catch { failure = error.localizedDescription }
+                    }.disabled(hint != nil)
                 }
             }
         }

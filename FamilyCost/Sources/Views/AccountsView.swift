@@ -15,21 +15,29 @@ struct AccountsView: View {
     @AppStorage("fc15_holdings") private var data = Data()
     private var family: Bool { viewModel.scope != .personal }
     private var personal: Bool { viewModel.scope != .family }
-    private var holdings: [Holding]? {
-        guard personal, !data.isEmpty else { return [] }
-        return try? JSONDecoder().decode([Holding].self,from:data)
+    @State private var addInvestment = false
+    @State private var savedInvestment = false
+    private var portfolio: PortfolioRows {
+        PortfolioRows(scope:viewModel.scope,privateData:data,goals:viewModel.savingsGoals)
+    }
+    private var goals: [SavingsGoal] {
+        let shared = family ? viewModel.savingsGoals.filter { !$0.id.hasPrefix("wish_") && !$0.isPosition } : []
+        return shared + (personal ? viewModel.personalGoals : [])
+    }
+    private var goalHeading: String {
+        viewModel.scope == .family ? "家庭存钱目标" : viewModel.scope == .personal ? "我的存钱目标" : "存钱目标"
     }
     private var trackQuotes: Bool {
-        active && phase == .active && auto && personal &&
-        (holdings?.contains { $0.kind != .other } == true || showingMarkets)
+        active && phase == .active && auto &&
+        (portfolio.items.contains { $0.kind != .other } == true || showingMarkets)
     }
     @State private var showingMarkets = false
     private var balances: some View {
-        let items = holdings ?? []
+        let items = portfolio.items
         let totals = HoldingTotals(items.map { $0.value(quotes.book) })
         let delayed = items.contains { quotes.stale($0.kind) && $0.value(quotes.book) != nil }
         let warnings = [
-            holdings == nil ? "持仓读取失败，暂未计入" : "",
+            portfolio.incomplete ? "部分持仓读取失败，暂未计入" : "",
             totals.missing ? "未计入缺少有效报价的持仓" : "",
             delayed ? "含缓存或延迟行情" : ""
         ].filter { !$0.isEmpty }.joined(separator:" · ")
@@ -46,7 +54,7 @@ struct AccountsView: View {
             List {
                 Section {
                     balances
-                    if personal { InvestmentLink(showing:$showingMarkets,quotes:quotes) }
+                    InvestmentLink(portfolio:portfolio,showing:$showingMarkets,quotes:quotes)
                 }
                 if family { accountSection("家庭共享账户", summaries:viewModel.sharedAccounts) }
                 if personal { accountSection("我的账户", summaries:viewModel.privateAccounts) }
@@ -69,18 +77,17 @@ struct AccountsView: View {
                     }
                 }
 
-                if family {
-                    Section("家庭存钱目标") {
+                Section(goalHeading) {
                         Button { showAddGoal = true } label: {
                             Label("新建存钱目标",systemImage:"plus.circle.fill")
                                 .frame(maxWidth:.infinity,minHeight:46,alignment:.leading)
                                 .contentShape(Rectangle())
                         }.buttonStyle(.borderless)
-                        ForEach(viewModel.savingsGoals.filter { !$0.id.hasPrefix("wish_") }) { goal in
+                        ForEach(goals) { goal in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(goal.name)
+                                        Text(viewModel.scope == .all ? (goal.isLocalGoal ? "我的 · " : "家庭 · ") + goal.name : goal.name)
                                             .font(.subheadline.weight(.semibold))
                                         if !goal.deadlineText.isEmpty {
                                             Text("目标时间：\(goal.deadlineText)")
@@ -114,9 +121,9 @@ struct AccountsView: View {
                                     Label("目标达成",systemImage:"checkmark.seal.fill").foregroundStyle(.green)
                                         .transition(.scale.combined(with:.opacity))
                                 }
-                                DepositShares(goal: goal, hidden: hideAmounts)
-                                    .sensoryFeedback(.success,trigger:goal.progress >= 1) { _,value in value }
+                                if !goal.isLocalGoal { DepositShares(goal: goal, hidden: hideAmounts) }
                             }
+                            .sensoryFeedback(.success,trigger:goal.progress >= 1) { _,value in value }
                             .animation(.spring(duration:0.45),value:goal.progress >= 1)
                             .padding(.vertical, 4)
                             .contextMenu {
@@ -128,6 +135,7 @@ struct AccountsView: View {
                             }
                         }
                     }
+                if family {
                     NavigationLink { Wishes() } label: { Label("家庭心愿清单",systemImage:"heart.text.square") }
                 }
             }
@@ -138,7 +146,7 @@ struct AccountsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .ledgerAlert(viewModel)
             .refreshable {
-                if personal && holdings?.contains(where:{ $0.kind != .other }) == true { await quotes.refresh() }
+                if portfolio.items.contains(where:{ $0.kind != .other }) == true { await quotes.refresh() }
                 await viewModel.refreshFromCloud()
             }
             .toolbar {
@@ -160,14 +168,19 @@ struct AccountsView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button { showAddAccount = true } label: { Label("新建账户",systemImage:"creditcard") }
-                        if family {
-                            Button { showAddGoal = true } label: { Label("新建存钱目标",systemImage:"target") }
-                        }
+                        Button { addInvestment = true } label: { Label("添加理财持仓",systemImage:"chart.line.uptrend.xyaxis") }
+                        Button { showAddGoal = true } label: { Label("新建存钱目标",systemImage:"target") }
                     } label: { Image(systemName:"plus") }.accessibilityLabel("新建")
                 }
             }
             .animation(reduced ? nil : .snappy, value: stacked)
             .sensoryFeedback(.selection, trigger: stacked)
+            .sheet(isPresented:$addInvestment,onDismiss:{
+                if savedInvestment { savedInvestment = false; showingMarkets = true }
+            }) {
+                HoldingEditor(onSaved:{ savedInvestment = true })
+            }
+            .navigationDestination(isPresented:$showingMarkets) { InvestmentPage(quotes:quotes) }
             .sheet(isPresented: $showAddAccount) {
                 AddAccountSheet(scope:viewModel.scope == .personal ? .private : .shared)
             }
@@ -446,18 +459,23 @@ private struct AddSavingsGoalSheet: View {
     @State private var targetText = ""
     @State private var initialText = "0"
     @State private var deadlineText = ""
+    @State private var personal = false
+    private var local: Bool { viewModel.scope == .personal || (viewModel.scope == .all && personal) }
 
     var body: some View {
         NavigationStack {
             Form {
-                TextField("目标名称（如：年底存款 10 万、换车基金）", text: $name)
+                if viewModel.scope == .all {
+                    Picker("账本",selection:$personal) { Text("家庭").tag(false); Text("我的").tag(true) }.pickerStyle(.segmented)
+                }
+                TextField("目标名称", text: $name)
                 TextField("目标金额（元）", text: $targetText)
                     .keyboardType(.decimalPad)
                 TextField("当前已存（元）", text: $initialText)
                     .keyboardType(.decimalPad)
                 TextField("预期达成时间（可选，如：2026年底）", text: $deadlineText)
             }
-            .navigationTitle("新建家庭存钱罐")
+            .navigationTitle(local ? "新建个人存钱目标" : "新建家庭存钱目标")
             .navigationBarTitleDisplayMode(.inline)
             .ledgerAlert(viewModel)
             .toolbar {
@@ -476,7 +494,7 @@ private struct AddSavingsGoalSheet: View {
                             name: name,
                             targetYuan: target,
                             initialYuan: initial,
-                            deadlineText: deadlineText
+                            deadlineText: deadlineText, personal: local
                         )
                         guard viewModel.problem == nil else { return }
                         dismiss()
