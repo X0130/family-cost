@@ -407,7 +407,9 @@ struct BillCategory: Identifiable, Hashable {
     let symbol: String
     let type: TransactionType
 
-    static let all: [BillCategory] = [
+    var parentID: String? = nil
+
+    static let original: [BillCategory] = [
         BillCategory(id: "dining", name: "餐饮", symbol: "fork.knife", type: .expense),
         BillCategory(id: "groceries", name: "买菜日用", symbol: "basket", type: .expense),
         BillCategory(id: "utilities", name: "水电物业", symbol: "bolt.fill", type: .expense),
@@ -431,7 +433,7 @@ struct BillCategory: Identifiable, Hashable {
     ]
 
     static func find(_ id: String) -> BillCategory {
-        all.first(where: { $0.id == id }) ?? all[9]
+        builtins[id] ?? CategoryCatalog.decode(id) ?? original[9]
     }
 }
 
@@ -457,6 +459,7 @@ struct FullBackupArchive: Codable {
     let merchantRules: [MerchantRule]
     var recurringItems: [RecurringItem]? = nil
     var savingsGoals: [SavingsGoal]? = nil
+    var customCategoryIDs: [String]? = nil
     let remoteProvider: String
     let remoteEndpointURL: String
     let remoteApiKey: String

@@ -1,0 +1,170 @@
+import SwiftUI
+
+struct CategoryButton: View {
+    let kind: TransactionType
+    let value: String
+    var recent: [TransactionRecord] = []
+    let pick: (String) -> Void
+    @State private var open = false
+    var body: some View {
+        let item = BillCategory.find(value)
+        Button { open = true } label: {
+            HStack {
+                Text("分类").foregroundStyle(.primary)
+                Spacer()
+                Label(item.name,systemImage:item.symbol).foregroundStyle(item.tint)
+                Image(systemName:"chevron.right").font(.footnote).foregroundStyle(.tertiary)
+            }.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .sheet(isPresented: $open) {
+            CategoryPicker(kind: kind, current: value, recent: recent, pick: pick)
+                .presentationDetents([.large]).presentationDragIndicator(.visible)
+        }
+    }
+}
+
+struct CategoryPicker: View {
+    let kind: TransactionType
+    var current = ""
+    var recent: [TransactionRecord] = []
+    let pick: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var adding = false
+    @State private var name = ""
+    @State private var icon = 0
+    @State private var parent = ""
+    @State private var issue = ""
+
+    private var type: TransactionType { kind == .refund ? .expense : kind }
+    private var roots: [BillCategory] { BillCategory.roots.filter { $0.type == type } }
+    private var custom: [BillCategory] { CategoryCatalog.custom.filter { $0.type == type } }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if adding { form }
+                else { catalog.searchable(text:$query, prompt:"搜索分类或分组") }
+            }
+            .navigationTitle(adding ? "新增分类" : "选择" + type.displayName + "分类")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) {
+                    Button(adding ? "返回" : "取消") { if adding { adding = false } else { dismiss() } }
+                }
+                ToolbarItem(placement:.confirmationAction) {
+                    if adding { Button("添加并选用", action: create).disabled(name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty) }
+                    else { Button { startAdding() } label: { Label("新增分类",systemImage:"plus") } }
+                }
+            }
+        }
+    }
+
+    private var catalog: some View {
+        let text = query.trimmingCharacters(in:.whitespacesAndNewlines)
+        let user = custom
+        let matches = (roots + BillCategory.children + user).filter { cat in
+            cat.type == type && (cat.name.localizedCaseInsensitiveContains(text) ||
+                BillCategory.find(cat.groupID).name.localizedCaseInsensitiveContains(text))
+        }
+        return ScrollView {
+            LazyVStack(alignment: .leading,spacing: 18) {
+                if text.isEmpty {
+                    grid("常用", BillCategory.common(for:type,recent:recent))
+                    if !user.isEmpty { grid("自定义", user) }
+                    ForEach(roots) { root in
+                        grid(root.name, [root] + BillCategory.children.filter { $0.parentID == root.id })
+                    }
+                } else if matches.isEmpty {
+                    ContentUnavailableView.search(text: text)
+                } else { grid("搜索结果", matches) }
+                Button { startAdding() } label: { Label("新增分类", systemImage:"plus.circle.fill").frame(maxWidth:.infinity) }
+                    .buttonStyle(.bordered).controlSize(.large)
+            }.padding()
+        }.background(Color(.systemGroupedBackground))
+    }
+
+    private func grid(_ title: String, _ items: [BillCategory]) -> some View {
+        VStack(alignment:.leading,spacing:10) {
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            LazyVGrid(columns:[GridItem(.adaptive(minimum: 72), spacing: 8)],spacing:8) {
+                ForEach(items) { item in
+                    let chosen = item.id == current
+                    Button { pick(item.id); dismiss() } label: {
+                        VStack(spacing:6) {
+                            Image(systemName:item.symbol).font(.title3).foregroundStyle(chosen ? Color.white : item.tint)
+                            Text(item.name).font(.caption).lineLimit(2).minimumScaleFactor(0.8)
+                        }.padding(.horizontal,3).frame(maxWidth:.infinity,minHeight:68)
+                            .foregroundStyle(chosen ? Color.white : Color.primary)
+                            .background(chosen ? Color.accentColor : Color(.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:15))
+                    }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected : [])
+                }
+            }
+        }
+    }
+
+    private var form: some View {
+        Form {
+            Section {
+                TextField("分类名，例如周末露营",text:$name)
+                Picker("所属分组",selection:$parent) {
+                    ForEach(roots) { group in Label(group.name,systemImage:group.symbol).tag(group.id) }
+                }.pickerStyle(.menu)
+            } footer: {
+                Text("最多 16 个字符。用于家庭账单时，分类名和图标会随这笔账单共享。")
+            }
+            Section("图标") {
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:44))],spacing:10) {
+                    ForEach(CategoryCatalog.symbols.indices,id:\.self) { i in
+                        Button { icon = i } label: {
+                            Image(systemName:CategoryCatalog.symbols[i]).frame(width:44,height:44)
+                                .foregroundStyle(icon == i ? Color.white : Color.primary)
+                                .background(icon == i ? Color.accentColor : Color(.tertiarySystemFill), in:Circle())
+                        }.buttonStyle(.plain).accessibilityAddTraits(icon == i ? .isSelected : [])
+                    }
+                }
+            }
+            if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
+        }
+    }
+    private func startAdding() {
+        name = query.trimmingCharacters(in:.whitespacesAndNewlines)
+        let selected = BillCategory.find(current).groupID
+        parent = roots.first { $0.id == selected }?.id ?? (type == .income ? "other_income" : "other_expense")
+        issue = ""; adding = true
+    }
+    private func create() {
+        do {
+            let item = try CategoryCatalog.add(name,parent:parent,symbol:icon)
+            pick(item.id)
+            dismiss()
+        } catch { issue = error.localizedDescription }
+    }
+}
+
+struct HomeScopeMenu: View {
+    @EnvironmentObject private var model: AppViewModel
+    private func icon(_ scope: ViewScope) -> String {
+        switch scope {
+        case .family: return "house.fill"
+        case .personal: return "person.fill"
+        case .all: return "square.stack.3d.up.fill"
+        }
+    }
+    var body: some View {
+        Menu {
+            Picker("切换账本",selection:$model.scope) {
+                ForEach([ViewScope.family,.personal,.all]) { scope in
+                    Label(scope == .all ? "全部账本" : scope.rawValue,systemImage:icon(scope)).tag(scope)
+                }
+            }.pickerStyle(.inline)
+        } label: {
+            HStack(spacing:4) {
+                Image(systemName:icon(model.scope)).font(.footnote)
+                Text(model.scope.rawValue).font(.subheadline.weight(.semibold))
+                Image(systemName:"chevron.down").font(.caption2.weight(.bold))
+            }.lineLimit(1).minimumScaleFactor(0.8).frame(minHeight:40)
+        }.accessibilityLabel("切换账本，当前" + model.scope.rawValue)
+    }
+}

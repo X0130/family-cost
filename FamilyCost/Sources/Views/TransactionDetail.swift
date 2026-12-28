@@ -23,6 +23,21 @@ struct TransactionDetail: View {
     @State private var action: Action?
     @State private var deleting = false
 
+    private func move(family: Bool) {
+        guard current.isFamilyBill != family else { return }
+        var next = current
+        next.ledgerId = family ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID
+        apply(next)
+    }
+
+    private func apply(_ next: TransactionRecord) {
+        guard model.saveEdit(original: current, draft: next, remember: false) else { return }
+        do {
+            if let saved = try DatabaseManager.shared.transaction(id: current.id) { current = saved }
+            else { dismiss() }
+        } catch { model.problem = error.localizedDescription }
+    }
+
     private enum Action: String, Identifiable {
         case edit, repeatBill, refund
         var id: String { rawValue }
@@ -51,10 +66,37 @@ struct TransactionDetail: View {
                 .listRowBackground(Color.clear)
 
                 Section {
-                    Button { action = .edit } label: {
-                        LabeledContent("分类", value: BillCategory.find(current.categoryId).name)
+                    if current.type == .transfer || current.refundOf != nil {
+                        LabeledContent("分类", value: current.type == .transfer ? "账户互转" : BillCategory.find(current.categoryId).name + " · 跟随原单")
+                    } else {
+                        CategoryButton(kind: current.type, value: current.categoryId, recent: hidden ? [] : model.transactions) { key in
+                            guard key != current.categoryId else { return }
+                            var next = current
+                            next.categoryId = key
+                            apply(next)
+                        }
                     }
-                    LabeledContent("账本", value: current.isFamilyBill ? "家庭" : "个人")
+                    if current.refundOf == nil {
+                        Menu {
+                            Button {
+                                move(family: true)
+                            } label: {
+                                Label(current.isFamilyBill ? "家庭" : "家庭 · 共享商户、金额、分类、备注和标签", systemImage: current.isFamilyBill ? "checkmark" : "house")
+                            }.disabled(current.isFamilyBill)
+                            Button {
+                                move(family: false)
+                            } label: {
+                                Label(current.isFamilyBill ? "我的 · 从家庭账本移除" : "我的", systemImage: current.isFamilyBill ? "person" : "checkmark")
+                            }.disabled(!current.isFamilyBill)
+                        } label: {
+                            HStack {
+                                Text("账本").foregroundStyle(Color.primary)
+                                Spacer()
+                                Label(current.isFamilyBill ? "家庭" : "我的", systemImage: current.isFamilyBill ? "house.fill" : "person.fill")
+                                Image(systemName:"chevron.up.chevron.down").font(.caption)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.borderless)
+                    } else { LabeledContent("账本",value:(current.isFamilyBill ? "家庭" : "我的") + " · 跟随原单") }
                     LabeledContent("付款人", value: current.paidByName)
                     LabeledContent(current.type == .transfer ? "转出账户" : "支付方式", value: current.paymentLabel)
                     if current.type == .transfer {
@@ -93,6 +135,8 @@ struct TransactionDetail: View {
                     Button("删除账单", role: .destructive) { deleting = true }
                 }
             }
+            .sensoryFeedback(.success, trigger: current.categoryId)
+            .sensoryFeedback(.selection, trigger: current.ledgerId)
             .navigationTitle("账单详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -188,11 +232,7 @@ struct EditTransactionSheet: View {
                 Section {
                     TextField("商户", text: $draft.merchant)
                     if draft.refundOf == nil && draft.type != .transfer {
-                        Picker("分类", selection: $draft.categoryId) {
-                            ForEach(BillCategory.all.filter { $0.type == (draft.type == .refund ? .expense : draft.type) }) { cat in
-                                Label(cat.name, systemImage: cat.symbol).tag(cat.id)
-                            }
-                        }
+                        CategoryButton(kind: draft.type, value: draft.categoryId) { draft.categoryId = $0 }
                     }
                     Picker("账本", selection: $draft.ledgerId) {
                         Text("家庭").tag(DatabaseManager.familyLedgerID)

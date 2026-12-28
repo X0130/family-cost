@@ -209,6 +209,7 @@ struct LedgerScopePicker: View {
 }
 
 struct LedgerMonthPicker: View {
+    var compact = false
     @EnvironmentObject private var model: AppViewModel
     @State private var showingPicker = false
     @State private var year = 0
@@ -227,7 +228,9 @@ struct LedgerMonthPicker: View {
                 showingPicker = true
             } label: {
                 HStack(spacing: 5) {
-                    Text(model.selectedMonthTitle).font(.headline.monospacedDigit())
+                    Text(compact && Calendar.current.isDate(model.selectedMonth, equalTo: Date(), toGranularity: .year)
+                         ? model.selectedMonth.formatted(.dateTime.month(.wide)) : model.selectedMonthTitle)
+                        .font(.headline.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
                     Image(systemName: "chevron.down").font(.caption)
                 }
                 .frame(minHeight: 44)

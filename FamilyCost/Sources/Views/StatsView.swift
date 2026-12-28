@@ -537,11 +537,7 @@ private struct AddRecurringSheet: View {
                 if cycle == .yearly { Stepper("每年 \(billingMonth) 月", value: $billingMonth, in: 1...12) }
                 Stepper("扣款日 \(billingDay) 日", value: $billingDay, in: 1...31)
                 Text("不足该日的月份按月末处理").font(.caption).foregroundStyle(.secondary)
-                Picker("分类", selection: $categoryId) {
-                    ForEach(BillCategory.all.filter { $0.type == .expense }) { cat in
-                        Text(cat.name).tag(cat.id)
-                    }
-                }
+                CategoryButton(kind: .expense, value: categoryId) { categoryId = $0 }
             }
             .navigationTitle("新增固定支出 / 订阅")
             .navigationBarTitleDisplayMode(.inline)

@@ -23,7 +23,7 @@ extension SpokenLedger {
         let rows = try DatabaseManager.shared.fetchTransactions(scope: scope, interval: range).filter { tx in
             guard (income ? tx.type == .income : tx.netCost != 0) else { return false }
             if q.isEmpty { return true }
-            if let exact { return tx.costCategory == exact }
+            if let exact { return tx.costCategory == exact || BillCategory.find(tx.costCategory).groupID == exact }
             return [tx.merchant,tx.note,tx.eventTag,tx.paidByName,tx.paymentLabel,BillCategory.find(tx.costCategory).name]
                 .contains { $0.localizedCaseInsensitiveContains(q) }
         }

@@ -28,6 +28,7 @@ struct QuickAddTransactionSheet: View {
     @State private var savedCount = 0
     @State private var confirmSharing = false
 
+    @State private var showCatalog = false
     @State private var amountString = ""
     @State private var type: TransactionType = .expense
     @State private var categoryId = "groceries"
@@ -64,10 +65,12 @@ struct QuickAddTransactionSheet: View {
     }
 
     private var frequent: [BillCategory] {
-        let counts = Dictionary(grouping: recent.filter { $0.type == type }, by: \.categoryId)
-        return Array(availableCategories.sorted {
-            (counts[$0.id]?.count ?? 0) > (counts[$1.id]?.count ?? 0)
-        }.prefix(4))
+        var entries = BillCategory.common(for: type, recent: hidden ? [] : recent)
+        let selected = BillCategory.find(categoryId)
+        if selected.type == type && !entries.contains(selected) {
+            entries = [selected] + Array(entries.prefix(7))
+        }
+        return entries
     }
 
     private var suggestions: [String] {
@@ -134,7 +137,16 @@ struct QuickAddTransactionSheet: View {
                                 Text("请补全金额，最多两位小数").font(.footnote).foregroundStyle(.secondary)
                             }
                         }
-                        if type == .expense || type == .income { categoryShortcuts }
+                        if type == .expense || type == .income {
+                            HStack {
+                                Text("常用分类").font(.footnote).foregroundStyle(.secondary)
+                                Spacer()
+                                Button { amountFocused = false; showCatalog = true } label: {
+                                    Label("全部分类", systemImage: "square.grid.2x2")
+                                }.font(.subheadline).buttonStyle(.borderless)
+                            }
+                            categoryShortcuts
+                        }
                         if showSaved { Label("上一笔已保存", systemImage: "checkmark.circle.fill").foregroundStyle(.teal) }
                     }
                     .frame(maxWidth: .infinity)
@@ -180,11 +192,7 @@ struct QuickAddTransactionSheet: View {
                     }
 
                     if type != .transfer && !(type == .refund && !refundId.isEmpty) {
-                        Picker("分类", selection: $categoryId) {
-                            ForEach(availableCategories) { cat in
-                                Label(cat.name, systemImage: cat.symbol).tag(cat.id)
-                            }
-                        }
+                        CategoryButton(kind: type, value: categoryId, recent: hidden ? [] : recent) { categoryId = $0 }
                     }
 
                     Picker(type == .transfer ? "转出账户" : "账户", selection: $selectedAccountId) {
@@ -315,6 +323,9 @@ struct QuickAddTransactionSheet: View {
             .confirmationDialog("同一账本 10 分钟内已有相同金额的同类交易，请核对是否重复。", isPresented: $duplicate, titleVisibility: .visible) {
                 Button("仍然保存") { commitSave(again: saveAnother, checked: true) }
                 Button("返回核对", role: .cancel) {}
+            }
+            .sheet(isPresented: $showCatalog) {
+                CategoryPicker(kind: type, current: categoryId, recent: hidden ? [] : recent) { categoryId = $0 }
             }
             .onAppear { prepare() }
             .onChange(of: type) { _, newType in

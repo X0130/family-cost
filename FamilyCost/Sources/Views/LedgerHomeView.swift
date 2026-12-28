@@ -34,6 +34,8 @@ struct LedgerHomeView: View {
     @State private var selecting = false
     @State private var selected = Set<String>()
     @State private var operation: BatchChange?
+    @State private var pendingCategory: String?
+    @State private var bulkCategory = false
     @State private var pendingBatch: [TransactionRecord] = []
     @State private var copying: TransactionRecord?
     @AppStorage("fc_layout_v13") private var layout = HomeLayout.standard
@@ -61,7 +63,7 @@ struct LedgerHomeView: View {
     private var matching: [TransactionRecord] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return source.filter { tx in
-            if !filterCategoryId.isEmpty && tx.categoryId != filterCategoryId { return false }
+            if !filterCategoryId.isEmpty && tx.categoryId != filterCategoryId && BillCategory.find(tx.categoryId).groupID != filterCategoryId { return false }
             if !filterMemberName.isEmpty && tx.paidByName != filterMemberName { return false }
             if query.isEmpty { return true }
             return [tx.merchant, tx.note, tx.eventTag, tx.paymentLabel, BillCategory.find(tx.categoryId).name]
@@ -72,7 +74,6 @@ struct LedgerHomeView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                LedgerScopePicker().padding(.horizontal).padding(.bottom, 6)
                 ledger
             }
             .background(Color(.systemGroupedBackground))
@@ -82,7 +83,7 @@ struct LedgerHomeView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if selecting { Button("取消") { stopSelection() } }
-                    else { ProfileButton() }
+                    else { HomeScopeMenu() }
                 }
                 ToolbarItem(placement: .principal) {
                     if selecting { Text("已选 \(selected.count) 笔").font(.headline) }
@@ -93,7 +94,7 @@ struct LedgerHomeView: View {
                                 Text(money(results.reduce(0) { $0 + $1.netCost })).font(.headline.monospacedDigit())
                             }
                         }.accessibilityHint("显示月份选择")
-                    } else if range == .month { LedgerMonthPicker() }
+                    } else if range == .month { LedgerMonthPicker(compact: true) }
                     else { Button(range.rawValue) { range = .month } }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -101,11 +102,22 @@ struct LedgerHomeView: View {
                         Button(selected.count == results.count ? "全不选" : "全选") {
                             selected = selected.count == results.count ? [] : Set(results.map(\.id))
                         }
-                    } else { filters }
+                    } else { ProfileButton() }
                 }
             }
             .safeAreaInset(edge: .bottom) {
                 if selecting { selectionTools }
+            }
+            .sheet(isPresented: $bulkCategory, onDismiss: {
+                if let id = pendingCategory {
+                    pendingCategory = nil
+                    operation = .category(id)
+                }
+            }) {
+                CategoryPicker(kind: picked.first?.type ?? .expense) { id in
+                    pendingBatch = picked
+                    pendingCategory = id
+                }
             }
             .sheet(item: $copying) { tx in
                 QuickAddTransactionSheet(initialScope: tx.isFamilyBill ? .family : .personal, template: tx, onSaved: {})
@@ -169,7 +181,10 @@ struct LedgerHomeView: View {
             .pickerStyle(.menu)
             Picker("分类", selection: $filterCategoryId) {
                 Text("全部分类").tag("")
-                ForEach(BillCategory.all) { Label($0.name, systemImage: $0.symbol).tag($0.id) }
+                let used = Set(source.map(\.categoryId))
+                ForEach(BillCategory.all.filter { used.contains($0.id) || $0.id == filterCategoryId || BillCategory.roots.contains($0) }) {
+                    Label($0.name, systemImage: $0.symbol).tag($0.id)
+                }
             }
             .pickerStyle(.menu)
             Picker("付款人", selection: $filterMemberName) {
@@ -214,10 +229,13 @@ struct LedgerHomeView: View {
 
     private var selectionTools: some View {
         HStack {
-            Menu("改分类") {
-                ForEach(BillCategory.all.filter { $0.type == .expense || $0.type == .income }) { cat in
-                    Button(cat.name) { requestBatch(.category(cat.id)) }
+            Button("改分类") {
+                let kinds = Set(picked.map { $0.type == .refund ? TransactionType.expense : $0.type })
+                guard kinds.count == 1, !kinds.contains(.transfer), !picked.contains(where: { $0.refundOf != nil }) else {
+                    viewModel.problem = "请只选同类型的收入或支出，关联退款跟随原消费"
+                    return
                 }
+                bulkCategory = true
             }
             Spacer()
             Menu("移到账本") {
@@ -327,6 +345,7 @@ struct LedgerHomeView: View {
                     Image(systemName: hideAmounts ? "eye.slash" : "eye").frame(width: 44, height: 32)
                 }.buttonStyle(.borderless).accessibilityLabel(hideAmounts ? "显示金额" : "隐藏金额")
                 Spacer()
+                if !selecting { filters.buttonStyle(.borderless).frame(minWidth: 40, minHeight: 36) }
                 Button("多选") { selecting = true }.font(.subheadline).buttonStyle(.borderless)
                     .disabled(rows.isEmpty || selecting)
             }.foregroundStyle(.secondary)
@@ -440,14 +459,14 @@ extension TransactionRecord {
 
 extension BillCategory {
     var tint: Color {
-        switch id {
+        switch groupID {
         case "dining": return .orange
         case "groceries": return .green
         case "shopping": return .pink
         case "medical": return .red
-        case "transport", "transfer": return .blue
+        case "transport", "transfer", "car","travel": return .blue
         case "housing", "utilities": return .indigo
-        case "entertainment", "telecom": return .purple
+        case "entertainment", "telecom", "education", "kids", "sport": return .purple
         default: return .teal
         }
     }

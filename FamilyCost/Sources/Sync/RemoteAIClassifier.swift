@@ -168,7 +168,7 @@ actor RemoteAIClassifier {
         if !cfg.apiKey.isEmpty { request.setValue(cfg.apiKey, forHTTPHeaderField: "X-API-Key") }
         do {
             struct Body: Encodable { let shares: [String:Int]; let purpose: String }
-            request.httpBody = try JSONEncoder().encode(Body(shares: shares, purpose: purpose))
+            request.httpBody = try JSONEncoder().encode(Body(shares: BillCategory.reviewGroups(shares), purpose: purpose))
             let (data, response) = try await session.data(for: request)
             if (response as? HTTPURLResponse)?.statusCode == 404 { return "NAS 服务暂不支持月报解读，请更新服务。已显示本机月报。" }
             struct Reply: Decodable { let review: String; let purpose: String? }

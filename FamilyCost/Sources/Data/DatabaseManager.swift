@@ -1035,6 +1035,8 @@ final class DatabaseManager {
                 merged += 1
             }
         }
+        let incoming = packet.familyTransactions.filter { $0.ledgerId == Self.familyLedgerID && !$0.isDeleted }.map(\.categoryId)
+        CategoryCatalog.include(incoming + (packet.recurringItems ?? []).filter { !$0.isDeleted }.map(\.categoryId))
         if notify { AutoNotifyPreference.postFamilyAlert() }
         if let url = packet.sharedShortcutURL?.trimmingCharacters(in: .whitespacesAndNewlines),
            url.hasPrefix("https://www.icloud.com/shortcuts/"),
@@ -1057,6 +1059,7 @@ final class DatabaseManager {
                 merchantRules: try MerchantRule.fetchAll(db),
                 recurringItems: try RecurringItem.fetchAll(db),
                 savingsGoals: try SavingsGoal.fetchAll(db),
+                customCategoryIDs: CategoryCatalog.ids,
                 remoteProvider: includeSyncSettings ? cfg.provider.rawValue : "",
                 remoteEndpointURL: includeSyncSettings ? cfg.endpointURL : "",
                 remoteApiKey: includeSyncSettings ? cfg.apiKey : "",
@@ -1111,6 +1114,7 @@ final class DatabaseManager {
             }
         }
 
+        CategoryCatalog.include((archive.customCategoryIDs ?? []) + archive.transactions.map(\.categoryId))
         if !archive.memberName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { currentMemberName = archive.memberName }
         if restoreSettings && !archive.remoteProvider.isEmpty {
         let provider = RemoteSyncProvider(rawValue: archive.remoteProvider) ?? .customHTTP
