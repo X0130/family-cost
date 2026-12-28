@@ -55,6 +55,7 @@ struct AutomationGuideView: View {
         NavigationStack {
             List {
                 FamilyHeader()
+                NavigationLink { HomePreferences() } label: { Label("外观与偏好", systemImage: "paintpalette") }
                 // 1. Clean 1-row Cloud Sync Summary (sensitive URL/Key/Code tucked inside CloudSyncSettingsView)
                 Section {
                     NavigationLink {

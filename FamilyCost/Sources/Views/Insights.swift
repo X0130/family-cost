@@ -9,6 +9,8 @@ struct AskLedger: View {
     @State private var scope: ViewScope = .all
     @State private var question = ""
     @State private var failure = ""
+    @State private var followup = ""
+    @State private var trail: [String] = []
     @State private var loading = false
     @State private var interpreting = false
     @State private var consent = false
@@ -45,6 +47,34 @@ struct AskLedger: View {
                         } else {
                             Text(MoneyFormat.display(answer.cents, hidden: hidden)).font(.largeTitle.bold().monospacedDigit())
                             NavigationLink("查看 \(answer.rows.count) 笔账单") { BillList(title: "查询结果", records: answer.rows) }
+                        }
+                    }
+                }
+                if let answer, !answer.rows.isEmpty, !hidden, !loading {
+                    Section("在结果中追问") {
+                        HStack {
+                            TextField("其中外卖占多少", text: $followup)
+                            Button("追问") {
+                                var text = followup
+                                for word in ["其中","这里面","占多少","占比","多少","花了","钱","？","?","的","呢"," "] {
+                                    text = text.replacingOccurrences(of: word, with: "")
+                                }
+                                if !text.isEmpty { trail.append(text); followup = "" }
+                            }.buttonStyle(.bordered)
+                        }
+                        if !trail.isEmpty {
+                            let matches = answer.rows.filter { row in
+                                let fields = [row.merchant, row.note, row.eventTag, row.paidByName, row.paymentLabel, BillCategory.find(row.costCategory).name].joined(separator: " ")
+                                return trail.allSatisfy { fields.localizedCaseInsensitiveContains($0) }
+                            }
+                            let subtotal = matches.reduce(0) { $0 + ($1.type == .income ? $1.amountCents : $1.netCost) }
+                            Text(trail.joined(separator: " → ")).font(.caption).foregroundStyle(.secondary)
+                            Text(MoneyFormat.yuan(fromCents: subtotal)).font(.title2.monospacedDigit())
+                            if answer.cents > 0 {
+                                Text(String(format: "占原查询结果 %.1f%%", Double(subtotal) * 100 / Double(answer.cents)))
+                            }
+                            NavigationLink("查看 \(matches.count) 笔") { BillList(title: "追问结果", records: matches) }
+                            Button("返回上一层") { if !trail.isEmpty { trail.removeLast() } }
                         }
                     }
                 }
@@ -91,7 +121,8 @@ struct AskLedger: View {
             } catch { if !Task.isCancelled { failure = error.localizedDescription; answer = nil } }
             if !Task.isCancelled { loading = false }
         }
-        .onChange(of: scope) { answer = nil }
+        .onChange(of: scope) { answer = nil; trail = []; followup = "" }
+        .onChange(of: question) { trail = []; followup = "" }
         .onChange(of: input) { if input != question { answer = nil; question = "" } }
     }
     private func submit() { question = input.trimmingCharacters(in: .whitespacesAndNewlines) }

@@ -1,0 +1,153 @@
+import SwiftUI
+
+enum HomeLayout {
+    static let standard = "摘要,常用,日历"
+    static func sections(_ value: String) -> [String] {
+        let defaults = standard.components(separatedBy: ",")
+        var result = [String]()
+        for key in value.components(separatedBy: ",") + defaults where defaults.contains(key) && !result.contains(key) {
+            result.append(key)
+        }
+        return result
+    }
+    static func tint(_ id: Int, dark: Bool) -> Color {
+        switch id {
+        case 1: return .blue
+        case 2: return .indigo
+        case 3: return .pink
+        case 4: return .orange
+        default: return dark ? Color(red: 0.34, green: 0.84, blue: 0.76) : Color(red: 0.06, green: 0.46, blue: 0.43)
+        }
+    }
+}
+
+struct HomePreferences: View {
+    @AppStorage("fc_theme_v13") private var theme = 0
+    @AppStorage("fc_layout_v13") private var order = HomeLayout.standard
+    @AppStorage("fc_defaults_v13") private var suggest = true
+    @AppStorage("fc_icons_v13") private var icons = true
+    @AppStorage("fc_personal_limit") private var budget = 0
+    @AppStorage("fc_hide_amounts") private var hidden = false
+    @State private var input = ""
+    @State private var error = ""
+    @State private var icon = UIApplication.shared.alternateIconName ?? ""
+    var body: some View {
+        List {
+            Section("主题色") {
+                HStack {
+                    ForEach(0..<5, id: \.self) { i in
+                        Button { theme = i } label: {
+                            Circle().fill(HomeLayout.tint(i, dark: false)).frame(width: 36, height: 36)
+                                .overlay { if theme == i { Image(systemName: "checkmark").foregroundStyle(.white) } }
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }.buttonStyle(.plain).accessibilityLabel(["松绿","海蓝","靛紫","玫瑰","橙色"][i])
+                    }
+                }
+                if UIApplication.shared.supportsAlternateIcons {
+                    Picker("应用图标", selection: Binding(get: { icon }, set: { value in
+                        UIApplication.shared.setAlternateIconName(value.isEmpty ? nil : value) { issue in
+                            DispatchQueue.main.async {
+                                if let issue { error = issue.localizedDescription }
+                                else { icon = value; error = "" }
+                            }
+                        }
+                    })) {
+                        Text("经典").tag("")
+                        Text("夜航").tag("NightIcon")
+                        Text("晨光").tag("DawnIcon")
+                    }
+                }
+                Toggle("显示商户图标", isOn: $icons)
+                Toggle("根据历史推荐分类和账户", isOn: $suggest)
+            }
+            Section("首页顺序 · 拖动调整") {
+                ForEach(HomeLayout.sections(order), id: \.self) { key in
+                    Text(key == "常用" ? "常用账单" : key == "日历" ? "账单日历" : "收支摘要")
+                }.onMove { source, destination in
+                    var modules = HomeLayout.sections(order)
+                    modules.move(fromOffsets: source, toOffset: destination)
+                    order = modules.joined(separator: ",")
+                }
+            }.environment(\.editMode, .constant(.active))
+            Section {
+                LabeledContent("个人月预算", value: budget > 0 ? MoneyFormat.display(budget, hidden: hidden) : "未设置")
+                TextField("输入金额，填 0 关闭", text: $input).keyboardType(.decimalPad)
+                Button("更新预算") {
+                    guard let cents = MoneyFormat.parse(input), cents <= 99999999999 else { error = "请核对预算金额"; return }
+                    budget = cents; input = ""; error = ""
+                }.disabled(input.isEmpty)
+            } footer: { Text("个人预算仅保存在本机。长按账单可设为常用。") }
+            if !error.isEmpty { Text(error).foregroundStyle(.red) }
+        }.navigationTitle("外观与偏好")
+    }
+}
+
+struct CalendarPanel: View {
+    let rows: [TransactionRecord]
+    let month: Date
+    @Binding var chosen: Date?
+    @Binding var expanded: Bool
+    @AppStorage("fc_hide_amounts") private var hidden = false
+    private let cal = Calendar.current
+
+    var body: some View {
+        let first = cal.dateInterval(of: .month, for: month)?.start ?? month
+        let count = cal.range(of: .day, in: .month, for: first)?.count ?? 0
+        let pad = (cal.component(.weekday, from: first) + 5) % 7
+        let days = Dictionary(grouping: rows) { cal.startOfDay(for: $0.occurredDate) }
+        DisclosureGroup(isExpanded: $expanded) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 7), spacing: 4) {
+                ForEach(["一","二","三","四","五","六","日"], id: \.self) { Text($0).foregroundStyle(.secondary).font(.caption) }
+                ForEach(0..<(pad + count), id: \.self) { index in
+                    if index < pad { Color.clear }
+                    else if let day = cal.date(byAdding: .day, value: index - pad, to: first) {
+                        let group = days[day] ?? []
+                        let total = group.reduce(0) { $0 + $1.netCost }
+                        Button { chosen = chosen == day ? nil : day } label: {
+                            VStack(spacing: 3) {
+                                Text("\(index - pad + 1)").font(.subheadline.weight(cal.isDateInToday(day) ? .bold : .regular))
+                                Text(group.isEmpty ? " " : hidden ? "•" : total == 0 ? "\(group.count)笔" : String(format: "%.2f", Double(total)/100))
+                                    .font(.caption2.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.45)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .foregroundStyle(chosen == day ? Color.white : Color.primary)
+                            .background(chosen == day ? Color.accentColor : group.isEmpty ? Color.clear : Color.teal.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+        } label: { Label("账单日历", systemImage: "calendar") }
+    }
+}
+
+struct FavoritesBar: View {
+    @EnvironmentObject private var model: AppViewModel
+    @AppStorage("fc_favorites_v13") private var pins = ""
+    @AppStorage("fc_hide_amounts") private var hidden = false
+    @State private var items = [TransactionRecord]()
+    let copy: (TransactionRecord) -> Void
+    var body: some View {
+        let visible = items.filter { model.scope == .all || ($0.isFamilyBill ? ViewScope.family : .personal) == model.scope }
+        Group {
+            if !visible.isEmpty && !hidden {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(visible) { tx in
+                            Button { copy(tx) } label: {
+                                Label(tx.merchant + " " + tx.formattedAmount, systemImage: BillCategory.find(tx.categoryId).symbol)
+                                    .font(.subheadline).lineLimit(1).frame(maxWidth: 230)
+                            }.buttonStyle(.bordered).buttonBorderShape(.capsule)
+                            .contextMenu {
+                                Button("移除常用", role: .destructive) { pins = pins.components(separatedBy: ",").filter { $0 != tx.id }.joined(separator: ",") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .task(id: pins + ":" + String(model.dataRevision)) {
+            do { items = try DatabaseManager.shared.pinnedTransactions(pins.components(separatedBy: ",").filter { !$0.isEmpty }) }
+            catch { items = []; model.problem = error.localizedDescription }
+        }
+    }
+}

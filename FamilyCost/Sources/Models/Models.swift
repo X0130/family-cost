@@ -312,27 +312,23 @@ struct RecurringItem: Codable, FetchableRecord, PersistableRecord, Identifiable,
         cycle == .monthly ? amountCents : Int((Double(amountCents) / 12.0).rounded())
     }
 
-    /// Days until the next billing date (0 means due today).
-    func daysUntilNextDue(from now: Date = Date()) -> Int {
-        let cal = Calendar.current
-        let todayStart = cal.startOfDay(for: now)
-        let comps = cal.dateComponents([.year, .month, .day], from: todayStart)
-        let currentDay = comps.day ?? 1
-        let clampedDay = min(max(billingDay, 1), 28)
-
-        if clampedDay >= currentDay {
-            return clampedDay - currentDay
-        }
-        guard let nextMonth = cal.date(byAdding: .month, value: 1, to: todayStart),
-              let nextDue = cal.date(from: DateComponents(
-                year: cal.component(.year, from: nextMonth),
-                month: cal.component(.month, from: nextMonth),
-                day: clampedDay
-              )) else {
-            return 30
-        }
-        return cal.dateComponents([.day], from: todayStart, to: nextDue).day ?? 30
+    // Keep the wire format compatible. Annual entries carry their month in the stable ID.
+    var annualMonth: Int? {
+        guard cycle == .yearly else { return nil }
+        if let tail = id.components(separatedBy: "_m").last, id.contains("_m"),
+           let month = Int(tail), (1...12).contains(month) { return month }
+        return Calendar.current.component(.month, from: Date(timeIntervalSince1970: Double(updatedAt)))
     }
+
+    func daysUntilNextDue(from now: Date = Date()) -> Int {
+        ScheduleMath.next(from: now, day: billingDay, annualMonth: annualMonth)
+    }
+
+    func paymentID(_ date: Date) -> String {
+        let c = Calendar.current
+        return "scheduled_\(id)_\(c.component(.year, from: date))_\(c.component(.month, from: date))"
+    }
+
 }
 
 struct SavingsGoal: Codable, FetchableRecord, PersistableRecord, Identifiable, Hashable {

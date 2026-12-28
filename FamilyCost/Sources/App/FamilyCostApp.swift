@@ -57,6 +57,7 @@ struct FamilyCostApp: App {
                     await CloudKitSyncManager.shared.start()
                     await RemoteCloudSyncManager.shared.syncNow(reason: "启动同步")
                     viewModel.reload()
+                    viewModel.runScheduledBills()
                     viewModel.startForegroundAutoSync()
                 }
                 .onChange(of: scenePhase) { _, newPhase in
@@ -75,6 +76,7 @@ struct FamilyCostApp: App {
                         Task {
                             await RemoteCloudSyncManager.shared.syncNow(reason: "切回前台")
                             viewModel.reload()
+                            viewModel.runScheduledBills()
                         }
                     }
                 }

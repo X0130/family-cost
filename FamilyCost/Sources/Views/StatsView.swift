@@ -88,6 +88,13 @@ struct StatsView: View {
                         }
                     }
                 }
+                if period == .year && !hideAmounts && !displayed.isEmpty {
+                    YearReview(rows: displayed, date: viewModel.selectedMonth)
+                }
+                if period == .month && !hideAmounts {
+                    SpendingReview(anchor: viewModel.selectedMonth, scope: viewModel.scope, rows: displayed)
+                        .id(rangeID)
+                }
                 categories
                 if viewModel.scope != .personal { FamilyShares(rows: displayed) }
                 if viewModel.scope == .all { members }
@@ -344,7 +351,7 @@ struct StatsView: View {
                                             .foregroundStyle(Color.red)
                                     }
                                 }
-                                Text("\(item.cycle.displayName)\(item.billingDay)日 · 折合月均 \(money(item.monthlyEquivalentCents))")
+                                Text((item.annualMonth.map { "每年\($0)月" } ?? "每月") + "\(item.billingDay)日 · 月均 \(money(item.monthlyEquivalentCents))")
                                     .font(.caption2)
                                     .foregroundStyle(Color.secondary)
                             }
@@ -370,6 +377,7 @@ struct StatsView: View {
                                 Label("移除该固定支出", systemImage: "trash")
                             }
                         }
+                        AutoBillSwitch(item: item)
                     }
                 }
 
@@ -390,6 +398,10 @@ struct StatsView: View {
 
         }
         .navigationTitle("固定支出与订阅")
+        .safeAreaInset(edge: .bottom) {
+            Text("每项仅建议一台手机开启。启动或返回前台时补记到期账单，不关联账户，不发起付款。")
+                .font(.footnote).padding().background(.regularMaterial)
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button { showAddRecurring = true } label: { Image(systemName: "plus") }.accessibilityLabel("添加固定支出")
@@ -508,6 +520,7 @@ private struct AddRecurringSheet: View {
     @State private var amountText = ""
     @State private var cycle: RecurringCycle = .monthly
     @State private var billingDay = 10
+    @State private var billingMonth = Calendar.current.component(.month, from: Date())
     @State private var categoryId = "utilities"
 
     var body: some View {
@@ -521,7 +534,9 @@ private struct AddRecurringSheet: View {
                         Text(c.displayName).tag(c)
                     }
                 }
-                Stepper("扣款日：每月 \(billingDay) 日", value: $billingDay, in: 1...28)
+                if cycle == .yearly { Stepper("每年 \(billingMonth) 月", value: $billingMonth, in: 1...12) }
+                Stepper("扣款日 \(billingDay) 日", value: $billingDay, in: 1...31)
+                Text("不足该日的月份按月末处理").font(.caption).foregroundStyle(.secondary)
                 Picker("分类", selection: $categoryId) {
                     ForEach(BillCategory.all.filter { $0.type == .expense }) { cat in
                         Text(cat.name).tag(cat.id)
@@ -541,7 +556,7 @@ private struct AddRecurringSheet: View {
                             name: name,
                             amountYuan: Double(amountText) ?? 0,
                             cycle: cycle,
-                            billingDay: billingDay,
+                            billingDay: billingDay, billingMonth: billingMonth,
                             categoryId: categoryId
                         )
                         guard viewModel.problem == nil else { return }
@@ -551,5 +566,22 @@ private struct AddRecurringSheet: View {
                 }
             }
         }
+    }
+}
+
+private struct AutoBillSwitch: View {
+    let item: RecurringItem
+    @EnvironmentObject private var model: AppViewModel
+    @State private var on = false
+    private var key: String { "fc_recurring_start_" + item.id }
+    var body: some View {
+        Toggle("自动入账 · " + item.name, isOn: Binding(get: { on }, set: { value in
+            on = value
+            if value {
+                UserDefaults.standard.set(Date(), forKey: key)
+                model.runScheduledBills()
+            } else { UserDefaults.standard.removeObject(forKey: key) }
+        })).font(.footnote)
+        .onAppear { on = UserDefaults.standard.object(forKey: key) != nil }
     }
 }

@@ -36,11 +36,16 @@ struct LedgerHomeView: View {
     @State private var operation: BatchChange?
     @State private var pendingBatch: [TransactionRecord] = []
     @State private var copying: TransactionRecord?
+    @AppStorage("fc_layout_v13") private var layout = HomeLayout.standard
+    @AppStorage("fc_favorites_v13") private var pins = ""
+    @AppStorage("fc_personal_limit") private var personalLimit = 0
+    @State private var chosen: Date?
+    @State private var expanded = false
     @State private var collapsed = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var filtering: Bool {
-        !filterCategoryId.isEmpty || !filterMemberName.isEmpty || !searchText.isEmpty || range != .month
+        chosen != nil || !filterCategoryId.isEmpty || !filterMemberName.isEmpty || !searchText.isEmpty || range != .month
     }
 
     private var source: [TransactionRecord] {
@@ -49,6 +54,11 @@ struct LedgerHomeView: View {
     }
 
     private var results: [TransactionRecord] {
+        guard let chosen else { return matching }
+        return matching.filter { Calendar.current.isDate($0.occurredDate, inSameDayAs: chosen) }
+    }
+
+    private var matching: [TransactionRecord] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return source.filter { tx in
             if !filterCategoryId.isEmpty && tx.categoryId != filterCategoryId { return false }
@@ -118,6 +128,9 @@ struct LedgerHomeView: View {
             }
             .sensoryFeedback(.selection, trigger: viewModel.scope)
             .sensoryFeedback(.selection, trigger: viewModel.selectedMonth)
+            .onChange(of: viewModel.selectedMonth) { chosen = nil }
+            .onChange(of: range) { chosen = nil }
+            .onChange(of: expanded) { if !expanded { chosen = nil } }
             .onChange(of: viewModel.scope) { filterMemberName = "" }
             .task(id: "\(range.rawValue)-\(viewModel.scope.rawValue)-\(viewModel.dataRevision)") {
                 guard range != .month else { history = []; loadedHistoryKey = ""; return }
@@ -219,6 +232,7 @@ struct LedgerHomeView: View {
     }
 
     private func clearFilters() {
+        chosen = nil
         filterCategoryId = ""
         filterMemberName = ""
         searchText = ""
@@ -229,14 +243,20 @@ struct LedgerHomeView: View {
         let rows = results
         let days = Dictionary(grouping: rows) { Calendar.current.startOfDay(for: $0.occurredDate) }
         return List {
-            Section {
-                summary(rows)
-                    .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView).maxY < 12 } action: { collapsed = $0 }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .modifier(TabSwipeArea())
+            ForEach(HomeLayout.sections(layout), id: \.self) { module in
+                if module == "摘要" {
+                    Section {
+                        summary(rows)
+                            .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView).maxY < 12 } action: { collapsed = $0 }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .modifier(TabSwipeArea())
+                    }
+                } else if module == "日历" && range == .month && !selecting {
+                    CalendarPanel(rows: matching, month: viewModel.selectedMonth, chosen: $chosen, expanded: $expanded)
+                } else if module == "常用" && !pins.isEmpty && !filtering && !selecting && !hideAmounts {
+                    FavoritesBar { copying = $0 }
+                }
             }
-            .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
 
             if !filtering && !viewModel.pendingReviewTransactions.isEmpty {
                 Button { showPendingReview = true } label: {
@@ -290,11 +310,11 @@ struct LedgerHomeView: View {
     private func summary(_ rows: [TransactionRecord]) -> some View {
         let expense = rows.reduce(0) { $0 + $1.netCost }
         let income = rows.filter { $0.type == .income }.reduce(0) { $0 + $1.amountCents }
-        let budget = viewModel.familyBudgetCents
+        let budget = viewModel.scope == .personal ? personalLimit : viewModel.familyBudgetCents
         return VStack(alignment: .leading, spacing: 9) {
             if filtering {
                 HStack {
-                    Text([range.rawValue, BillCategory.all.first { $0.id == filterCategoryId }?.name ?? "",
+                    Text([chosen?.formatted(.dateTime.month().day()) ?? range.rawValue, BillCategory.all.first { $0.id == filterCategoryId }?.name ?? "",
                           filterMemberName].filter { !$0.isEmpty }.joined(separator: " · "))
                     Spacer()
                     Button("清除", action: clearFilters).buttonStyle(.borderless)
@@ -326,7 +346,7 @@ struct LedgerHomeView: View {
                 }
             }
             .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-            if !filtering && viewModel.scope == .family && budget > 0 {
+            if !filtering && viewModel.scope != .all && budget > 0 {
                 Text(expense > budget ? "超出预算 \(money(expense - budget))" : "预算剩余 \(money(budget - expense))")
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(expense > budget ? Color.red : Color.secondary)
@@ -358,6 +378,13 @@ struct LedgerHomeView: View {
             .swipeActions(edge: .leading, allowsFullSwipe: false) { moveButton(tx) }
             .billSwipeActions(tx, editing: $editing, model: viewModel)
             .contextMenu {
+                if tx.type == .expense || tx.type == .income {
+                    let list = pins.components(separatedBy: ",").filter { !$0.isEmpty }
+                    let pinned = list.contains(tx.id)
+                    Button {
+                        pins = pinned ? list.filter { $0 != tx.id }.joined(separator: ",") : ([tx.id] + list).prefix(12).joined(separator: ",")
+                    } label: { Label(pinned ? "取消常用" : "设为常用", systemImage: pinned ? "pin.slash" : "pin") }
+                }
                 Button { copying = tx } label: { Label("复制记账", systemImage: "plus.square.on.square") }
                 Button { selecting = true; selected = [tx.id] } label: { Label("多选", systemImage: "checkmark.circle") }
                 Button { editing = tx } label: { Label("编辑", systemImage: "pencil") }
@@ -433,11 +460,7 @@ struct TransactionRow: View {
     var body: some View {
         let category = BillCategory.find(tx.categoryId)
         HStack(spacing: 12) {
-            Image(systemName: category.symbol)
-                .font(.body.weight(.medium))
-                .foregroundStyle(category.tint)
-                .frame(width: 38, height: 38)
-                .background(category.tint.opacity(0.12), in: Circle())
+            MerchantBadge(tx: tx)
                 .overlay(alignment: .bottomTrailing) {
                     if tx.isFamilyBill {
                         MemberAvatar(member: tx.paidByMemberId, name: tx.paidByName, size: 17)

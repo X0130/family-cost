@@ -43,9 +43,8 @@ struct ContentView: View {
     @State private var addTapTick = 0
     @State private var saveSuccessTick = 0
 
-    private var accentColor: Color {
-        scheme == .dark ? Color(red: 0.34, green: 0.84, blue: 0.76) : Color(red: 0.06, green: 0.46, blue: 0.43)
-    }
+    @AppStorage("fc_theme_v13") private var theme = 0
+    private var accentColor: Color { HomeLayout.tint(theme, dark: scheme == .dark) }
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -87,9 +86,10 @@ struct ContentView: View {
                     initialScope: viewModel.scope,
                     preset: request.mode == "income" ? .income : .expense, spoken: request.text,
                     onSaved: { saveSuccessTick += 1 }
-                ).presentationDetents([.large]).presentationDragIndicator(.visible)
+                ).presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
             }
         }
+        .sensoryFeedback(.warning, trigger: viewModel.undoIDs) { _, next in !next.isEmpty }
         .sensoryFeedback(.selection, trigger: selectedTab)
         .sensoryFeedback(.impact(weight: .medium), trigger: addTapTick)
         .sensoryFeedback(.success, trigger: saveSuccessTick)
@@ -170,7 +170,7 @@ private struct NavigationMaterial: ViewModifier {
     @ViewBuilder func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26, *) {
-            content.glassEffect(.regular, in: Capsule())
+            content.glassEffect(.regular.interactive(), in: Capsule())
         } else {
             content.background(.regularMaterial, in: Capsule())
         }

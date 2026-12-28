@@ -67,6 +67,7 @@ struct TransactionDetail: View {
                     if !current.eventTag.isEmpty { LabeledContent("专项", value: current.eventTag) }
                     if !current.note.isEmpty { Text(current.note) }
                 }
+                if !hidden { BillMedia(tx: current) }
                 if current.isFamilyBill {
                     Section("家庭留言") {
                         if !current.partnerAckBy.isEmpty {

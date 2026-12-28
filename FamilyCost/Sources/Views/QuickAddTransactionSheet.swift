@@ -13,6 +13,10 @@ struct QuickAddTransactionSheet: View {
 
     @AppStorage("fc_hide_amounts") private var hidden = false
     @AppStorage("fc_default_ledger") private var defaultLedger = "family"
+    @AppStorage("fc_defaults_v13") private var intelligent = true
+    @State private var attachment: Data?
+    @State private var duplicate = false
+    @State private var saveAnother = false
     @State private var configured = false
     @State private var sentence = ""
     @State private var assistantHint = ""
@@ -85,7 +89,7 @@ struct QuickAddTransactionSheet: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: 58)
                     .foregroundStyle(selected ? Color.white : Color.primary)
-                    .background(selected ? Color(red: 0.06, green: 0.46, blue: 0.43) : Color(.secondarySystemGroupedBackground),
+                    .background(selected ? Color.accentColor : Color(.secondarySystemGroupedBackground),
                                 in: RoundedRectangle(cornerRadius: 14))
                 }
                 .buttonStyle(.plain)
@@ -139,6 +143,16 @@ struct QuickAddTransactionSheet: View {
                 .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
 
                 if !linkingRefund && template == nil {
+                    if !hidden {
+                        ScanPanel(photo: $attachment) { name, amount in
+                            merchant = name
+                            amountString = amount
+                            type = .expense
+                            categoryId = BillResolver.classifyCategoryNLP(merchant: name, note: "")
+                            suggest(name, for: .expense)
+                            showMoreOptions = true
+                        }
+                    }
                     Section {
                         DisclosureGroup("一句话记账", isExpanded: $showSentence) {
                             TextField("昨天和老婆吃火锅花了168", text: $sentence, axis: .vertical)
@@ -248,6 +262,7 @@ struct QuickAddTransactionSheet: View {
                                 .foregroundStyle(Color.secondary)
                             TextField("可选（默认用分类名）", text: $merchant)
                                 .multilineTextAlignment(.trailing)
+                                .onSubmit { suggest(merchant, for: type) }
                         }
                         DatePicker("交易时间", selection: $date, in: ...Date())
                         Picker("专项标签", selection: $eventTag) {
@@ -297,6 +312,10 @@ struct QuickAddTransactionSheet: View {
                                 isPresented: $confirmSharing, titleVisibility: .visible) {
                 Button("切换到家庭账本") { changeLedger(toFamily: true) }
             }
+            .confirmationDialog("同一账本 10 分钟内已有相同金额的同类交易，请核对是否重复。", isPresented: $duplicate, titleVisibility: .visible) {
+                Button("仍然保存") { commitSave(again: saveAnother, checked: true) }
+                Button("返回核对", role: .cancel) {}
+            }
             .onAppear { prepare() }
             .onChange(of: type) { _, newType in
                 if !availableCategories.contains(where: { $0.id == categoryId }) {
@@ -340,6 +359,7 @@ struct QuickAddTransactionSheet: View {
                 }
             }
         }
+        if template == nil && spoken.isEmpty { suggest("", for: preset) }
         if !spoken.isEmpty { sentence = spoken; showSentence = true; fillSentence() }
         else { amountFocused = true }
     }
@@ -356,6 +376,7 @@ struct QuickAddTransactionSheet: View {
             showMoreOptions = true
             categoryId = income ? (label.contains("工资") ? "salary" : "other_income") :
                 (rule?.categoryId ?? SpokenLedger.category(sentence) ?? BillResolver.classifyCategoryNLP(merchant: label, note: ""))
+            if rule == nil { suggest(label, for: income ? .income : .expense) }
             assistantHint = "已填入，核对金额、时间和账本后保存。"
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         } catch { assistantHint = error.localizedDescription }
@@ -398,8 +419,39 @@ struct QuickAddTransactionSheet: View {
         }
     }
 
-    private func commitSave(again: Bool) {
+    private func suggest(_ name: String, for kind: TransactionType) {
+        guard intelligent, kind == .expense || kind == .income else { return }
+        let key = BillResolver.normalizeMerchantKey(name)
+        let hour = Calendar.current.component(.hour, from: date)
+        let same = recent.filter { tx in
+            guard tx.type == kind, !tx.needsReview, tx.paidByMemberId == DatabaseManager.shared.currentMemberId else { return false }
+            if !key.isEmpty { return BillResolver.normalizeMerchantKey(tx.merchant) == key }
+            return abs(Calendar.current.component(.hour, from: tx.occurredDate) - hour) <= 1
+        }
+        let groups = Dictionary(grouping: same, by: \.categoryId)
+        guard let best = groups.values.max(by: { $0.count < $1.count }),
+              best.count >= (key.isEmpty ? 3 : 1), let first = best.first else { return }
+        categoryId = first.categoryId
+        if let id = first.accountId, viewModel.accountSummaries.contains(where: { $0.id == id }),
+           UserDefaults.standard.string(forKey: "fc_recent_account_" + ledger) != "" { selectedAccountId = id }
+    }
+
+    private func commitSave(again: Bool, checked: Bool = false) {
         guard canSave else { return }
+        if !checked && (type == .expense || type == .income) {
+            do {
+                let interval = DateInterval(start: date.addingTimeInterval(-600), end: date.addingTimeInterval(601))
+                let rows = try DatabaseManager.shared.fetchTransactions(scope: isFamily ? .family : .personal, interval: interval)
+                let key = BillResolver.normalizeMerchantKey(merchant)
+                if rows.contains(where: { tx in
+                    tx.type == type && tx.paidByMemberId == DatabaseManager.shared.currentMemberId &&
+                    tx.amountCents == MoneyFormat.expressionCents(amountString) &&
+                    (key.isEmpty || tx.categoryId == categoryId || BillResolver.normalizeMerchantKey(tx.merchant) == key)
+                }) {
+                    saveAnother = again; duplicate = true; return
+                }
+            } catch { viewModel.problem = error.localizedDescription; return }
+        }
         let acc = account
         let fee = feeText.isEmpty ? 0 : (MoneyFormat.parse(feeText.replacingOccurrences(of: ",", with: ".")) ?? -1)
         if type == .transfer && fee < 0 { viewModel.problem = "请填写有效手续费"; return }
@@ -415,8 +467,9 @@ struct QuickAddTransactionSheet: View {
             target: type == .transfer ? targetId : nil,
             fee: fee,
             refundOf: refundId.isEmpty ? nil : refundId,
-            date: date
+            date: date, attachment: attachment
         ) {
+            attachment = nil
             UserDefaults.standard.set(selectedAccountId, forKey: "fc_recent_account_" + ledger)
             if again {
                 amountString = ""
@@ -431,6 +484,7 @@ struct QuickAddTransactionSheet: View {
                 date = Date()
                 savedCount += 1
                 showSaved = true
+                selectRecentAccount()
                 amountFocused = true
             } else {
                 onSaved()

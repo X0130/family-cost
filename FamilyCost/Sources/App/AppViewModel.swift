@@ -297,7 +297,9 @@ final class AppViewModel: ObservableObject {
         target: String? = nil,
         fee: Int = 0,
         refundOf: String? = nil,
-        date: Date = Date()
+        date: Date = Date(),
+        recordID: String = UUID().uuidString,
+        attachment: Data? = nil
     ) -> Bool {
         guard let cents = cents(amountYuan), cents > 0 else { problem = "请填写有效金额"; return false }
         let now = Int64(date.timeIntervalSince1970)
@@ -307,7 +309,7 @@ final class AppViewModel: ObservableObject {
         let cleanNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayMerchant = cleanMerchant.isEmpty ? BillCategory.find(categoryId).name : cleanMerchant
         var record = TransactionRecord(
-            id: UUID().uuidString,
+            id: recordID,
             ledgerId: ledgerId,
             accountId: account?.id,
             targetAccountId: target,
@@ -331,7 +333,14 @@ final class AppViewModel: ObservableObject {
         )
         record.feeCents = type == .transfer ? fee : 0
         record.refundOf = type == .refund ? refundOf : nil
-        guard let result = attempt({ try db.insertTransaction(record, manual: true) }) else { return false }
+        if let attachment {
+            do { try LocalMedia.save(attachment, id: record.id) }
+            catch { problem = "无法保存附件，请重试"; return false }
+        }
+        guard let result = attempt({ try db.insertTransaction(record, manual: true) }) else {
+            if attachment != nil { try? LocalMedia.save(nil, id: record.id) }
+            return false
+        }
         if result.record.ledgerId == DatabaseManager.familyLedgerID {
             Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(result.record) }
             triggerRemoteSync(reason: "手动记账")
@@ -383,11 +392,11 @@ final class AppViewModel: ObservableObject {
 
     // MARK: - Recurring Fixed Costs / Subscriptions Radar
 
-    func addRecurringItem(name: String, amountYuan: Double, cycle: RecurringCycle, billingDay: Int, categoryId: String) {
+    func addRecurringItem(name: String, amountYuan: Double, cycle: RecurringCycle, billingDay: Int, billingMonth: Int = 1, categoryId: String) {
         guard let cents = cents(amountYuan) else { return }
         guard cents > 0 else { problem = "请检查金额"; return }
         let item = RecurringItem(
-            id: "rec_\(UUID().uuidString.prefix(8))",
+            id: "rec_\(UUID().uuidString.prefix(8))" + (cycle == .yearly ? "_m\(billingMonth)" : ""),
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             amountCents: cents,
             cycle: cycle,
@@ -418,21 +427,48 @@ final class AppViewModel: ObservableObject {
         reload()
     }
 
-    func recordRecurringItemNow(_ item: RecurringItem) {
-        let sharedAcc = sharedAccounts.first?.account
-        addManualTransaction(
-            merchant: item.name,
-            note: "固定支出雷达一键入账（\(item.cycle.displayName)）",
-            amountYuan: Double(item.amountCents) / 100.0,
-            type: .expense,
-            categoryId: item.categoryId,
-            ledgerId: DatabaseManager.familyLedgerID,
-            account: sharedAcc
-        )
+    func recordRecurringItemNow(_ item: RecurringItem, due: Date? = nil) {
+        let date = due ?? Date()
+        let id = item.paymentID(date)
+        do {
+            if try DatabaseManager.shared.hasScheduledBill(id, item: item, date: date) {
+                if due == nil { problem = "本期已有相同记录或已删除过，未重复记账。" }
+                return
+            }
+        } catch { problem = error.localizedDescription; return }
+        let account = due == nil ? sharedAccounts.first?.account : nil
+        if addManualTransaction(
+            merchant: item.name, note: "固定支出 · \(item.cycle.displayName)",
+            amountYuan: Double(item.amountCents) / 100, type: .expense, categoryId: item.categoryId,
+            ledgerId: DatabaseManager.familyLedgerID, account: account, date: date, recordID: id
+        ), due != nil {
+            AutoNotifyPreference.postRecordedBanner(merchant: item.name, amountCents: item.amountCents, type: .expense)
+        }
+    }
+
+    func runScheduledBills(now: Date = Date()) {
+        let c = Calendar.current
+        let prefs = UserDefaults.standard
+        for item in recurringItems {
+            let key = "fc_recurring_start_" + item.id
+            guard let start = prefs.object(forKey: key) as? Date, start <= now,
+                  var anchor = c.dateInterval(of: .month, for: start)?.start else { continue }
+            while anchor <= now {
+                if let due = ScheduleMath.due(in: anchor, day: item.billingDay, annualMonth: item.annualMonth),
+                   due >= c.startOfDay(for: start), due <= now {
+                    recordRecurringItemNow(item, due: due)
+                    if problem != nil { return }
+                }
+                guard let next = c.date(byAdding: .month, value: 1, to: anchor), next > anchor else { break }
+                anchor = next
+            }
+            prefs.set(now, forKey: key)
+        }
     }
 
     func deleteRecurringItem(_ item: RecurringItem) {
         guard write({ try DatabaseManager.shared.softDeleteRecurringItem(id: item.id) }) else { return }
+        UserDefaults.standard.removeObject(forKey: "fc_recurring_start_" + item.id)
         triggerRemoteSync(reason: "删除固定支出")
         reload()
     }

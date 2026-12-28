@@ -18,6 +18,19 @@ struct EntrySelfVerify {
         precondition(MoneyFormat.expressionCents("28.5+12-5") == 3550)
         precondition(MoneyFormat.expressionCents("1+") == nil)
         precondition(MoneyFormat.display(1000, hidden: true) == "¥****")
+        let c = Calendar(identifier: .gregorian)
+        let feb = c.date(from: DateComponents(year: 2024, month: 2, day: 1))!
+        precondition(ScheduleMath.next(from: feb, day: 31, annualMonth: nil, calendar: c) == 28)
+        precondition(ScheduleMath.next(from: feb, day: 1, annualMonth: 3, calendar: c) == 29)
+        precondition(ScheduleMath.next(from: feb, day: 1, annualMonth: 1, calendar: c) == 335)
+        precondition(ScheduleMath.due(in: feb, day: 5, annualMonth: 4, calendar: c) == nil)
+        precondition(ScheduleMath.budget([10100,10200,10300]) == 11000)
+        precondition(ScheduleMath.budget([0,1200,2200]) == nil)
+        precondition(ScheduleMath.unusual(20000, comparedTo: [10000,9000,11000]))
+        precondition(!ScheduleMath.unusual(10000, comparedTo: [0,0,100]))
+        precondition(ReceiptTotals.total(["合计 100", "优惠合计 25", "实付 ¥75.00"]) == "75.00")
+        precondition(ReceiptTotals.total(["合计", "¥1,299.80"]) == "1299.80")
+        precondition(ReceiptTotals.price("订单号 803413472846") == nil)
         print("Entry, category, amount and privacy checks passed")
     }
 }

@@ -576,6 +576,32 @@ final class DatabaseManager {
         return (tx, false)
     }
 
+    func hasScheduledBill(_ id: String, item: RecurringItem, date: Date) throws -> Bool {
+        let calendar = Calendar.current
+        guard let period = calendar.dateInterval(of: item.cycle == .yearly ? .year : .month, for: date) else {
+            throw LedgerError("无法确定账期")
+        }
+        return try dbPool.read { db in
+            try Bool.fetchOne(db, sql: """
+                SELECT EXISTS(SELECT 1 FROM transactions WHERE id=? OR
+                (ledger_id=? AND is_deleted=0 AND type='expense' AND amount_cents=? AND merchant=?
+                 AND occurred_at>=? AND occurred_at<?))
+                """, arguments: [id, Self.familyLedgerID, item.amountCents, item.name,
+                                 Int64(period.start.timeIntervalSince1970), Int64(period.end.timeIntervalSince1970)]) ?? false
+        }
+    }
+
+    func pinnedTransactions(_ ids: [String]) throws -> [TransactionRecord] {
+        try dbPool.read { db in
+            try ids.prefix(12).compactMap { id -> TransactionRecord? in
+                guard let t = try TransactionRecord.fetchOne(db, key: id),
+                      !t.isDeleted, t.duplicateOf == nil, !t.unresolvedTransfer,
+                      t.type == .expense || t.type == .income else { return nil }
+                return t
+            }
+        }
+    }
+
     func expenses(ledger: String) throws -> [TransactionRecord] {
         try dbPool.read { db in
             try TransactionRecord.fetchAll(db, sql: "SELECT * FROM transactions WHERE ledger_id=? AND type='expense' AND is_deleted=0 AND duplicate_of IS NULL ORDER BY occurred_at DESC", arguments: [ledger])

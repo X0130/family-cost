@@ -40,3 +40,51 @@ enum MoneyFormat {
         hidden ? "¥****" : yuan(fromCents: cents, signed: signed)
     }
 }
+
+
+enum ReceiptTotals {
+    static func price(_ text: String) -> String? {
+        let value = text.replacingOccurrences(of: ",", with: "")
+        guard let range = value.range(of: #"(?<![\d.-])\d{1,7}(?:\.\d{1,2})?(?![\d.])\s*(?:元|CNY|RMB)?\s*$"#, options: .regularExpression) else { return nil }
+        let amount = String(value[range].prefix { $0.isNumber || $0 == "." })
+        return MoneyFormat.parse(amount) != nil ? amount : nil
+    }
+    static func total(_ lines: [String]) -> String? {
+        for key in ["实付", "应付", "支付金额", "合计", "总计", "TOTAL"] {
+            for (i,line) in lines.enumerated() where line.localizedCaseInsensitiveContains(key) && !line.contains("优惠") && !line.contains("折扣") {
+                if let amount = price(line) { return amount }
+                if i+1 < lines.count, let amount = price(lines[i+1]) { return amount }
+            }
+        }
+        return nil
+    }
+}
+
+enum ScheduleMath {
+    static func due(in anchor: Date, day: Int, annualMonth: Int?, calendar c: Calendar = .current) -> Date? {
+        guard let first = c.dateInterval(of: .month, for: anchor)?.start,
+              annualMonth == nil || annualMonth == c.component(.month, from: first),
+              let range = c.range(of: .day, in: .month, for: first) else { return nil }
+        return c.date(byAdding: .day, value: min(max(day, 1),range.count)-1, to: first)
+    }
+    static func next(from date: Date, day: Int, annualMonth: Int?, calendar c: Calendar = .current) -> Int {
+        let today = c.startOfDay(for: date)
+        for offset in 0...12 {
+            if let anchor = c.date(byAdding: .month, value: offset, to: today),
+               let due = due(in: anchor, day: day, annualMonth: annualMonth, calendar: c), due >= today {
+                return c.dateComponents([.day], from: today, to: due).day ?? 366
+            }
+        }
+        return 366
+    }
+    static func budget(_ completed: [Int]) -> Int? {
+        guard completed.count == 3, completed.allSatisfy({ $0 > 0 }) else { return nil }
+        let avg = completed.reduce(0,+) / 3
+        return ((avg + 999) / 1000) * 1000
+    }
+    static func unusual(_ value: Int, comparedTo history: [Int]) -> Bool {
+        guard history.count == 3, history.filter({ $0 > 0 }).count >= 2 else { return false }
+        let mean = history.map { max(0,$0) }.reduce(0,+) / 3
+        return value >= mean * 2 && value - mean >= 5000
+    }
+}

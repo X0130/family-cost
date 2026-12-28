@@ -5,6 +5,7 @@ struct AccountsView: View {
     @AppStorage("fc_hide_amounts") private var hideAmounts = false
     @State private var showAddAccount = false
     @AppStorage("fc_compact_accounts") private var compact = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @AppStorage("fc_stack_accounts") private var stacked = false
     @State private var showingAccount: Account?
     @State private var showAddGoal = false
@@ -39,6 +40,9 @@ struct AccountsView: View {
                     .animation(.snappy(duration: 0.3), value: viewModel.sharedTotalCents)
                 }
 
+                if !hideAmounts && !viewModel.sharedAccounts.isEmpty {
+                    SharedHistory()
+                }
                 accountSection("家庭共享账户", summaries: viewModel.sharedAccounts)
                 accountSection("我的私密账户", summaries: viewModel.privateAccounts)
                 if !viewModel.archivedAccounts.isEmpty {
@@ -159,6 +163,8 @@ struct AccountsView: View {
                     }
                 }
             }
+            .animation(reduced ? nil : .snappy, value: stacked)
+            .sensoryFeedback(.selection, trigger: stacked)
             .sheet(isPresented: $showAddAccount) {
                 AddAccountSheet()
             }
@@ -183,7 +189,7 @@ struct AccountsView: View {
             if summaries.isEmpty { Text("还没有账户").foregroundStyle(.secondary) }
             if stacked && !compact && summaries.count > 1 {
                 Button {
-                    withAnimation(.snappy) { stacked = false }
+                    withAnimation(reduced ? nil : .spring(duration: 0.45, bounce: 0.14)) { stacked = false }
                 } label: {
                     VStack(spacing: -56) {
                         ForEach(summaries) { item in
