@@ -292,13 +292,17 @@ struct QuickCheckFamilyBudgetIntent: AppIntent {
         let budget = try DatabaseManager.shared.fetchLedgers()
             .first(where: { $0.id == DatabaseManager.familyLedgerID })?.monthlyBudgetCents ?? 800_000
         let remaining = max(0, budget - netCents)
-        if MoneyFormat.isHidden { return .result(dialog: IntentDialog("已隐藏金额")) }
+        if MoneyFormat.isHidden || UserDefaults.standard.bool(forKey: "fc_faceid_lock_enabled_v1") { return .result(dialog: IntentDialog("已隐藏金额")) }
         return .result(dialog: IntentDialog("本月家庭净支出 \(MoneyFormat.yuan(fromCents: netCents))，预算剩余 \(MoneyFormat.yuan(fromCents: remaining))。"))
     }
 }
 
 struct FamilyCostShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent: VoiceEntryIntent(), phrases: ["用\(.applicationName)记一笔"],
+                    shortTitle: "一句话记账", systemImageName: "mic")
+        AppShortcut(intent: AskLedgerIntent(), phrases: ["用\(.applicationName)查账"],
+                    shortTitle: "查账", systemImageName: "text.bubble")
         AppShortcut(
             intent: QuickCheckFamilyBudgetIntent(),
             phrases: ["用\(.applicationName)查家庭预算", "\(.applicationName)本月花了多少"],

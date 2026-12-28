@@ -7,11 +7,17 @@ struct QuickAddTransactionSheet: View {
     let initialScope: ViewScope
     var template: TransactionRecord? = nil
     var linkingRefund: Bool = false
+    var preset: TransactionType = .expense
+    var spoken = ""
     let onSaved: () -> Void
 
     @AppStorage("fc_hide_amounts") private var hidden = false
     @AppStorage("fc_default_ledger") private var defaultLedger = "family"
     @State private var configured = false
+    @State private var sentence = ""
+    @State private var assistantHint = ""
+    @State private var classifying = false
+    @State private var showSentence = false
     @State private var recent: [TransactionRecord] = []
     @State private var showSaved = false
     @State private var preselectRefund = false
@@ -132,6 +138,20 @@ struct QuickAddTransactionSheet: View {
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
 
+                if !linkingRefund && template == nil {
+                    Section {
+                        DisclosureGroup("一句话记账", isExpanded: $showSentence) {
+                            TextField("昨天和老婆吃火锅花了168", text: $sentence, axis: .vertical)
+                            Button("填入账单") { fillSentence() }.buttonStyle(.borderless).disabled(sentence.isEmpty)
+                            if !assistantHint.isEmpty { Text(assistantHint).font(.footnote).foregroundStyle(.secondary) }
+                            if type == .expense && !merchant.isEmpty && RemoteAIClassifier.isEnabled {
+                                Text("只发送上面识别出的商户文字给千问分类，可能消耗百炼额度。").font(.caption)
+                                Button(classifying ? "分类中…" : "千问分类 · " + merchant) { refine() }
+                                    .buttonStyle(.borderless).disabled(classifying)
+                            }
+                        }
+                    }
+                }
                 Section {
                     Picker("账本", selection: Binding(get: { isFamily }, set: { value in
                         guard value != isFamily else { return }
@@ -296,6 +316,8 @@ struct QuickAddTransactionSheet: View {
         guard !configured else { return }
         configured = true
         isFamily = initialScope == .family || (initialScope == .all && defaultLedger != "personal")
+        type = preset
+        if preset == .income { categoryId = "salary" }
         if let template { isFamily = template.isFamilyBill }
         selectRecentAccount()
         if let template {
@@ -318,7 +340,38 @@ struct QuickAddTransactionSheet: View {
                 }
             }
         }
-        amountFocused = true
+        if !spoken.isEmpty { sentence = spoken; showSentence = true; fillSentence() }
+        else { amountFocused = true }
+    }
+
+    private func fillSentence() {
+        do {
+            let (cents, label, when, income) = try SpokenLedger.parse(sentence)
+            let key = BillResolver.normalizeMerchantKey(label)
+            let rule = try DatabaseManager.shared.fetchMerchantRule(for: key)
+            amountString = String(format: "%.2f", Double(cents) / 100)
+            date = when
+            type = income ? .income : .expense
+            merchant = label
+            showMoreOptions = true
+            categoryId = income ? (label.contains("工资") ? "salary" : "other_income") :
+                (rule?.categoryId ?? SpokenLedger.category(sentence) ?? BillResolver.classifyCategoryNLP(merchant: label, note: ""))
+            assistantHint = "已填入，核对金额、时间和账本后保存。"
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        } catch { assistantHint = error.localizedDescription }
+    }
+
+    private func refine() {
+        let text = merchant
+        let old = categoryId
+        classifying = true
+        Task {
+            let (id, hint) = await RemoteAIClassifier.shared.classifyMerchant(merchant: text, channel: "手动录入")
+            classifying = false
+            guard text == merchant, old == categoryId, type == .expense else { return }
+            if let id { categoryId = id }
+            assistantHint = hint
+        }
     }
 
     private func changeLedger(toFamily value: Bool) {
@@ -367,6 +420,8 @@ struct QuickAddTransactionSheet: View {
             UserDefaults.standard.set(selectedAccountId, forKey: "fc_recent_account_" + ledger)
             if again {
                 amountString = ""
+                sentence = ""
+                assistantHint = ""
                 note = ""
                 merchant = ""
                 eventTag = ""

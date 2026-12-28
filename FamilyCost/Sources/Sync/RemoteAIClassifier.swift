@@ -130,6 +130,25 @@ actor RemoteAIClassifier {
         }
     }
 
+    func review(shares: [String:Int]) async -> String {
+        let cfg = RemoteCloudSyncManager.shared.loadConfig()
+        guard Self.isEnabled, cfg.syncMode.usesNAS, cfg.provider == .customHTTP,
+              let url = URL(string: cfg.endpointURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")) + "/v1/ai/review")
+        else { return "云端解读未开启，已保留本机月报。" }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !cfg.apiKey.isEmpty { request.setValue(cfg.apiKey, forHTTPHeaderField: "X-API-Key") }
+        do {
+            request.httpBody = try JSONEncoder().encode(["shares": shares])
+            let (data, response) = try await session.data(for: request)
+            if (response as? HTTPURLResponse)?.statusCode == 404 { return "NAS 服务暂不支持月报解读，请更新服务。已显示本机月报。" }
+            struct Reply: Decodable { let review: String }
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return "云端解读暂时不可用，已保留本机月报。" }
+            return try JSONDecoder().decode(Reply.self, from: data).review
+        } catch { return "云端解读失败，已保留本机月报。" }
+    }
+
     /// Post-save background refinement: only runs when local rules fell back to "other_expense".
     /// Strictly checks categoryRevision == 0 so it never overwrites a user's manual edit or creates duplicates.
     func refineTransactionIfNeeded(_ tx: TransactionRecord, channel: String) async {

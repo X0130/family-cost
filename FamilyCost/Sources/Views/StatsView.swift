@@ -11,8 +11,8 @@ private struct SpendingGroup: Identifiable {
 }
 
 // Navigate by filter, not by a captured array. The last row can be deleted and restored in place.
-private enum BillBreakdown: Hashable {
-    case all, category(String), member(String)
+enum BillBreakdown: Hashable {
+    case all, category(String), member(String), familyMember(String, String), large(Int)
 }
 
 struct StatsView: View {
@@ -27,6 +27,7 @@ struct StatsView: View {
     @State private var records: [TransactionRecord] = []
     @State private var trend: [MonthlyValue] = []
     @State private var previous: Int?
+    @State private var ask = false
     @State private var selected: String?
 
     private var interval: DateInterval {
@@ -88,7 +89,12 @@ struct StatsView: View {
                     }
                 }
                 categories
-                members
+                if viewModel.scope != .personal { FamilyShares(rows: displayed) }
+                if viewModel.scope == .all { members }
+                if period == .month {
+                    MonthlyReview(rows: displayed, previous: previous, currentMonth: Calendar.current.isDate(viewModel.selectedMonth, equalTo: Date(), toGranularity: .month))
+                        .id(rangeID + String(displayed.hashValue))
+                }
                 if viewModel.scope != .personal && period == .month {
                     familyOverview
                 }
@@ -107,6 +113,10 @@ struct StatsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: BillBreakdown.self) { breakdown in
                 switch breakdown {
+                case .large(let threshold):
+                    BillList(title: "大额支出", records: displayed.filter { $0.type == .expense && $0.amountCents >= threshold * 100 })
+                case .familyMember(let id, let name):
+                    BillList(title: name, records: displayed.filter { $0.isFamilyBill && $0.netCost != 0 && $0.paidByMemberId == id })
                 case .all:
                     BillList(title: "收支明细", records: displayed)
                 case .category(let id):
@@ -116,7 +126,12 @@ struct StatsView: View {
                     BillList(title: name, records: displayed.filter { $0.netCost != 0 && $0.paidByName == name })
                 }
             }
+            .sheet(isPresented: $ask) { AskLedger(initial: "") }
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { ask = true } label: { Label("问账本", systemImage: "text.bubble") }
+                }
+                ToolbarItem(placement: .topBarLeading) { ProfileButton() }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { hideAmounts.toggle() } label: { Image(systemName: hideAmounts ? "eye.slash" : "eye") }
                         .accessibilityLabel(hideAmounts ? "显示金额" : "隐藏金额")
@@ -223,7 +238,7 @@ struct StatsView: View {
 
     private var members: some View {
         let groups = grouped(by: \.paidByName)
-        return Section("成员支出") {
+        return Section("全部账本 · 按付款人") {
             if groups.isEmpty { Text("暂无成员支出").foregroundStyle(.secondary) }
             ForEach(groups) { group in
                 NavigationLink(value: BillBreakdown.member(group.id)) {

@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct FamilyCostApp: App {
+    @UIApplicationDelegateAdaptor(ShortcutDelegate.self) private var shortcutDelegate
     @StateObject private var viewModel = AppViewModel()
     @StateObject private var lockManager = AppLockManager.shared
     @Environment(\.scenePhase) private var scenePhase
@@ -42,6 +43,9 @@ struct FamilyCostApp: App {
                         .transition(.opacity)
                     }
                 }
+                .onOpenURL { url in
+                    if url.scheme == "familycost-i4", let mode = url.host { EntryRouter.shared.open(mode) }
+                }
                 .animation(.easeInOut(duration: 0.2), value: lockManager.isLocked)
                 .task {
                     if lockManager.isLocked {
@@ -59,6 +63,10 @@ struct FamilyCostApp: App {
                     if newPhase == .background {
                         lockManager.lockIfEnabled()
                     } else if newPhase == .active {
+                        if WidgetStore.defaults?.bool(forKey: "newExpense") == true {
+                            WidgetStore.defaults?.removeObject(forKey: "newExpense")
+                            EntryRouter.shared.open("expense")
+                        }
                         if lockManager.isLocked {
                             lockManager.unlock()
                         }

@@ -119,7 +119,8 @@ struct AccountsView: View {
                 await viewModel.refreshFromCloud()
             }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .topBarLeading) { ProfileButton() }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         withAnimation(.snappy(duration: 0.2)) { hideAmounts.toggle() }
                     } label: {

@@ -88,6 +88,7 @@ struct TransactionDetail: View {
                     if current.type == .expense {
                         Button { action = .refund } label: { Label("关联退款", systemImage: "arrow.uturn.backward") }
                     }
+                    NavigationLink { ChangeLog(id: current.id) } label: { Label("修改记录", systemImage: "clock.arrow.circlepath") }
                     Button("删除账单", role: .destructive) { deleting = true }
                 }
             }
@@ -133,6 +134,21 @@ struct EditTransactionSheet: View {
     @State private var draft: TransactionRecord
     @State private var remember = false
     @State private var confirmSharing = false
+    @State private var amountInput = ""
+    @State private var feeInput = ""
+    @AppStorage("fc_hide_amounts") private var hidden = false
+
+    private func accountPicker(_ title: String, _ binding: Binding<String?>) -> some View {
+        Picker(title, selection: binding) {
+            Text("未关联账户").tag(String?.none)
+            if let id = binding.wrappedValue, !model.accountSummaries.contains(where: { $0.id == id }) {
+                Text("原账户（不可用）").tag(Optional(id))
+            }
+            ForEach(model.accountSummaries) { item in
+                Text(item.account.name).tag(Optional(item.id))
+            }
+        }
+    }
 
     init(tx: TransactionRecord) {
         original = tx
@@ -147,6 +163,27 @@ struct EditTransactionSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    LabeledContent("金额") {
+                        TextField(hidden ? "留空保留原金额" : MoneyFormat.yuan(fromCents: original.amountCents), text: $amountInput)
+                            .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                    }
+                    DatePicker("交易时间", selection: Binding(get: { draft.occurredDate }, set: {
+                        draft.occurredAt = Int64($0.timeIntervalSince1970)
+                    }), in: ...max(Date(), original.occurredDate))
+                    if original.paidByMemberId == DatabaseManager.shared.currentMemberId {
+                        accountPicker(draft.type == .transfer ? "转出账户" : "付款账户", $draft.accountId)
+                        if draft.type == .transfer { accountPicker("转入账户", $draft.targetAccountId) }
+                    } else {
+                        LabeledContent("支付方式", value: original.paymentLabel)
+                    }
+                    if draft.type == .transfer {
+                        LabeledContent("手续费") {
+                            TextField(hidden ? "留空保留原值" : MoneyFormat.yuan(fromCents: original.feeCents), text: $feeInput)
+                                .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                        }
+                    }
+                }
                 Section {
                     TextField("商户", text: $draft.merchant)
                     if draft.refundOf == nil && draft.type != .transfer {
@@ -200,7 +237,22 @@ struct EditTransactionSheet: View {
     }
 
     private func save() {
-        if draft == original || model.saveEdit(original: original, draft: draft, remember: remember && shouldLearn) {
+        var edited = draft
+        if !amountInput.isEmpty {
+            guard let cents = MoneyFormat.parse(amountInput.replacingOccurrences(of: ",", with: ".")), cents > 0 else {
+                model.problem = "请填写有效金额，最多两位小数"
+                return
+            }
+            edited.amountCents = cents
+        }
+        if !feeInput.isEmpty {
+            guard let fee = MoneyFormat.parse(feeInput.replacingOccurrences(of: ",", with: ".")) else {
+                model.problem = "请填写有效手续费"
+                return
+            }
+            edited.feeCents = fee
+        }
+        if edited == original || model.saveEdit(original: original, draft: edited, remember: remember && shouldLearn) {
             dismiss()
         }
     }

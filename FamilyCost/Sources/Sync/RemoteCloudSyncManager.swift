@@ -306,6 +306,7 @@ actor RemoteCloudSyncManager {
         let (postData, postResp) = try await session.data(for: postReq)
         try validateHTTP(postResp, data: postData)
 
+        try DatabaseManager.shared.markDelivered(mergedLocal)
         await finishSync(incomingMerged: incomingMerged, reason: reason)
     }
 
@@ -333,12 +334,14 @@ actor RemoteCloudSyncManager {
         do {
             let remoteMerged = try JSONDecoder().decode(FamilySyncPacket.self, from: data)
             incomingMerged = try DatabaseManager.shared.applyFamilySyncPacket(remoteMerged)
+            try DatabaseManager.shared.markDelivered(remoteMerged)
         }
 
         await finishSync(incomingMerged: incomingMerged, reason: reason)
     }
 
     private func finishSync(incomingMerged: Int, reason: String) async {
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "fc_last_nas_success")
         let timeStr = Self.shortTimeString()
         let msg = incomingMerged > 0
             ? "已通过移动网络同步（\(timeStr) · 合并 \(incomingMerged) 条更新）"

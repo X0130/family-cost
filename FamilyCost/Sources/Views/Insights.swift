@@ -1,0 +1,171 @@
+import SwiftUI
+
+struct AskLedger: View {
+    @EnvironmentObject private var model: AppViewModel
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("fc_hide_amounts") private var hidden = false
+    @State private var input = ""
+    @State private var answer: SpokenLedger.Answer?
+    @State private var scope: ViewScope = .all
+    @State private var question = ""
+    @State private var failure = ""
+    @State private var loading = false
+    let initial: String
+    var body: some View {
+        NavigationStack {
+            List {
+                Picker("范围", selection: $scope) {
+                    ForEach(ViewScope.allCases) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented)
+                Section {
+                    TextField("问一笔消费或收支", text: $input, axis: .vertical).lineLimit(1...3)
+                    Button("查账") { submit() }.disabled(input.isEmpty)
+                } footer: {
+                    Text("仅查所选账本。默认本月，可说今天、昨天、本周、上周、上月、今年或去年。按分类、商户和备注等匹配，金额在本机汇总。")
+                }
+                if loading { ProgressView() }
+                if !failure.isEmpty { Text(failure).foregroundStyle(.secondary) }
+                if let answer {
+                    Section(question) {
+                        Text(answer.title).font(.footnote).foregroundStyle(.secondary)
+                        if answer.rows.isEmpty {
+                            Text("没有匹配的记录，试试更短的关键词。")
+                        } else {
+                            Text(MoneyFormat.display(answer.cents, hidden: hidden)).font(.largeTitle.bold().monospacedDigit())
+                            NavigationLink("查看 \(answer.rows.count) 笔账单") { BillList(title: "查询结果", records: answer.rows) }
+                        }
+                    }
+                }
+                Section("试试这样问") {
+                    ForEach(["这个月外卖花了多少钱","上个月餐饮花了多少","今年收入多少","上周打车花了多少"], id: \.self) { value in
+                        Button(value) { input = value; submit() }
+                    }
+                }
+            }
+            .navigationTitle("问账本")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .safeAreaInset(edge: .bottom) {
+                if let message = model.undoToastMessage { UndoBanner(message: message).padding(.horizontal) }
+            }
+            .ledgerAlert(model)
+        }
+        .onAppear { scope = model.scope; input = initial; question = initial }
+        .task(id: "\(scope.rawValue)-\(question)-\(model.dataRevision)") {
+            let text = question
+            let ledger = scope
+            guard !text.isEmpty else { return }
+            loading = true
+            failure = ""
+            do {
+                let value = try await Task.detached { try SpokenLedger.query(text, scope: ledger) }.value
+                if !Task.isCancelled { answer = value }
+            } catch { if !Task.isCancelled { failure = error.localizedDescription; answer = nil } }
+            if !Task.isCancelled { loading = false }
+        }
+        .onChange(of: scope) { answer = nil }
+    }
+    private func submit() { question = input.trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
+struct MonthlyReview: View {
+    let rows: [TransactionRecord]
+    let previous: Int?
+    let currentMonth: Bool
+    @AppStorage("fc_hide_amounts") private var hidden = false
+    @AppStorage("fc_alert_amount") private var threshold = 1000
+    @State private var explanation = ""
+    @State private var requesting = false
+    @State private var confirm = false
+
+    private var categories: [(key: String, value: Int)] {
+        Dictionary(grouping: rows, by: \.costCategory).mapValues { group in group.reduce(0) { $0 + $1.netCost } }
+            .filter { $0.value > 0 }.sorted { $0.value > $1.value }
+    }
+
+    var body: some View {
+        let net = rows.reduce(0) { $0 + $1.netCost }
+        let flagged = rows.filter { $0.type == .expense && $0.amountCents >= threshold * 100 }
+        let leaders = categories
+        Section("本月回顾") {
+            if hidden {
+                Label("显示金额后查看分析", systemImage: "eye.slash").foregroundStyle(.secondary)
+            } else if rows.isEmpty {
+                Text("记下第一笔后生成月报").foregroundStyle(.secondary)
+            } else {
+                if let top = leaders.first {
+                    Label("支出最多的是\(BillCategory.find(top.key).name)，共 \(MoneyFormat.yuan(fromCents: top.value))", systemImage: "chart.pie")
+                }
+                if let previous {
+                    Text("较上月\(currentMonth ? "同期" : "")\(net >= previous ? "多" : "少")花 \(MoneyFormat.yuan(fromCents: abs(net - previous)))")
+                }
+                if let peak = rows.filter({ $0.type == .expense }).max(by: { $0.amountCents < $1.amountCents }) {
+                    Text("最大一笔 · \(peak.merchant)  \(MoneyFormat.yuan(fromCents: peak.amountCents))").font(.subheadline)
+                }
+                if !flagged.isEmpty {
+                    NavigationLink(value: BillBreakdown.large(threshold)) {
+                        Label("\(flagged.count) 笔大额支出待留意", systemImage: "exclamationmark.circle")
+                    }
+                }
+                DisclosureGroup("大额提醒 · 单笔满 \(threshold) 元") {
+                    Stepper("调整到 \(threshold) 元", value: $threshold, in: 100...100000, step: 100)
+                }
+                if !leaders.isEmpty && RemoteAIClassifier.isEnabled {
+                    Button { confirm = true } label: {
+                        Label(requesting ? "正在解读…" : "请千问解读支出结构", systemImage: "sparkles")
+                    }.disabled(requesting)
+                    if !explanation.isEmpty { Text(explanation).font(.subheadline) }
+                }
+            }
+        }
+        .confirmationDialog("仅发送排名靠前的分类和占比，不发送流水、金额、姓名或备注。可能消耗百炼额度。", isPresented: $confirm, titleVisibility: .visible) {
+            Button("生成解读") {
+                requesting = true
+                let total = max(1,leaders.reduce(0) { $0 + $1.value })
+                let percentages = Dictionary(uniqueKeysWithValues: leaders.prefix(5).map { ($0.key,Int(Double($0.value) * 100 / Double(total))) })
+                Task {
+                    explanation = await RemoteAIClassifier.shared.review(shares: percentages)
+                    requesting = false
+                }
+            }
+        }
+    }
+}
+
+struct FamilyShares: View {
+    let rows: [TransactionRecord]
+    @AppStorage("fc_hide_amounts") private var hidden = false
+
+    var body: some View {
+        let members = Dictionary(grouping: rows.filter { $0.isFamilyBill && $0.netCost != 0 }, by: \.paidByMemberId)
+        let amounts = members.mapValues { $0.reduce(0) { $0 + $1.netCost } }
+        let total = amounts.values.reduce(0) { $0 + max(0,$1) }
+        if !members.isEmpty {
+            Section("家庭支出分担") {
+                ForEach(members.keys.sorted(), id: \.self) { id in
+                    let name = members[id]?.first?.paidByName ?? "家人"
+                    let amount = amounts[id] ?? 0
+                    NavigationLink(value: BillBreakdown.familyMember(id, name)) {
+                        HStack {
+                            MemberAvatar(member: id, name: name)
+                            VStack(alignment: .leading) {
+                                HStack {
+                                    Text(name)
+                                    Spacer()
+                                    Text(MoneyFormat.display(amount, hidden: hidden)).monospacedDigit()
+                                }
+                                if !hidden && total > 0 && amount >= 0 {
+                                    HStack {
+                                        ProgressView(value: Double(amount) / Double(total))
+                                        Text((Double(amount) / Double(total)).formatted(.percent.precision(.fractionLength(0))))
+                                            .font(.caption.monospacedDigit())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

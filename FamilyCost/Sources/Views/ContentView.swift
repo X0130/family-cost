@@ -4,7 +4,6 @@ enum AppTab: Int, CaseIterable, Hashable {
     case bills = 0
     case accounts = 1
     case stats = 2
-    case my = 3
 }
 
 private extension EnvironmentValues {
@@ -35,7 +34,11 @@ struct ContentView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Namespace private var tabNS
     @State private var selectedTab: AppTab = .bills
-    @State private var showQuickAdd = false
+    @ObservedObject private var router = EntryRouter.shared
+    @ObservedObject private var lock = AppLockManager.shared
+    @AppStorage("fc_hide_amounts") private var hidden = false
+    @AppStorage("fc_faceid_lock_enabled_v1") private var protected = false
+    @State private var presenting: EntryRouter.Request?
     @State private var addTapTick = 0
     @State private var saveSuccessTick = 0
 
@@ -54,10 +57,6 @@ struct ContentView: View {
             StatsView()
                 .toolbar(.hidden, for: .tabBar)
                 .tag(AppTab.stats)
-
-            AutomationGuideView()
-                .toolbar(.hidden, for: .tabBar)
-                .tag(AppTab.my)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 6) {
@@ -72,17 +71,31 @@ struct ContentView: View {
         .environment(\.appTabSelection, $selectedTab)
         .ledgerAlert(viewModel)
         .tint(accentColor)
-        .sheet(isPresented: $showQuickAdd) {
-            QuickAddTransactionSheet(
-                initialScope: viewModel.scope,
-                onSaved: { saveSuccessTick += 1 }
-            )
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
+        .onChange(of: hidden) { WidgetSnapshot.refresh() }
+        .onChange(of: protected) { WidgetSnapshot.refresh() }
+        .onChange(of: router.request?.id, initial: true) { deliverRequest() }
+        .onChange(of: lock.isLocked) {
+            if lock.isLocked { presenting = nil } else { deliverRequest() }
+        }
+        .sheet(item: $presenting) { request in
+            if request.mode == "ask" { AskLedger(initial: request.text) }
+            else {
+                QuickAddTransactionSheet(
+                    initialScope: viewModel.scope,
+                    preset: request.mode == "income" ? .income : .expense, spoken: request.text,
+                    onSaved: { saveSuccessTick += 1 }
+                ).presentationDetents([.large]).presentationDragIndicator(.visible)
+            }
         }
         .sensoryFeedback(.selection, trigger: selectedTab)
         .sensoryFeedback(.impact(weight: .medium), trigger: addTapTick)
         .sensoryFeedback(.success, trigger: saveSuccessTick)
+    }
+
+    private func deliverRequest() {
+        guard !lock.isLocked, let next = router.request else { return }
+        presenting = next
+        router.request = nil
     }
 
     private var floatingTabBar: some View {
@@ -91,7 +104,6 @@ struct ContentView: View {
                 tabButton(.bills, title: "账单", icon: "list.bullet.rectangle")
                 tabButton(.accounts, title: "账户", icon: "creditcard")
                 tabButton(.stats, title: "统计", icon: "chart.bar")
-                tabButton(.my, title: "我的", icon: "person.circle")
             }
             .padding(5)
             .modifier(NavigationMaterial())
@@ -100,7 +112,7 @@ struct ContentView: View {
 
             Button {
                 addTapTick += 1
-                showQuickAdd = true
+                router.open("expense")
             } label: {
                 Image(systemName: "plus")
                     .font(.title2.weight(.semibold))
@@ -110,6 +122,11 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("记一笔")
+            .contextMenu {
+                Button("记支出") { router.open("expense") }
+                Button("记收入") { router.open("income") }
+                Button("问账本") { router.open("ask") }
+            }
         }
     }
 

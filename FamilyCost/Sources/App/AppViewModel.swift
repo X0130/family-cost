@@ -47,8 +47,9 @@ final class AppViewModel: ObservableObject {
     @Published var remoteConfig: RemoteSyncConfig = RemoteCloudSyncManager.shared.loadConfig()
     @Published var remoteStatusText: String = "未配置云同步（配置后支持双方 4G/5G 实时同步）"
     @Published var remoteConnected: Bool = false
+    @Published var pendingUploads = 0
     @Published var undoToastMessage: String?
-    @Published var undoableTransactionId: String?
+    @Published private(set) var undoIDs: [String] = []
 
     private var cancellables: Set<AnyCancellable> = []
     private var pollingTask: Task<Void, Never>?
@@ -70,6 +71,7 @@ final class AppViewModel: ObservableObject {
                     let lanConnected = !MultipeerSyncManager.shared.connectedPeerNames.isEmpty
                     let lanText = MultipeerSyncManager.shared.lastEventText
                     let nasConnected = await RemoteCloudSyncManager.shared.isConnected
+                    self?.pendingUploads = (try? DatabaseManager.shared.pendingNASCount()) ?? self?.pendingUploads ?? 0
                     let nasText = await RemoteCloudSyncManager.shared.lastStatusText
 
                     switch cfg.syncMode {
@@ -272,7 +274,9 @@ final class AppViewModel: ObservableObject {
            let family = ledgers.first(where: { $0.id == DatabaseManager.familyLedgerID }) {
             familyBudgetCents = family.monthlyBudgetCents
         }
+        pendingUploads = try db.pendingNASCount()
         dataRevision += 1
+        WidgetSnapshot.refresh()
         } catch { problem = "读取账本失败：" + error.localizedDescription }
     }
 
@@ -443,7 +447,12 @@ final class AppViewModel: ObservableObject {
             isDeleted: false,
             updatedAt: Int64(Date().timeIntervalSince1970)
         )
-        guard write({ try DatabaseManager.shared.saveSavingsGoal(goal) }) else { return }
+        var attributed = goal
+        if initial > 0 {
+            attributed.currentCents = 0
+            guard write({ try attributed.addDeposit(initial, member: DatabaseManager.shared.currentMemberId, name: memberName) }) else { return }
+        }
+        guard write({ try DatabaseManager.shared.saveSavingsGoal(attributed) }) else { return }
         triggerRemoteSync(reason: "新增家庭目标")
         reload()
     }
@@ -479,33 +488,44 @@ final class AppViewModel: ObservableObject {
                 Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(deleted) }
                 triggerRemoteSync(reason: "删除账单")
             }
-            showUndoToast(message: "已删除「\(tx.merchant)」", transactionId: tx.id)
+            showUndoToast(message: "已删除「\(tx.merchant)」", ids: [tx.id])
             reload()
         }
     }
 
-    func undoLastDelete() {
-        guard let id = undoableTransactionId else { return }
-        if let restored = change({ try DatabaseManager.shared.restoreTransaction(id: id) }) {
-            if restored.ledgerId == DatabaseManager.familyLedgerID {
-                Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(restored) }
-                triggerRemoteSync(reason: "撤销删除")
-            }
-            undoToastMessage = nil
-            undoableTransactionId = nil
-            reload()
-        }
+    func undoLastDelete() { restore(ids: undoIDs) }
+
+    func restore(ids: [String]) {
+        guard !ids.isEmpty, let rows = attempt({ try DatabaseManager.shared.restoreTransactions(ids: ids) }) else { return }
+        if !Set(undoIDs).isDisjoint(with: ids) { undoIDs = []; undoToastMessage = nil }
+        syncChanges(rows)
     }
 
-    private func showUndoToast(message: String, transactionId: String) {
+    private func syncChanges(_ rows: [TransactionRecord]) {
+        let shared = rows.filter { $0.isFamilyBill || $0.movedOutOfFamilyAt != nil }
+        if !shared.isEmpty {
+            Task { for row in shared { await CloudKitSyncManager.shared.enqueueTransactionUpload(row) } }
+            triggerRemoteSync(reason: "账单变更")
+        }
+        reload()
+    }
+
+    func applyBatch(_ rows: [TransactionRecord], change: BatchChange) -> Bool {
+        guard let saved = attempt({ try DatabaseManager.shared.applyBatch(rows, change: change) }) else { return false }
+        if case .delete = change { showUndoToast(message: "已删除 \(saved.count) 笔", ids: saved.map(\.id)) }
+        syncChanges(saved)
+        return true
+    }
+
+    private func showUndoToast(message: String, ids: [String]) {
         undoToastMessage = message
-        undoableTransactionId = transactionId
+        undoIDs = ids
         toastDismissTask?.cancel()
         toastDismissTask = Task {
-            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
             if !Task.isCancelled {
                 undoToastMessage = nil
-                undoableTransactionId = nil
+                undoIDs = []
             }
         }
     }

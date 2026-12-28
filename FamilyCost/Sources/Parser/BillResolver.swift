@@ -232,7 +232,7 @@ enum BillResolver {
 
     /// Uses Apple's on-device NaturalLanguage Chinese word tokenizer + weighted scoring.
     /// Zero extra binary size and safe inside background AppIntent memory limits.
-    private static func classifyCategoryNLP(merchant: String, note: String) -> String {
+    static func classifyCategoryNLP(merchant: String, note: String) -> String {
         let combined = "\(merchant) \(note)"
         let tokenizer = NLTokenizer(unit: .word)
         tokenizer.string = combined

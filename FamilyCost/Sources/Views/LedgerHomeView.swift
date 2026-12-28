@@ -31,6 +31,12 @@ struct LedgerHomeView: View {
     @State private var editing: TransactionRecord?
     @State private var moveCandidate: TransactionRecord?
     @State private var showPendingReview = false
+    @State private var selecting = false
+    @State private var selected = Set<String>()
+    @State private var operation: BatchChange?
+    @State private var copying: TransactionRecord?
+    @State private var collapsed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var filtering: Bool {
         !filterCategoryId.isEmpty || !filterMemberName.isEmpty || !searchText.isEmpty || range != .month
@@ -63,17 +69,44 @@ struct LedgerHomeView: View {
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $searchText, prompt: "搜索商户、备注或标签")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { filters }
+                ToolbarItem(placement: .topBarLeading) {
+                    if selecting { Button("取消") { stopSelection() } }
+                    else { ProfileButton() }
+                }
                 ToolbarItem(placement: .principal) {
-                    if range == .month { LedgerMonthPicker() }
+                    if selecting { Text("已选 \(selected.count) 笔").font(.headline) }
+                    else if collapsed {
+                        Button { withAnimation { collapsed = false } } label: {
+                            VStack(spacing: 0) {
+                                Text(range == .month ? viewModel.selectedMonthTitle : range.rawValue).font(.caption)
+                                Text(money(results.reduce(0) { $0 + $1.netCost })).font(.headline.monospacedDigit())
+                            }
+                        }.accessibilityHint("显示月份选择")
+                    } else if range == .month { LedgerMonthPicker() }
                     else { Button(range.rawValue) { range = .month } }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { hideAmounts.toggle() } label: {
-                        Image(systemName: hideAmounts ? "eye.slash" : "eye")
-                    }
-                    .accessibilityLabel(hideAmounts ? "显示金额" : "隐藏金额")
+                    if selecting {
+                        Button(selected.count == results.count ? "全不选" : "全选") {
+                            selected = selected.count == results.count ? [] : Set(results.map(\.id))
+                        }
+                    } else { filters }
                 }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if selecting { selectionTools }
+            }
+            .sheet(item: $copying) { tx in
+                QuickAddTransactionSheet(initialScope: tx.isFamilyBill ? .family : .personal, template: tx, onSaved: {})
+            }
+            .confirmationDialog(batchTitle, isPresented: Binding(get: { operation != nil }, set: { if !$0 { operation = nil } }),
+                                titleVisibility: .visible, presenting: operation) { change in
+                if case .delete = change {
+                    Button("删除所选账单", role: .destructive) { apply(change) }
+                } else { Button("确认修改") { apply(change) } }
+            }
+            .onChange(of: results.map(\.id)) { _, ids in
+                if selecting { selected.formIntersection(ids) }
             }
             .ledgerMoveDialog($moveCandidate)
             .sheet(item: $detail) { TransactionDetail(tx: $0) }
@@ -111,6 +144,11 @@ struct LedgerHomeView: View {
 
     private var filters: some View {
         Menu {
+            Button { selecting = true } label: { Label("批量选择", systemImage: "checkmark.circle") }
+            Button { hideAmounts.toggle() } label: {
+                Label(hideAmounts ? "显示金额" : "隐藏金额", systemImage: hideAmounts ? "eye.slash" : "eye")
+            }
+            Divider()
             Picker("时间", selection: $range) {
                 ForEach(SearchRange.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
@@ -129,7 +167,45 @@ struct LedgerHomeView: View {
         } label: {
             Image(systemName: filtering ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
         }
-        .accessibilityLabel("筛选账单")
+        .accessibilityLabel("筛选与批量操作")
+    }
+
+    private var picked: [TransactionRecord] { results.filter { selected.contains($0.id) } }
+
+    private var batchTitle: String {
+        switch operation {
+        case .delete: return "删除 \(picked.count) 笔账单？可在最近删除中恢复。"
+        case .move(let ledger):
+            return ledger == DatabaseManager.familyLedgerID
+                ? "将 \(picked.count) 笔账单转到家庭？家人将看到商户、金额、备注和标签。"
+                : "移至个人后，同步将从家人的账本移除这些账单。"
+        case .category(let id): return "将 \(picked.count) 笔账单改为「\(BillCategory.find(id).name)」？"
+        case nil: return ""
+        }
+    }
+
+    private func stopSelection() { selected.removeAll(); selecting = false }
+    private func apply(_ change: BatchChange) {
+        if viewModel.applyBatch(picked, change: change) { stopSelection() }
+    }
+
+    private var selectionTools: some View {
+        HStack {
+            Menu("改分类") {
+                ForEach(BillCategory.all.filter { $0.type == .expense || $0.type == .income }) { cat in
+                    Button(cat.name) { operation = .category(cat.id) }
+                }
+            }
+            Spacer()
+            Menu("移到账本") {
+                Button("家庭") { operation = .move(DatabaseManager.familyLedgerID) }
+                Button("个人") { operation = .move(DatabaseManager.personalLedgerID) }
+            }
+            Spacer()
+            Button("删除", role: .destructive) { operation = .delete }
+        }
+        .disabled(selected.isEmpty)
+        .padding().background(.regularMaterial)
     }
 
     private func clearFilters() {
@@ -145,6 +221,7 @@ struct LedgerHomeView: View {
         return List {
             Section {
                 summary(rows)
+                    .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView).maxY < 12 } action: { collapsed = $0 }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .modifier(TabSwipeArea())
             }
@@ -180,7 +257,7 @@ struct LedgerHomeView: View {
                     ForEach(items) { tx in row(tx) }
                 } header: {
                     HStack {
-                        Text(day.formatted(.dateTime.year().month().day().weekday()))
+                        Text(Calendar.current.isDateInToday(day) ? "今天" : Calendar.current.isDateInYesterday(day) ? "昨天" : day.formatted(.dateTime.month().day().weekday()))
                         Spacer()
                         let net = items.reduce(0) { $0 + $1.netCost }
                         if net != 0 { Text("净支出 \(money(net))").monospacedDigit() }
@@ -190,6 +267,7 @@ struct LedgerHomeView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.23), value: rows.first?.id)
         .listSectionSpacing(12)
         .contentMargins(.top, 8, for: .scrollContent)
         .refreshable { await viewModel.refreshFromCloud() }
@@ -213,11 +291,20 @@ struct LedgerHomeView: View {
                 }
                 .font(.subheadline)
             }
-            Text(filtering ? "\(rows.count) 笔 · 净支出" : "月净支出").font(.subheadline).foregroundStyle(.secondary)
+            HStack {
+                Text(filtering ? "\(rows.count) 笔 · 净支出" : "月净支出").font(.subheadline)
+                Button { hideAmounts.toggle() } label: {
+                    Image(systemName: hideAmounts ? "eye.slash" : "eye").frame(width: 44, height: 32)
+                }.buttonStyle(.borderless).accessibilityLabel(hideAmounts ? "显示金额" : "隐藏金额")
+                Spacer()
+                Button("多选") { selecting = true }.font(.subheadline).buttonStyle(.borderless)
+                    .disabled(rows.isEmpty || selecting)
+            }.foregroundStyle(.secondary)
             Text(money(expense))
                 .font(.largeTitle.bold().monospacedDigit())
                 .minimumScaleFactor(0.55).lineLimit(1)
                 .contentTransition(.numericText())
+                .animation(reduceMotion ? nil : .snappy, value: expense)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 20) {
                     Text("收入 \(money(income))")
@@ -242,12 +329,27 @@ struct LedgerHomeView: View {
         .padding(.vertical, 6)
     }
 
-    private func row(_ tx: TransactionRecord) -> some View {
+    @ViewBuilder private func row(_ tx: TransactionRecord) -> some View {
+        if selecting {
+            Button {
+                if !selected.insert(tx.id).inserted { selected.remove(tx.id) }
+            } label: {
+                HStack {
+                    Image(systemName: selected.contains(tx.id) ? "checkmark.circle.fill" : "circle").foregroundStyle(.tint)
+                    TransactionRow(tx: tx)
+                }
+            }.buttonStyle(.plain).accessibilityAddTraits(selected.contains(tx.id) ? .isSelected : [])
+        } else { normalRow(tx) }
+    }
+
+    private func normalRow(_ tx: TransactionRecord) -> some View {
         Button { detail = tx } label: { TransactionRow(tx: tx) }
             .buttonStyle(.plain)
             .swipeActions(edge: .leading, allowsFullSwipe: false) { moveButton(tx) }
             .billSwipeActions(tx, editing: $editing, model: viewModel)
             .contextMenu {
+                Button { copying = tx } label: { Label("复制记账", systemImage: "plus.square.on.square") }
+                Button { selecting = true; selected = [tx.id] } label: { Label("多选", systemImage: "checkmark.circle") }
                 Button { editing = tx } label: { Label("编辑", systemImage: "pencil") }
                 moveButton(tx)
                 Button(role: .destructive) { viewModel.deleteTransaction(tx) } label: {
@@ -299,6 +401,21 @@ extension TransactionRecord {
     }
 }
 
+extension BillCategory {
+    var tint: Color {
+        switch id {
+        case "dining": return .orange
+        case "groceries": return .green
+        case "shopping": return .pink
+        case "medical": return .red
+        case "transport", "transfer": return .blue
+        case "housing", "utilities": return .indigo
+        case "entertainment", "telecom": return .purple
+        default: return .teal
+        }
+    }
+}
+
 struct TransactionRow: View {
     let tx: TransactionRecord
     @AppStorage("fc_hide_amounts") private var hidden = false
@@ -308,22 +425,35 @@ struct TransactionRow: View {
         HStack(spacing: 12) {
             Image(systemName: category.symbol)
                 .font(.body.weight(.medium))
-                .foregroundStyle(.tint)
+                .foregroundStyle(category.tint)
                 .frame(width: 38, height: 38)
-                .background(Color.teal.opacity(0.10), in: Circle())
+                .background(category.tint.opacity(0.12), in: Circle())
+                .overlay(alignment: .bottomTrailing) {
+                    if tx.isFamilyBill {
+                        MemberAvatar(member: tx.paidByMemberId, name: tx.paidByName, size: 17)
+                            .overlay(Circle().stroke(Color(.secondarySystemGroupedBackground), lineWidth: 1.5))
+                            .offset(x: 3, y: 3)
+                    }
+                }
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(tx.merchant).font(.body.weight(.medium)).lineLimit(1)
                     if tx.needsReview { Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).accessibilityLabel("待确认") }
                 }
-                Text("\(tx.type == .refund ? "退款 · " : "")\(category.name) · \(tx.isFamilyBill ? "家庭 · " + tx.paidByName : "个人")")
-                    .font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                let subtitle = !hidden && !tx.note.isEmpty ? tx.note : category.name
+                Text("\(tx.type == .refund ? "退款 · " : "")\(subtitle) · \(tx.paymentLabel)")
+                    .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                Text(tx.isFamilyBill ? "家庭 · \(tx.paidByName)" : "个人")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
             Spacer(minLength: 4)
-            Text(tx.amountLabel(hidden: hidden))
-                .font(.body.weight(.semibold).monospacedDigit())
+            VStack(alignment: .trailing, spacing: 6) {
+                Text(tx.amountLabel(hidden: hidden))
+                    .font(.body.weight(.semibold).monospacedDigit())
                 .foregroundStyle(tx.type == .income ? Color.green : tx.type == .refund ? Color.teal : Color.primary)
-                .lineLimit(1).minimumScaleFactor(0.65).layoutPriority(1)
+                    .lineLimit(1).minimumScaleFactor(0.65)
+                Text(tx.occurredDate, style: .time).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }.layoutPriority(1)
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())

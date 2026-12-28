@@ -28,6 +28,7 @@ struct ShortcutSelfCheckResult: Identifiable {
 }
 
 struct AutomationGuideView: View {
+    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var viewModel: AppViewModel
 
     @State private var includeSyncSettings = false
@@ -53,6 +54,7 @@ struct AutomationGuideView: View {
     var body: some View {
         NavigationStack {
             List {
+                FamilyHeader()
                 // 1. Clean 1-row Cloud Sync Summary (sensitive URL/Key/Code tucked inside CloudSyncSettingsView)
                 Section {
                     NavigationLink {
@@ -122,13 +124,15 @@ struct AutomationGuideView: View {
                     }
                 }
                 Section("数据管理") {
+                    NavigationLink { RecentlyDeleted() } label: { Label("最近删除", systemImage: "trash") }
                     NavigationLink { dataManagement } label: {
                         Label("导入、备份与恢复", systemImage: "externaldrive")
                     }
                 }
             }
-            .modifier(TabSwipeArea())
             .navigationTitle("我的")
+            .ledgerAlert(viewModel)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showShortcutWizard) {
                 OneTapShortcutSetupSheet(savedShortcutURL: $savedShortcutURL, savedSMSShortcutURL: $savedSMSShortcutURL)

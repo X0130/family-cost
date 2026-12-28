@@ -56,7 +56,7 @@ final class DatabaseManager {
             if existed {
                 let migrated = try opened.read { db in
                     guard try db.tableExists("transactions") else { throw LedgerError("现有数据库缺少账单表，请检查或恢复快照") }
-                    return try db.columns(in: "transactions").contains { $0.name == "duplicate_of" }
+                    return try db.tableExists("bill_events")
                 }
                 try Self.snapshot(opened, beside: url, migration: !migrated)
             }
@@ -245,6 +245,37 @@ final class DatabaseManager {
                 sql: "UPDATE accounts SET match_keywords = ? WHERE id = ? AND match_keywords = ?",
                 arguments: [#"["8821"]"#, "acc_private_cmb", #"["8821","招商银行","招行"]"#]
             )
+        }
+        migrator.registerMigration("v6_activity") { db in
+            try db.execute(sql: """
+                ALTER TABLE savings_goals ADD COLUMN deposits_json TEXT;
+                CREATE TABLE bill_events (
+                    seq INTEGER PRIMARY KEY, bill TEXT NOT NULL, stamp INTEGER NOT NULL, fields TEXT NOT NULL
+                );
+                CREATE INDEX bill_event_id ON bill_events(bill, seq);
+                CREATE TABLE nas_receipts (bill TEXT PRIMARY KEY, stamp INTEGER NOT NULL, deleted INTEGER NOT NULL);
+                CREATE TABLE recent_deletions (bill TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL);
+                CREATE TRIGGER bill_changes AFTER UPDATE ON transactions BEGIN
+                    INSERT INTO bill_events(bill, stamp, fields)
+                    SELECT NEW.id, NEW.updated_at,
+                        CASE WHEN OLD.is_deleted != NEW.is_deleted THEN
+                            CASE WHEN NEW.is_deleted THEN '删除' ELSE '恢复' END
+                        ELSE trim(
+                            CASE WHEN OLD.ledger_id != NEW.ledger_id THEN '账本 ' ELSE '' END ||
+                            CASE WHEN OLD.amount_cents != NEW.amount_cents THEN '金额 ' ELSE '' END ||
+                            CASE WHEN OLD.occurred_at != NEW.occurred_at THEN '时间 ' ELSE '' END ||
+                            CASE WHEN OLD.account_id IS NOT NEW.account_id OR OLD.target_account_id IS NOT NEW.target_account_id THEN '账户 ' ELSE '' END ||
+                            CASE WHEN OLD.category_id != NEW.category_id THEN '分类 ' ELSE '' END ||
+                            CASE WHEN OLD.merchant != NEW.merchant THEN '商户 ' ELSE '' END ||
+                            CASE WHEN OLD.note != NEW.note THEN '备注 ' ELSE '' END ||
+                            CASE WHEN OLD.event_tag != NEW.event_tag THEN '标签 ' ELSE '' END ||
+                            CASE WHEN OLD.needs_review != NEW.needs_review THEN '确认状态 ' ELSE '' END ||
+                            CASE WHEN OLD.fee_cents != NEW.fee_cents THEN '手续费 ' ELSE '' END ||
+                            CASE WHEN OLD.ack_revision != NEW.ack_revision THEN '留言 ' ELSE '' END) END;
+                    DELETE FROM bill_events WHERE seq=last_insert_rowid() AND fields='';
+                    DELETE FROM recent_deletions WHERE bill=NEW.id AND NEW.is_deleted=0;
+                END;
+                """)
         }
         return migrator
     }
@@ -577,6 +608,34 @@ final class DatabaseManager {
                 tx.categoryRevision = now
                 try Self.updateLinkedRefunds(for: tx, in: db)
             }
+            if draft.amountCents != tx.amountCents || draft.occurredAt != tx.occurredAt {
+                try Self.validateAmounts(draft, in: db)
+                tx.amountCents = draft.amountCents
+                tx.occurredAt = draft.occurredAt
+                tx.detailsRevision = now
+            }
+            if draft.accountId != tx.accountId || draft.targetAccountId != tx.targetAccountId {
+                guard tx.paidByMemberId == currentMemberId else { throw LedgerError("请由原付款人修改付款账户") }
+                for id in [draft.accountId, draft.targetAccountId].compactMap({ $0 }) {
+                    guard let card = try Account.fetchOne(db, key: id), !card.isDeleted else {
+                        throw LedgerError("账户不可用，请重新选择")
+                    }
+                }
+                if tx.type == .transfer {
+                    guard draft.accountId != nil, draft.targetAccountId != nil, draft.accountId != draft.targetAccountId
+                    else { throw LedgerError("请选择两个不同的账户") }
+                    tx.unresolvedTransfer = false
+                    tx.targetAccountId = draft.targetAccountId
+                }
+                tx.accountId = draft.accountId
+                tx.paymentLabel = try draft.accountId.flatMap { try Account.fetchOne(db, key: $0)?.name } ?? "未关联账户"
+                tx.detailsRevision = now
+            }
+            if tx.type == .transfer && draft.feeCents != tx.feeCents {
+                guard draft.feeCents >= 0 else { throw LedgerError("手续费不能为负数") }
+                tx.feeCents = draft.feeCents
+                tx.detailsRevision = now
+            }
             let merchant = draft.merchant.trimmingCharacters(in: .whitespacesAndNewlines)
             if !merchant.isEmpty { tx.merchant = merchant }
             tx.note = draft.note.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -734,8 +793,9 @@ final class DatabaseManager {
         let now = Int64(Date().timeIntervalSince1970)
         try dbPool.write { db in
             guard var goal = try SavingsGoal.fetchOne(db, key: id) else { return }
-            goal.currentCents = max(0, goal.currentCents + deltaCents)
-            goal.updatedAt = now
+            guard deltaCents > 0, !goal.isDeleted else { throw LedgerError("目标已失效或金额无效") }
+            try goal.addDeposit(deltaCents, member: currentMemberId, name: currentMemberName)
+            goal.updatedAt = max(now, goal.updatedAt + 1)
             try goal.update(db)
         }
     }
@@ -751,28 +811,15 @@ final class DatabaseManager {
     }
 
     func softDeleteTransaction(id: String) throws -> TransactionRecord? {
-        let now = Int64(Date().timeIntervalSince1970)
-        return try dbPool.write { db in
-            guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
-            if (try Int.fetchOne(db, sql: "SELECT count(*) FROM transactions WHERE refund_of=? AND is_deleted=0", arguments: [id]) ?? 0) > 0 {
-                throw LedgerError("请先处理关联退款")
-            }
-            tx.isDeleted = true
-            tx.updatedAt = max(now, tx.updatedAt + 1)
-            try tx.update(db)
+        try dbPool.write { db in
+            guard var tx = try TransactionRecord.fetchOne(db, key: id), !tx.isDeleted else { return nil }
+            try Self.trash(&tx, in: db)
             return tx
         }
     }
 
     func restoreTransaction(id: String) throws -> TransactionRecord? {
-        let now = Int64(Date().timeIntervalSince1970)
-        return try dbPool.write { db in
-            guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
-            tx.isDeleted = false
-            tx.updatedAt = max(now, tx.updatedAt + 1)
-            try tx.update(db)
-            return tx
-        }
+        try restoreTransactions(ids: [id]).first
     }
 
     func saveAccount(_ account: Account) throws {
@@ -816,7 +863,7 @@ final class DatabaseManager {
                 updated.isDeleted = true
                 updated.updatedAt = incoming.updatedAt
             } else if local.paidByMemberId == currentMemberId {
-                if incoming.accountId == nil && !local.unresolvedTransfer {
+                if incoming.accountId == nil && !local.unresolvedTransfer && incoming.paymentLabel != "未关联账户" {
                     updated.accountId = local.accountId
                     updated.paymentLabel = local.paymentLabel
                 }
@@ -854,7 +901,7 @@ final class DatabaseManager {
         var result = tx
         if !shared.contains(tx.accountId ?? "") {
             result.accountId = nil
-            result.paymentLabel = "个人支付"
+            result.paymentLabel = tx.accountId == nil && tx.paymentLabel == "未关联账户" ? "未关联账户" : "个人支付"
         }
         if !shared.contains(tx.targetAccountId ?? "") { result.targetAccountId = nil }
         return result
@@ -920,9 +967,11 @@ final class DatabaseManager {
                 merged += 1
             }
 
-            for goal in packet.savingsGoals ?? [] {
-                if let local = try SavingsGoal.fetchOne(db, key: goal.id), local.updatedAt >= goal.updatedAt {
-                    continue
+            for remote in packet.savingsGoals ?? [] {
+                var goal = remote
+                if let local = try SavingsGoal.fetchOne(db, key: remote.id) {
+                    goal = try local.merging(remote)
+                    if goal == local { continue }
                 }
                 try goal.save(db)
                 merged += 1
@@ -1052,6 +1101,145 @@ final class DatabaseManager {
                 updatedAt: now
             )
             try rule.insert(db)
+        }
+    }
+}
+
+
+enum BatchChange {
+    case delete, category(String), move(String)
+}
+
+struct BillEvent: FetchableRecord, Decodable, Identifiable {
+    let seq: Int64
+    let stamp: Int64
+    let fields: String
+    var id: Int64 { seq }
+}
+
+extension DatabaseManager {
+    private static func validateAmounts(_ tx: TransactionRecord, in db: Database) throws {
+        guard tx.amountCents > 0, tx.amountCents < 1_000_000_000_000 else { throw LedgerError("请输入有效的正数金额") }
+        if let key = tx.refundOf {
+            guard let parent = try TransactionRecord.fetchOne(db, key: key), !parent.isDeleted,
+                  parent.type == .expense, parent.ledgerId == tx.ledgerId,
+                  parent.occurredAt <= tx.occurredAt else { throw LedgerError("请先恢复原消费，退款日期不得早于消费") }
+            let paid = try Int.fetchOne(db, sql: "SELECT COALESCE(SUM(amount_cents),0) FROM transactions WHERE refund_of=? AND id<>? AND is_deleted=0 AND duplicate_of IS NULL", arguments: [key,tx.id]) ?? 0
+            if tx.amountCents > parent.amountCents - paid { throw LedgerError("累计退款超过原消费") }
+        } else if tx.type == .expense {
+            let refunds = try TransactionRecord.fetchAll(db, sql: "SELECT * FROM transactions WHERE refund_of=? AND is_deleted=0 AND duplicate_of IS NULL", arguments: [tx.id])
+            guard refunds.reduce(0, { $0 + $1.amountCents }) <= tx.amountCents,
+                  refunds.allSatisfy({ $0.occurredAt >= tx.occurredAt && $0.ledgerId == tx.ledgerId })
+            else { throw LedgerError("消费金额不能少于已退款金额，时间不能晚于退款") }
+        }
+    }
+
+    private static func trash(_ tx: inout TransactionRecord, in db: Database) throws {
+        if try Int.fetchOne(db, sql: "SELECT 1 FROM transactions WHERE refund_of=? AND is_deleted=0 LIMIT 1", arguments: [tx.id]) != nil {
+            throw LedgerError("请先处理关联退款，或同时选择原单与退款")
+        }
+        let now = Int64(Date().timeIntervalSince1970)
+        tx.isDeleted = true
+        tx.updatedAt = max(now, tx.updatedAt + 1)
+        try tx.update(db)
+        try db.execute(sql: "INSERT OR REPLACE INTO recent_deletions(bill,deleted_at) VALUES(?,?)", arguments: [tx.id,now])
+    }
+
+    func recentDeletions() throws -> [TransactionRecord] {
+        try dbPool.read { db in
+            try TransactionRecord.fetchAll(db, sql: """
+                SELECT t.* FROM transactions t JOIN recent_deletions r ON r.bill=t.id
+                WHERE t.is_deleted=1 AND t.amount_cents>0 AND r.deleted_at>=?
+                ORDER BY r.deleted_at DESC, t.occurred_at
+                """, arguments: [Int64(Date().timeIntervalSince1970) - 30 * 86400])
+        }
+    }
+
+    func restoreTransactions(ids: [String]) throws -> [TransactionRecord] {
+        try dbPool.write { db in
+            let now = Int64(Date().timeIntervalSince1970)
+            let rows = try Set(ids).map { id -> TransactionRecord in
+                guard let tx = try TransactionRecord.fetchOne(db, key: id), tx.isDeleted, tx.amountCents > 0,
+                      try Int.fetchOne(db, sql: "SELECT 1 FROM recent_deletions WHERE bill=? AND deleted_at>=?", arguments: [id, now - 30 * 86400]) != nil
+                else { throw LedgerError("账单已恢复或超出 30 天恢复期") }
+                return tx
+            }
+            return try rows.sorted { $0.refundOf == nil && $1.refundOf != nil }.map { original in
+                var tx = original
+                try Self.validateAmounts(tx, in: db)
+                if let id = tx.refundOf, let parent = try TransactionRecord.fetchOne(db, key: id) { tx.categoryId = parent.categoryId }
+                tx.isDeleted = false
+                tx.updatedAt = max(now, tx.updatedAt + 1)
+                try tx.update(db)
+                return tx
+            }
+        }
+    }
+
+    func applyBatch(_ rows: [TransactionRecord], change: BatchChange) throws -> [TransactionRecord] {
+        try dbPool.write { db in
+            guard !rows.isEmpty else { throw LedgerError("请先选择账单") }
+            for row in rows {
+                guard let latest = try TransactionRecord.fetchOne(db, key: row.id), latest == row, !latest.isDeleted else {
+                    throw LedgerError("账单有变动，请重新选择")
+                }
+            }
+            let now = Int64(Date().timeIntervalSince1970)
+            var updated: [TransactionRecord] = []
+            for original in rows.sorted(by: { $0.refundOf != nil && $1.refundOf == nil }) {
+                var tx = original
+                switch change {
+                case .delete:
+                    try Self.trash(&tx, in: db)
+                case .move(let ledger):
+                    if tx.ledgerId == ledger { continue }
+                    try Self.checkLedgerChange(tx, in: db)
+                    tx.ledgerId = ledger
+                    tx.updatedAt = max(now, tx.updatedAt + 1)
+                    tx.movedOutOfFamilyAt = tx.ledgerId == Self.familyLedgerID ? nil : tx.updatedAt
+                    try tx.update(db)
+                case .category(let category):
+                    guard tx.refundOf == nil, tx.type != .transfer,
+                          BillCategory.find(category).type == (tx.type == .refund ? .expense : tx.type)
+                    else { throw LedgerError("请选择同类型账单，关联退款的分类跟随原消费") }
+                    tx.categoryId = category
+                    tx.updatedAt = max(now,tx.updatedAt + 1)
+                    tx.categoryRevision = tx.updatedAt
+                    try tx.update(db)
+                    try Self.updateLinkedRefunds(for: tx, in: db)
+                }
+                updated.append(tx)
+            }
+            return updated
+        }
+    }
+
+    func events(for id: String) throws -> [BillEvent] {
+        try dbPool.read { db in
+            try BillEvent.fetchAll(db, sql: "SELECT * FROM bill_events WHERE bill=? ORDER BY seq DESC", arguments: [id])
+        }
+    }
+
+    func markDelivered(_ packet: FamilySyncPacket) throws {
+        try dbPool.write { db in
+            for bill in packet.familyTransactions {
+                try db.execute(sql: """
+                    INSERT INTO nas_receipts VALUES(?,?,?) ON CONFLICT(bill) DO UPDATE
+                    SET stamp=excluded.stamp, deleted=excluded.deleted
+                    WHERE stamp!=excluded.stamp OR deleted!=excluded.deleted
+                    """, arguments: [bill.id,bill.updatedAt,bill.isDeleted])
+            }
+        }
+    }
+
+    func pendingNASCount() throws -> Int {
+        try dbPool.read { db in
+            try Int.fetchOne(db, sql: """
+                SELECT COUNT(*) FROM transactions t LEFT JOIN nas_receipts r ON r.bill=t.id
+                WHERE (t.ledger_id=? OR t.moved_out_of_family_at IS NOT NULL)
+                AND (r.bill IS NULL OR r.stamp!=COALESCE(t.moved_out_of_family_at,t.updated_at)
+                OR r.deleted!=(t.is_deleted OR t.moved_out_of_family_at IS NOT NULL))
+                """, arguments: [Self.familyLedgerID]) ?? 0
         }
     }
 }

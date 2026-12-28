@@ -343,6 +343,7 @@ struct SavingsGoal: Codable, FetchableRecord, PersistableRecord, Identifiable, H
     var targetCents: Int
     var currentCents: Int
     var deadlineText: String
+    var depositsJSON: String? = nil
     var isDeleted: Bool
     var updatedAt: Int64
 
@@ -351,6 +352,7 @@ struct SavingsGoal: Codable, FetchableRecord, PersistableRecord, Identifiable, H
         case targetCents = "target_cents"
         case currentCents = "current_cents"
         case deadlineText = "deadline_text"
+        case depositsJSON = "deposits_json"
         case isDeleted = "is_deleted"
         case updatedAt = "updated_at"
     }
@@ -504,4 +506,44 @@ struct FullBackupArchive: Codable {
     let remoteEndpointURL: String
     let remoteApiKey: String
     let remoteFamilyCode: String
+}
+
+
+struct GoalDeposit: Codable, Hashable, Identifiable {
+    let id: String
+    let member: String
+    let name: String
+    let cents: Int
+}
+
+extension SavingsGoal {
+    var deposits: [GoalDeposit] {
+        guard let depositsJSON else { return [] }
+        return (try? JSONDecoder().decode([GoalDeposit].self, from: Data(depositsJSON.utf8))) ?? []
+    }
+
+    private mutating func storeDeposits(_ entries: [GoalDeposit]) throws {
+        depositsJSON = String(decoding: try JSONEncoder().encode(entries.sorted { $0.id < $1.id }), as: UTF8.self)
+    }
+
+    mutating func addDeposit(_ cents: Int, member: String, name: String) throws {
+        try storeDeposits(deposits + [GoalDeposit(id: UUID().uuidString, member: member, name: name, cents: cents)])
+        currentCents += cents
+    }
+
+    func merging(_ other: SavingsGoal) throws -> SavingsGoal {
+        var latest = updatedAt >= other.updatedAt ? self : other
+        guard !latest.isDeleted else { return latest }
+        let entries = Dictionary((deposits + other.deposits).map { ($0.id,$0) }, uniquingKeysWith: { a,_ in a })
+        guard !entries.isEmpty else { return latest }
+        let missing = entries.values.filter { !Set(latest.deposits.map(\.id)).contains($0.id) }
+        if !missing.isEmpty {
+            let baseline = min(max(0, currentCents - deposits.reduce(0) { $0 + $1.cents }),
+                               max(0, other.currentCents - other.deposits.reduce(0) { $0 + $1.cents }))
+            latest.currentCents = max(latest.currentCents, baseline + entries.values.reduce(0) { $0 + $1.cents })
+            try latest.storeDeposits(Array(entries.values))
+            latest.updatedAt += 1
+        }
+        return latest
+    }
 }
