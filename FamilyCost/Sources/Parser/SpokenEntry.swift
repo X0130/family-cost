@@ -39,3 +39,16 @@ struct SpokenLedger {
     }
 
 }
+
+extension SpokenLedger {
+    static func batch(_ input: String, now: Date = Date()) throws -> [(Int,String,Date,Bool)] {
+        let parts = input.components(separatedBy: CharacterSet(charactersIn:"，,；;、。\n"))
+            .map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard (2...20).contains(parts.count) else { throw LedgerError("请用逗号或分号分隔 2 至 20 笔收支") }
+        return try parts.map {
+            let row = try parse($0,now:now)
+            guard !row.1.isEmpty else { throw LedgerError("每笔都要有名称和金额，请核对分隔符") }
+            return row
+        }
+    }
+}\n

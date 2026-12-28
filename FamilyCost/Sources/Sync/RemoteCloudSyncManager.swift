@@ -205,6 +205,15 @@ actor RemoteCloudSyncManager {
     }
 
     /// Syncs family state across the user's chosen transport(s): Local Wi-Fi LAN, NAS HTTPS, or Hybrid.
+    nonisolated func lastFamilyCount() -> Int? {
+        let config = loadConfig()
+        guard config.isConfigured, config.provider == .customHTTP, config.syncMode.usesNAS,
+              UserDefaults.standard.string(forKey:"fc15_remote_room") == Self.countRoom(config.familyCode) else { return nil }
+        return UserDefaults.standard.object(forKey:"fc15_remote_count") as? Int
+    }
+    private static func countRoom(_ code: String) -> String {
+        SHA256.hash(data: Data(code.uppercased().utf8)).map { String(format:"%02x",$0) }.joined()
+    }
     func syncNow(reason: String = "自动同步") async {
         let config = loadConfig()
         applyTransportLifecycle(for: config.syncMode)
@@ -335,6 +344,9 @@ actor RemoteCloudSyncManager {
             let remoteMerged = try JSONDecoder().decode(FamilySyncPacket.self, from: data)
             incomingMerged = try DatabaseManager.shared.applyFamilySyncPacket(remoteMerged)
             try DatabaseManager.shared.markDelivered(remoteMerged)
+            let count = remoteMerged.familyTransactions.filter { !$0.isDeleted && $0.duplicateOf == nil && !$0.unresolvedTransfer }.count
+            UserDefaults.standard.set(count,forKey:"fc15_remote_count")
+            UserDefaults.standard.set(roomHash,forKey:"fc15_remote_room")
         }
 
         await finishSync(incomingMerged: incomingMerged, reason: reason)

@@ -43,6 +43,7 @@ struct AccountsView: View {
                 if !hideAmounts && !viewModel.sharedAccounts.isEmpty {
                     SharedHistory()
                 }
+                NavigationLink { Wishes() } label: { Label("家庭心愿清单",systemImage:"heart.text.square") }
                 accountSection("家庭共享账户", summaries: viewModel.sharedAccounts)
                 accountSection("我的私密账户", summaries: viewModel.privateAccounts)
                 if !viewModel.archivedAccounts.isEmpty {
@@ -61,7 +62,7 @@ struct AccountsView: View {
                 }
 
                 Section {
-                    if viewModel.savingsGoals.isEmpty {
+                    if viewModel.savingsGoals.filter({ !$0.id.hasPrefix("wish_") }).isEmpty {
                         HStack {
                             Text("和家人一起为旅行、换车等目标存钱")
                                 .font(.caption)
@@ -74,7 +75,7 @@ struct AccountsView: View {
                             .tint(.teal)
                         }
                     } else {
-                        ForEach(viewModel.savingsGoals) { goal in
+                        ForEach(viewModel.savingsGoals.filter { !$0.id.hasPrefix("wish_") }) { goal in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
@@ -108,8 +109,14 @@ struct AccountsView: View {
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(Color.secondary)
                                 }
+                                if goal.progress >= 1 && !hideAmounts {
+                                    Label("目标达成",systemImage:"checkmark.seal.fill").foregroundStyle(.green)
+                                        .transition(.scale.combined(with:.opacity))
+                                }
                                 DepositShares(goal: goal, hidden: hideAmounts)
+                                    .sensoryFeedback(.success,trigger:goal.progress >= 1) { _,value in value }
                             }
+                            .animation(.spring(duration:0.45),value:goal.progress >= 1)
                             .padding(.vertical, 4)
                             .contextMenu {
                                 Button(role: .destructive) {

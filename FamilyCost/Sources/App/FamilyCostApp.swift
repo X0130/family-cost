@@ -64,6 +64,10 @@ struct FamilyCostApp: App {
                     if newPhase == .background {
                         lockManager.lockIfEnabled()
                     } else if newPhase == .active {
+                        Task.detached(priority:.utility) {
+                            do { try DatabaseManager.shared.checkpoint() }
+                            catch { UserDefaults.standard.set(error.localizedDescription,forKey:"fc_backup_error") }
+                        }
                         if WidgetStore.defaults?.bool(forKey: "newExpense") == true {
                             WidgetStore.defaults?.removeObject(forKey: "newExpense")
                             EntryRouter.shared.open("expense")
@@ -98,10 +102,16 @@ private struct RecoveryScreen: View {
                 Text(message)
             }
             ForEach((try? DatabaseManager.snapshots()) ?? [], id: \.self) { url in
-                Button(url.lastPathComponent) { selected = url }
+                Button(url.lastPathComponent) {
+                    do {
+                        let counts = try DatabaseManager.inspectSnapshot(url)
+                        message = "快照包含 " + String(counts.0) + " 笔未删除账单和 " + String(counts.1) + " 个账户"
+                        selected = url
+                    } catch { message = error.localizedDescription }
+                }
                 ShareLink(item: url, label: { Text("导出快照（含个人账单）") })
             }
-        }.confirmationDialog("切换到此快照？该时间之后的数据需另行核对。", isPresented: Binding(get: { selected != nil }, set: { _ in })) {
+        }.confirmationDialog(message + "。切换到此快照？该时间之后的数据需另行核对。", isPresented: Binding(get: { selected != nil }, set: { _ in })) {
             Button("恢复到新副本") {
                 guard let url = selected else { return }
                 defer { selected = nil }

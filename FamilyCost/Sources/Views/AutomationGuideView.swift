@@ -35,6 +35,7 @@ struct AutomationGuideView: View {
     @State private var showExporter: Bool = false
     @State private var showImporter: Bool = false
     @State private var showCSVImporter: Bool = false
+    @State private var restorePlan: RestorePreview?
     @State private var exportDocument: BackupJSONDocument = BackupJSONDocument(data: Data())
     @State private var backupMessage: String?
     @State private var csvReportMessage: String?
@@ -55,6 +56,9 @@ struct AutomationGuideView: View {
         NavigationStack {
             List {
                 FamilyHeader()
+                NavigationLink { SafetyCenter() } label: { Label("数据安全中心",systemImage:"checkmark.shield") }
+                NavigationLink { CategoryStudio() } label: { Label("分类与预算",systemImage:"square.grid.2x2") }
+                NavigationLink { FamilyActivity() } label: { Label("家庭动态与周报",systemImage:"person.2") }
                 NavigationLink { HomePreferences() } label: { Label("外观与偏好", systemImage: "paintpalette") }
                 // 1. Clean 1-row Cloud Sync Summary (sensitive URL/Key/Code tucked inside CloudSyncSettingsView)
                 Section {
@@ -188,10 +192,7 @@ struct AutomationGuideView: View {
                     defer { if granted { url.stopAccessingSecurityScopedResource() } }
                     do {
                         let data = try Data(contentsOf: url)
-                        let stats = try DatabaseManager.shared.importFullBackupData(data, restoreSettings: includeSyncSettings)
-                        viewModel.reload()
-                        if !includeSyncSettings { viewModel.triggerRemoteSync(reason: "恢复备份后同步") }
-                        backupMessage = "已恢复 \(stats.txCount) 笔账单与 \(stats.accountCount) 个账户"
+                        restorePlan = try RestorePreview(data:data, settings:includeSyncSettings)
                     } catch {
                         backupMessage = "恢复失败：\(error.localizedDescription)"
                     }
@@ -199,6 +200,7 @@ struct AutomationGuideView: View {
                     backupMessage = "选择文件失败：\(err.localizedDescription)"
                 }
             }
+            .sheet(item:$restorePlan) { plan in RestorePreviewPage(plan:plan) }
         }
     }
 
@@ -316,7 +318,7 @@ struct AutomationGuideView: View {
                 Button {
                     showImporter = true
                 } label: {
-                    Label("从备份文件一键恢复", systemImage: "square.and.arrow.down")
+                    Label("选择备份并预览差异", systemImage: "square.and.arrow.down")
                 }
 
                 if let msg = backupMessage {

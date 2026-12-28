@@ -31,6 +31,13 @@ enum AutoNotifyPreference {
         }
     }
 
+    static func postComment() {
+        guard UserDefaults.standard.bool(forKey:"fc15_comments") else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "FamilyCost"
+        content.body = "家人在你的账单上留下了新消息。"
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:"family-comment",content:content,trigger:nil))
+    }
     static func postFamilyAlert() {
         guard isEnabled else { return }
         let content = UNMutableNotificationContent()

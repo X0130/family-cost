@@ -30,16 +30,37 @@ struct TransactionDetail: View {
         apply(next)
     }
 
-    private func apply(_ next: TransactionRecord) {
-        guard model.saveEdit(original: current, draft: next, remember: false) else { return }
+    @State private var noteDraft = ""
+    @State private var editingNote = false
+    @AppStorage("fc15_learn") private var learn = true
+    @discardableResult private func apply(_ next: TransactionRecord) -> Bool {
+        let remember = learn && current.type == .expense && current.paidByMemberId == DatabaseManager.shared.currentMemberId && current.categoryId != next.categoryId && !current.merchant.isEmpty && !BillCategory.all.contains(where:{ $0.name == current.merchant })
+        guard model.saveEdit(original: current, draft: next, remember: remember) else { return false }
         do {
             if let saved = try DatabaseManager.shared.transaction(id: current.id) { current = saved }
             else { dismiss() }
-        } catch { model.problem = error.localizedDescription }
+        } catch { model.problem = error.localizedDescription; return false }
+        return true
+    }
+
+    private func quickAccount(_ target: Bool) -> some View {
+        let id = target ? current.targetAccountId : current.accountId
+        let title = target ? "转入账户" : current.type == .transfer ? "转出账户" : "付款账户"
+        let display = model.accountSummaries.first { $0.id == id }?.account.name ?? (target ? "未显示" : current.paymentLabel)
+        return Menu {
+            if current.type != .transfer { Button("不关联账户") { var next = current; next.accountId = nil; apply(next) } }
+            ForEach(model.accountSummaries) { entry in
+                Button(entry.account.name) {
+                    var next = current
+                    if target { next.targetAccountId = entry.id } else { next.accountId = entry.id }
+                    apply(next)
+                }.disabled(entry.id == id || (current.type == .transfer && entry.id == (target ? current.accountId : current.targetAccountId)))
+            }
+        } label: { LabeledContent(title,value:display + "  ﹀") }.buttonStyle(.borderless)
     }
 
     private enum Action: String, Identifiable {
-        case edit, repeatBill, refund
+        case edit, repeatBill, refund, amount
         var id: String { rawValue }
     }
 
@@ -56,10 +77,17 @@ struct TransactionDetail: View {
                         .frame(width: 54, height: 54)
                         .background(Color.accentColor.opacity(0.12), in: Circle())
                     Text(current.merchant).font(.title3.weight(.medium))
-                    Text(current.amountLabel(hidden: hidden))
-                        .font(.largeTitle.bold().monospacedDigit()).minimumScaleFactor(0.5).lineLimit(1)
-                    Text(current.occurredDate.formatted(date: .abbreviated, time: .shortened))
-                        .foregroundStyle(.secondary)
+                    Button { action = .amount } label: {
+                        HStack {
+                            Text(current.amountLabel(hidden:hidden)).font(.largeTitle.bold().monospacedDigit()).minimumScaleFactor(0.5).lineLimit(1)
+                            Image(systemName:"pencil").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }.buttonStyle(.plain)
+                    DatePicker("交易时间",selection:Binding(get:{ current.occurredDate },set:{ date in
+                        var next = current
+                        next.occurredAt = Int64(date.timeIntervalSince1970)
+                        if next.occurredAt != current.occurredAt { apply(next) }
+                    }),in: ...max(Date(),current.occurredDate)).labelsHidden()
                 }
                 .frame(maxWidth: .infinity)
                 .multilineTextAlignment(.center)
@@ -98,16 +126,32 @@ struct TransactionDetail: View {
                         }.buttonStyle(.borderless)
                     } else { LabeledContent("账本",value:(current.isFamilyBill ? "家庭" : "我的") + " · 跟随原单") }
                     LabeledContent("付款人", value: current.paidByName)
-                    LabeledContent(current.type == .transfer ? "转出账户" : "支付方式", value: current.paymentLabel)
-                    if current.type == .transfer {
-                        let target = model.accountSummaries.first { $0.id == current.targetAccountId }
-                        LabeledContent("转入账户", value: target?.account.name ?? "未显示")
+                    if current.paidByMemberId == DatabaseManager.shared.currentMemberId {
+                        quickAccount(false)
+                        if current.type == .transfer { quickAccount(true) }
+                    } else {
+                        LabeledContent("支付方式", value: current.paymentLabel)
                     }
                     if current.feeCents > 0 {
                         LabeledContent("手续费", value: MoneyFormat.display(current.feeCents, hidden: hidden))
                     }
                     if !current.eventTag.isEmpty { LabeledContent("专项", value: current.eventTag) }
-                    if !current.note.isEmpty { Text(current.note) }
+                    if editingNote {
+                        TextField("备注",text:$noteDraft,axis:.vertical).lineLimit(1...4)
+                        HStack {
+                            Button("取消") { editingNote = false }
+                            Spacer()
+                            Button(current.isFamilyBill ? "保存家庭备注" : "保存备注") {
+                                var next = current
+                                next.note = noteDraft
+                                if apply(next) { editingNote = false }
+                            }
+                        }.buttonStyle(.borderless)
+                    } else {
+                        Button { noteDraft = current.note; editingNote = true } label: {
+                            LabeledContent("备注",value:current.note.isEmpty ? "添加备注" : hidden ? "已隐藏" : current.note)
+                        }.buttonStyle(.borderless)
+                    }
                 }
                 if !hidden { BillMedia(tx: current) }
                 if current.isFamilyBill {
@@ -151,7 +195,12 @@ struct TransactionDetail: View {
             }
             .ledgerAlert(model)
             .sheet(item: $action) { item in
-                if item == .edit {
+                if item == .amount {
+                    BillNumberEditor(original:current,submit: { next in
+                        guard next.id == current.id && next.updatedAt == current.updatedAt else { return false }
+                        return apply(next)
+                    })
+                } else if item == .edit {
                     EditTransactionSheet(tx: current)
                 } else {
                     QuickAddTransactionSheet(initialScope: current.isFamilyBill ? .family : .personal,

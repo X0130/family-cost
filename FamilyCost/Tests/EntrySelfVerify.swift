@@ -31,6 +31,11 @@ struct EntrySelfVerify {
         precondition(ReceiptTotals.total(["合计 100", "优惠合计 25", "实付 ¥75.00"]) == "75.00")
         precondition(ReceiptTotals.total(["合计", "¥1,299.80"]) == "1299.80")
         precondition(ReceiptTotals.price("订单号 803413472846") == nil)
+        let multi = try SpokenLedger.batch("早餐15，午饭35，下午咖啡18",now:now)
+        precondition(multi.count == 3 && multi.reduce(0) { $0 + $1.0 } == 6800)
+        precondition((try? SpokenLedger.batch("早餐15，午饭",now:now)) == nil)
+        precondition((try? SpokenLedger.batch("早餐15，退款20",now:now)) == nil)
+        precondition(MoneyFormat.expressionCents("10.05+9.95-2.01") == 1799)
         print("Entry, category, amount and privacy checks passed")
     }
 }

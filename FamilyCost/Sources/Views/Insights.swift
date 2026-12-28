@@ -46,6 +46,9 @@ struct AskLedger: View {
                             Text("没有匹配的记录，试试更短的关键词。")
                         } else {
                             Text(MoneyFormat.display(answer.cents, hidden: hidden)).font(.largeTitle.bold().monospacedDigit())
+                            if !hidden && scope != .personal {
+                                AnswerMembers(rows:answer.rows)
+                            }
                             NavigationLink("查看 \(answer.rows.count) 笔账单") { BillList(title: "查询结果", records: answer.rows) }
                         }
                     }
@@ -229,3 +232,16 @@ struct FamilyShares: View {
         }
     }
 }
+
+private struct AnswerMembers: View {
+    let rows: [TransactionRecord]
+    var body: some View {
+        let members = Dictionary(grouping:rows,by:\.paidByMemberId)
+        let amounts = members.mapValues { list in list.reduce(0) { $0 + ($1.type == .income ? $1.amountCents : $1.netCost) } }
+        if members.count > 1 {
+            ForEach(members.keys.sorted(by:{ amounts[$0,default:0] > amounts[$1,default:0] }),id:\.self) { key in
+                LabeledContent(members[key]?.first?.paidByName ?? "家人",value:MoneyFormat.yuan(fromCents:amounts[key,default:0]))
+            }
+        }
+    }
+}\n

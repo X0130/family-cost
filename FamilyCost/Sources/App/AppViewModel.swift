@@ -57,6 +57,7 @@ final class AppViewModel: ObservableObject {
     private var toastDismissTask: Task<Void, Never>?
 
     init() {
+        if UserDefaults.standard.bool(forKey:"fc15_localOnly") { scope = .personal }
         NotificationCenter.default.publisher(for: .familyCostDataDidChange)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in

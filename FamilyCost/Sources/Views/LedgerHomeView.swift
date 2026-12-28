@@ -42,7 +42,10 @@ struct LedgerHomeView: View {
     @AppStorage("fc_favorites_v13") private var pins = ""
     @AppStorage("fc_personal_limit") private var personalLimit = 0
     @State private var chosen: Date?
-    @State private var expanded = false
+    @State private var refund: TransactionRecord?
+    @State private var previousNet: Int?
+    @GestureState private var reveal = false
+    @AppStorage("fc15_mask_names") private var hideNames = false
     @State private var collapsed = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -79,7 +82,7 @@ struct LedgerHomeView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("账单")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchText, prompt: "搜索商户、备注或标签")
+            .searchable(text: $searchText, placement:.navigationBarDrawer(displayMode:.automatic), prompt: "搜索商户、备注或标签")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if selecting { Button("取消") { stopSelection() } }
@@ -94,7 +97,7 @@ struct LedgerHomeView: View {
                                 Text(money(results.reduce(0) { $0 + $1.netCost })).font(.headline.monospacedDigit())
                             }
                         }.accessibilityHint("显示月份选择")
-                    } else if range == .month { LedgerMonthPicker(compact: true) }
+                    } else if range == .month { LedgerMonthPicker(compact: true, chosen:$chosen) }
                     else { Button(range.rawValue) { range = .month } }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -142,7 +145,10 @@ struct LedgerHomeView: View {
             .sensoryFeedback(.selection, trigger: viewModel.selectedMonth)
             .onChange(of: viewModel.selectedMonth) { chosen = nil }
             .onChange(of: range) { chosen = nil }
-            .onChange(of: expanded) { if !expanded { chosen = nil } }
+            .sheet(item:$refund) { original in
+                QuickAddTransactionSheet(initialScope:original.isFamilyBill ? .family : .personal,template:original,linkingRefund:true,onSaved:{})
+            }
+            .task(id:"\(viewModel.dataRevision)-\(viewModel.scope.rawValue)") { await loadComparison() }
             .onChange(of: viewModel.scope) { filterMemberName = "" }
             .task(id: "\(range.rawValue)-\(viewModel.scope.rawValue)-\(viewModel.dataRevision)") {
                 guard range != .month else { history = []; loadedHistoryKey = ""; return }
@@ -267,11 +273,14 @@ struct LedgerHomeView: View {
                         summary(rows)
                             .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView).maxY < 12 } action: { collapsed = $0 }
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .modifier(TabSwipeArea())
+                            .simultaneousGesture(DragGesture(minimumDistance:30).onEnded { gesture in
+                                let d = gesture.translation
+                                if range == .month && abs(d.width) > 58 && abs(d.width) > abs(d.height)*2 {
+                                    viewModel.shiftMonth(by:d.width < 0 ? 1 : -1)
+                                }
+                            })
                     }
-                } else if module == "日历" && range == .month && !selecting {
-                    CalendarPanel(rows: matching, month: viewModel.selectedMonth, chosen: $chosen, expanded: $expanded)
-                } else if module == "常用" && !pins.isEmpty && !filtering && !selecting && !hideAmounts {
+                } else if module == "常用" && !pins.isEmpty && !filtering && !selecting && !hideAmounts && !hideNames {
                     FavoritesBar { copying = $0 }
                 }
             }
@@ -321,6 +330,20 @@ struct LedgerHomeView: View {
         .refreshable { await viewModel.refreshFromCloud() }
     }
 
+    private func loadComparison() async {
+        previousNet = nil
+        let c = Calendar.current
+        let month = viewModel.selectedMonth
+        let scope = viewModel.scope
+        guard let first = c.dateInterval(of:.month,for:month)?.start,
+              let previous = c.date(byAdding:.month,value:-1,to:first) else { return }
+        let cutoff = c.isDate(month,equalTo:Date(),toGranularity:.month) ? min(first,c.date(byAdding:.day,value:c.component(.day,from:Date()),to:previous) ?? first) : first
+        do {
+            let rows = try await Task.detached { try DatabaseManager.shared.fetchTransactions(scope:scope,interval:DateInterval(start:previous,end:cutoff)) }.value
+            if !Task.isCancelled && !rows.isEmpty { previousNet = rows.reduce(0) { $0 + $1.netCost } }
+        } catch { if !Task.isCancelled { viewModel.problem = error.localizedDescription } }
+    }
+
     private func money(_ cents: Int) -> String {
         MoneyFormat.display(cents, hidden: hideAmounts)
     }
@@ -349,11 +372,21 @@ struct LedgerHomeView: View {
                 Button("多选") { selecting = true }.font(.subheadline).buttonStyle(.borderless)
                     .disabled(rows.isEmpty || selecting)
             }.foregroundStyle(.secondary)
-            Text(money(expense))
-                .font(.largeTitle.bold().monospacedDigit())
+            Text(MoneyFormat.display(expense,hidden:hideAmounts && !reveal))
+                .font(.system(size:40,weight:.bold,design:.rounded).monospacedDigit())
                 .minimumScaleFactor(0.55).lineLimit(1)
                 .contentTransition(.numericText())
                 .animation(reduceMotion ? nil : .snappy, value: expense)
+                .simultaneousGesture(LongPressGesture(minimumDuration:0.35).sequenced(before:DragGesture(minimumDistance:0))
+                    .updating($reveal) { state, active, _ in
+                        if case .second(true, _) = state { active = true }
+                    })
+            if !filtering, !hideAmounts, let previousNet {
+                let difference = expense - previousNet
+                Label("较上月同期" + (difference > 0 ? "多 " : difference < 0 ? "少 " : "") + (difference == 0 ? "持平" : money(abs(difference))),
+                      systemImage:difference == 0 ? "minus" : difference > 0 ? "arrow.up.right" : "arrow.down.right")
+                    .font(.caption.weight(.medium)).foregroundStyle(difference > 0 ? Color.orange : Color.secondary)
+            }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 20) {
                     Text("收入 \(money(income))")
@@ -403,6 +436,9 @@ struct LedgerHomeView: View {
                     Button {
                         pins = pinned ? list.filter { $0 != tx.id }.joined(separator: ",") : ([tx.id] + list).prefix(12).joined(separator: ",")
                     } label: { Label(pinned ? "取消常用" : "设为常用", systemImage: pinned ? "pin.slash" : "pin") }
+                }
+                if tx.type == .expense {
+                    Button { refund = tx } label: { Label("关联退款",systemImage:"arrow.uturn.backward") }
                 }
                 Button { copying = tx } label: { Label("复制记账", systemImage: "plus.square.on.square") }
                 Button { selecting = true; selected = [tx.id] } label: { Label("多选", systemImage: "checkmark.circle") }
@@ -459,6 +495,8 @@ extension TransactionRecord {
 
 extension BillCategory {
     var tint: Color {
+        let shade = UserDefaults.standard.integer(forKey:"fc15_color_" + id)
+        if (1...CategoryPrefs.colors.count).contains(shade) { return CategoryPrefs.colors[shade-1] }
         switch groupID {
         case "dining": return .orange
         case "groceries": return .green
@@ -473,6 +511,7 @@ extension BillCategory {
 }
 
 struct TransactionRow: View {
+    @AppStorage("fc15_mask_names") private var maskNames = false
     let tx: TransactionRecord
     @AppStorage("fc_hide_amounts") private var hidden = false
 
@@ -489,10 +528,10 @@ struct TransactionRow: View {
                 }
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(tx.merchant).font(.body.weight(.medium)).lineLimit(1)
+                    Text(maskNames ? category.name : tx.merchant).font(.body.weight(.medium)).lineLimit(1)
                     if tx.needsReview { Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).accessibilityLabel("待确认") }
                 }
-                let subtitle = !hidden && !tx.note.isEmpty ? tx.note : category.name
+                let subtitle = !maskNames && !hidden && !tx.note.isEmpty ? tx.note : category.name
                 Text("\(tx.type == .refund ? "退款 · " : "")\(subtitle) · \(tx.paymentLabel)")
                     .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                 Text(tx.isFamilyBill ? "家庭 · \(tx.paidByName)" : "个人")

@@ -76,6 +76,10 @@ struct StatsView: View {
                 .listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 3, trailing: 0))
 
                 overview.modifier(TabSwipeArea())
+                if period == .month && !hideAmounts {
+                    SpendingDashboard(rows:displayed,date:viewModel.selectedMonth,scope:viewModel.scope,familyLimit:viewModel.familyBudgetCents).id(rangeID)
+                    LocalChecks(date:viewModel.selectedMonth,scope:viewModel.scope)
+                }
                 if period == .month && renderedRange == rangeID && !hideAmounts && !trend.isEmpty {
                     Section("近六个月净支出") {
                         MonthlyChart(values: trend, selection: $selected)
@@ -89,6 +93,7 @@ struct StatsView: View {
                     }
                 }
                 if period == .year && !hideAmounts && !displayed.isEmpty {
+                    YearTrend(rows:displayed).id(rangeID)
                     YearReview(rows: displayed, date: viewModel.selectedMonth)
                 }
                 if period == .month && !hideAmounts {
@@ -106,6 +111,7 @@ struct StatsView: View {
                     familyOverview
                 }
                 Section("更多") {
+                    NavigationLink { FamilyActivity() } label: { Label("家庭动态与周报",systemImage:"person.2") }
                     NavigationLink { recurringList } label: {
                         Label("家庭固定支出与订阅", systemImage: "calendar.badge.clock")
                     }

@@ -39,7 +39,7 @@ struct CategoryPicker: View {
 
     private var type: TransactionType { kind == .refund ? .expense : kind }
     private var roots: [BillCategory] { BillCategory.roots.filter { $0.type == type } }
-    private var custom: [BillCategory] { CategoryCatalog.custom.filter { $0.type == type } }
+    private var custom: [BillCategory] { CategoryPrefs.ordered(CategoryCatalog.custom.filter { $0.type == type }) }
 
     var body: some View {
         NavigationStack {
@@ -64,17 +64,18 @@ struct CategoryPicker: View {
     private var catalog: some View {
         let text = query.trimmingCharacters(in:.whitespacesAndNewlines)
         let user = custom
-        let matches = (roots + BillCategory.children + user).filter { cat in
+        let matches = CategoryPrefs.ordered(roots + BillCategory.children + user).filter { cat in
             cat.type == type && (cat.name.localizedCaseInsensitiveContains(text) ||
                 BillCategory.find(cat.groupID).name.localizedCaseInsensitiveContains(text))
         }
         return ScrollView {
             LazyVStack(alignment: .leading,spacing: 18) {
                 if text.isEmpty {
-                    grid("常用", BillCategory.common(for:type,recent:recent))
+                    grid("常用", CategoryPrefs.ordered(BillCategory.common(for:type,recent:recent)))
                     if !user.isEmpty { grid("自定义", user) }
-                    ForEach(roots) { root in
-                        grid(root.name, [root] + BillCategory.children.filter { $0.parentID == root.id })
+                    ForEach(CategoryPrefs.ordered(roots,includeHidden:true)) { root in
+                        let items = CategoryPrefs.ordered([root] + BillCategory.children.filter { $0.parentID == root.id })
+                        if !items.isEmpty { grid(root.name,items) }
                     }
                 } else if matches.isEmpty {
                     ContentUnavailableView.search(text: text)

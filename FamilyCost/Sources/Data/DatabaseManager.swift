@@ -58,7 +58,10 @@ final class DatabaseManager {
                     guard try db.tableExists("transactions") else { throw LedgerError("现有数据库缺少账单表，请检查或恢复快照") }
                     return try db.tableExists("bill_events")
                 }
-                try Self.snapshot(opened, beside: url, migration: !migrated)
+                let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+                let change = UserDefaults.standard.string(forKey:"fc15_build") != build
+                try Self.snapshot(opened, beside: url, migration: !migrated || change)
+                UserDefaults.standard.set(build,forKey:"fc15_build")
             }
             try migrator.migrate(opened)
             pool = opened
@@ -115,8 +118,48 @@ final class DatabaseManager {
         }
         try verify(temp)
         try FileManager.default.moveItem(at: temp, to: temp.deletingPathExtension().appendingPathExtension("sqlite"))
+        let saved = temp.deletingPathExtension().appendingPathExtension("sqlite")
+        let prefs = UserDefaults.standard.dictionaryRepresentation().filter { key,_ in
+            key.hasPrefix("fc15_") || key.hasPrefix("fc_recurring_start_") || key.hasPrefix("fc_recent_account_") ||
+            ["fc_theme_v13","fc_layout_v13","fc_category_catalog_v14","fc_personal_limit","fc_default_ledger","fc_favorites_v13","fc_alert_amount","shortcut_icloud_link","shortcut_sms_icloud_link"].contains(key)
+        }
+        if let data = try? PropertyListSerialization.data(fromPropertyList:prefs,format:.binary,options:0) {
+            try? data.write(to:saved.appendingPathExtension("prefs"),options:[.atomic,.completeFileProtection])
+        }
         if !migration {
-            for old in previous.dropFirst(6) { try? FileManager.default.removeItem(at: old) }
+            let keep = UserDefaults.standard.integer(forKey:"fc15_retention") == 30 ? 30 : 7
+            for old in previous.dropFirst(keep-1) {
+                try? FileManager.default.removeItem(at: old)
+                try? FileManager.default.removeItem(at: old.appendingPathExtension("prefs"))
+            }
+        }
+    }
+
+    func checkpoint(force: Bool = false) throws {
+        try Self.snapshot(dbPool,beside:Self.resolveDatabaseURL(),migration:force)
+    }
+
+    static func inspectSnapshot(_ url: URL) throws -> (Int,Int) {
+        guard try snapshots().contains(url) else { throw LedgerError("快照已移除") }
+        try verify(url)
+        var config = Configuration()
+        config.readonly = true
+        return try DatabaseQueue(path:url.path,configuration:config).read { db in
+            let rows = try Int.fetchOne(db,sql:"SELECT COUNT(*) FROM transactions WHERE is_deleted=0") ?? 0
+            let accounts = try Int.fetchOne(db,sql:"SELECT COUNT(*) FROM accounts WHERE is_deleted=0") ?? 0
+            return (rows,accounts)
+        }
+    }
+
+    func migrateCategory(_ from: String, to destination: String) throws {
+        let a = BillCategory.find(from), b = BillCategory.find(destination)
+        guard a.id == from, b.id == destination, a.type == b.type, a.type == .expense || a.type == .income, from != destination else { throw LedgerError("只能合并同类型的不同分类") }
+        try checkpoint(force:true)
+        try dbPool.write { db in
+            let now = Int64(Date().timeIntervalSince1970)
+            try db.execute(sql:"UPDATE transactions SET category_id=?,category_revision=MAX(updated_at+1,?),updated_at=MAX(updated_at+1,?) WHERE category_id=?",arguments:[destination,now,now,from])
+            try db.execute(sql:"UPDATE merchant_rules SET category_id=?,updated_at=MAX(updated_at+1,?) WHERE category_id=?",arguments:[destination,now,from])
+            try db.execute(sql:"UPDATE recurring_items SET category_id=?,updated_at=MAX(updated_at+1,?) WHERE category_id=?",arguments:[destination,now,from])
         }
     }
 
@@ -982,6 +1025,7 @@ final class DatabaseManager {
     func applyFamilySyncPacket(_ packet: FamilySyncPacket) throws -> Int {
         var merged = 0
         var notify = false
+        var message = false
         let owner = currentMemberId
         let configured = UserDefaults.standard.integer(forKey: "fc_alert_amount")
         let threshold = (configured > 0 ? min(configured,100000) : 1000) * 100
@@ -1001,7 +1045,10 @@ final class DatabaseManager {
                     tx.type == .expense && tx.amountCents >= threshold && tx.paidByMemberId != owner &&
                     tx.occurredAt >= now - 86400 && tx.occurredAt <= now && tx.duplicateOf == nil
                 let fresh = qualifies ? try TransactionRecord.fetchOne(db, key: tx.id) == nil : false
+                let hasComment = !tx.isDeleted && !tx.partnerComment.isEmpty && tx.ackRevision >= now - 86400 && tx.paidByMemberId == owner && tx.partnerAckBy != currentMemberName
+                let oldAck = hasComment ? try TransactionRecord.fetchOne(db,key:tx.id)?.ackRevision : nil
                 if try mergeTransaction(tx, db: db) {
+                    if hasComment && (oldAck ?? 0) < tx.ackRevision { message = true }
                     merged += 1
                     if fresh { notify = true }
                 }
@@ -1038,6 +1085,7 @@ final class DatabaseManager {
         let incoming = packet.familyTransactions.filter { $0.ledgerId == Self.familyLedgerID && !$0.isDeleted }.map(\.categoryId)
         CategoryCatalog.include(incoming + (packet.recurringItems ?? []).filter { !$0.isDeleted }.map(\.categoryId))
         if notify { AutoNotifyPreference.postFamilyAlert() }
+        if message { AutoNotifyPreference.postComment() }
         if let url = packet.sharedShortcutURL?.trimmingCharacters(in: .whitespacesAndNewlines),
            url.hasPrefix("https://www.icloud.com/shortcuts/"),
            (UserDefaults.standard.string(forKey: "shortcut_icloud_link") ?? "").isEmpty {

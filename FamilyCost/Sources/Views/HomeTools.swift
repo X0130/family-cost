@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum HomeLayout {
-    static let standard = "摘要,常用,日历"
+    static let standard = "摘要,常用"
     static func sections(_ value: String) -> [String] {
         let defaults = standard.components(separatedBy: ",")
         var result = [String]()
@@ -130,14 +130,16 @@ struct FavoritesBar: View {
         let visible = items.filter { model.scope == .all || ($0.isFamilyBill ? ViewScope.family : .personal) == model.scope }
         VStack(alignment: .leading, spacing: 4) {
             if !visible.isEmpty && !hidden {
-                Text("常用账单").font(.caption).foregroundStyle(.secondary)
+
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
                         ForEach(visible) { tx in
                             Button { copy(tx) } label: {
-                                Label(tx.merchant + " " + tx.formattedAmount, systemImage: BillCategory.find(tx.categoryId).symbol)
-                                    .font(.subheadline).lineLimit(1).frame(maxWidth: 230)
-                            }.buttonStyle(.bordered).buttonBorderShape(.capsule)
+                                VStack(spacing:5) {
+                                    MerchantBadge(tx:tx)
+                                    Text(tx.merchant).font(.caption).lineLimit(1)
+                                }.frame(width:66)
+                            }.buttonStyle(.plain)
                             .contextMenu {
                                 Button("移除常用", role: .destructive) { pins = pins.components(separatedBy: ",").filter { $0 != tx.id }.joined(separator: ",") }
                             }

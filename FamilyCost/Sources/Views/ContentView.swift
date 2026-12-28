@@ -86,7 +86,7 @@ struct ContentView: View {
                     initialScope: viewModel.scope,
                     preset: request.mode == "income" ? .income : .expense, spoken: request.text,
                     onSaved: { saveSuccessTick += 1 }
-                ).presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+                ).presentationDetents([.large]).presentationDragIndicator(.visible)
             }
         }
         .sensoryFeedback(.warning, trigger: viewModel.undoIDs) { _, next in !next.isEmpty }
@@ -210,6 +210,8 @@ struct LedgerScopePicker: View {
 
 struct LedgerMonthPicker: View {
     var compact = false
+    var chosen: Binding<Date?>? = nil
+    @State private var expanded = true
     @EnvironmentObject private var model: AppViewModel
     @State private var showingPicker = false
     @State private var year = 0
@@ -243,6 +245,13 @@ struct LedgerMonthPicker: View {
         .buttonStyle(.plain)
         .sheet(isPresented: $showingPicker) {
             NavigationStack {
+                VStack {
+                if let chosen {
+                    Text(model.selectedMonthTitle + " · 点日期查看明细").font(.caption).foregroundStyle(.secondary)
+                    CalendarPanel(rows:model.transactions,month:model.selectedMonth,chosen:chosen,expanded:$expanded)
+                        .padding(.horizontal)
+                        .onChange(of:chosen.wrappedValue) { showingPicker = false }
+                }
                 HStack {
                     Picker("年份", selection: $year) {
                         ForEach(years, id: \.self) { Text(String($0) + "年").tag($0) }
@@ -251,7 +260,8 @@ struct LedgerMonthPicker: View {
                         ForEach(1...12, id: \.self) { Text("\($0)月").tag($0) }
                     }
                 }
-                .pickerStyle(.wheel)
+                .pickerStyle(.wheel).frame(height:180).clipped()
+                }
                 .navigationTitle("选择月份")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -267,7 +277,7 @@ struct LedgerMonthPicker: View {
                     }
                 }
             }
-            .presentationDetents([.medium, .large])
+            .presentationDetents(compact ? [.large] : [.medium,.large])
         }
     }
 
