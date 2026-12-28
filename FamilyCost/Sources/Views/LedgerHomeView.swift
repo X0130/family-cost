@@ -513,6 +513,7 @@ extension BillCategory {
 }
 
 struct TransactionRow: View {
+    @EnvironmentObject private var model: AppViewModel
     @AppStorage("fc15_mask_names") private var maskNames = false
     let tx: TransactionRecord
     @AppStorage("fc_hide_amounts") private var hidden = false
@@ -534,10 +535,9 @@ struct TransactionRow: View {
                     if tx.needsReview { Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).accessibilityLabel("待确认") }
                 }
                 let subtitle = !maskNames && !hidden && !tx.note.isEmpty ? tx.note : category.name
-                Text("\(tx.type == .refund ? "退款 · " : "")\(subtitle) · \(tx.paymentLabel)")
-                    .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-                Text(tx.isFamilyBill ? "家庭 · \(tx.paidByName)" : "个人")
-                    .font(.caption2).foregroundStyle(.secondary)
+                let who = tx.isFamilyBill ? tx.paidByName : (model.scope == .all ? "个人" : "")
+                let detail = [tx.type == .refund ? "退款" : "", subtitle, who].filter { !$0.isEmpty }.joined(separator:" · ")
+                Text(detail).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 6) {

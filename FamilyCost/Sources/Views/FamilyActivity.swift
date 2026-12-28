@@ -59,7 +59,6 @@ struct FamilyActivity: View {
                 Toggle("家人留言提醒",isOn:$comments).onChange(of:comments) {
                     if comments { Task { if !(await permission()) { comments = false } } }
                 }
-                Text("已共享账单仍然对家庭可见。私人开销请使用我的账本。").font(.caption)
                 if !message.isEmpty { Text(message).font(.footnote) }
             }
         }.navigationTitle("家庭动态与周报")

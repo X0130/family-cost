@@ -4,11 +4,11 @@ struct AccountsView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @AppStorage("fc_hide_amounts") private var hideAmounts = false
     @State private var showAddAccount = false
-    @AppStorage("fc_compact_accounts") private var compact = false
+    @State private var compact = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     let active: Bool
     @Environment(\.scenePhase) private var phase
-    @AppStorage("fc_stack_accounts") private var stacked = true
+    @State private var stacked = true
     @State private var expanded = Set<String>()
     @StateObject private var quotes = WalletQuotes()
     @AppStorage("fc15_market_auto") private var auto = true
@@ -33,7 +33,7 @@ struct AccountsView: View {
             totals.missing ? "未计入缺少有效报价的持仓" : "",
             delayed ? "含缓存或延迟行情" : ""
         ].filter { !$0.isEmpty }.joined(separator:" · ")
-        let title = viewModel.scope == .all ? "净资产" : viewModel.scope.rawValue + "净资产"
+        let title = viewModel.scope == .family ? "家庭净资产" : viewModel.scope == .personal ? "个人净资产" : "净资产"
         return BalanceSummary(accounts:viewModel.visibleAccounts,hidden:hideAmounts,title:title,
                               investments:totals.included,quoteNote:warnings)
     }
@@ -134,14 +134,7 @@ struct AccountsView: View {
             .listSectionSpacing(14)
             .contentMargins(.bottom,96,for:.scrollContent)
             .modifier(TabSwipeArea())
-            .navigationTitle(viewModel.scope == .all ? "全部账户" : viewModel.scope.rawValue + "账户")
-            .task(id:trackQuotes) {
-                guard trackQuotes else { return }
-                while !Task.isCancelled {
-                    await quotes.refresh()
-                    do { try await Task.sleep(for:.seconds(60)) } catch { return }
-                }
-            }
+            .navigationTitle(viewModel.scope == .all ? "全部账户" : viewModel.scope == .family ? "家庭账户" : "我的账户")
             .navigationBarTitleDisplayMode(.inline)
             .ledgerAlert(viewModel)
             .refreshable {
@@ -165,11 +158,12 @@ struct AccountsView: View {
                     } label: { Label("账户显示方式", systemImage: "rectangle.stack") }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showAddAccount = true
-                    } label: {
-                        Image(systemName: "plus")
-                    }
+                    Menu {
+                        Button { showAddAccount = true } label: { Label("新建账户",systemImage:"creditcard") }
+                        if family {
+                            Button { showAddGoal = true } label: { Label("新建存钱目标",systemImage:"target") }
+                        }
+                    } label: { Image(systemName:"plus") }.accessibilityLabel("新建")
                 }
             }
             .animation(reduced ? nil : .snappy, value: stacked)
@@ -182,13 +176,20 @@ struct AccountsView: View {
             }
             .sheet(isPresented: $showAddGoal) {
                 AddSavingsGoalSheet()
-                    .presentationDetents([.medium])
+                    .presentationDetents([.medium,.large])
                     .presentationDragIndicator(.visible)
             }
             .sheet(item: $contributingGoal) { goal in
                 ContributeGoalSheet(goal: goal)
-                    .presentationDetents([.fraction(0.35)])
+                    .presentationDetents([.medium,.large])
                     .presentationDragIndicator(.visible)
+            }
+        }
+        .task(id:trackQuotes) {
+            guard trackQuotes else { return }
+            while !Task.isCancelled {
+                await quotes.refresh()
+                do { try await Task.sleep(for:.seconds(60)) } catch { return }
             }
         }
     }

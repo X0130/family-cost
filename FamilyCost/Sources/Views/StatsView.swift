@@ -78,13 +78,15 @@ struct StatsView: View {
                 if period == .month && !hideAmounts {
                     SpendingDashboard(rows:displayed,date:viewModel.selectedMonth,scope:viewModel.scope,familyLimit:viewModel.familyBudgetCents).id(rangeID)
                 }
-                categories
+                if period != .month || hideAmounts { categories }
                 Section {
+                    if showReports {
                     NavigationLink {
                         List { moreReports }
                             .navigationTitle("趋势与复盘")
                             .contentMargins(.bottom,80,for:.scrollContent)
                     } label: { Label("趋势与复盘",systemImage:"chart.line.uptrend.xyaxis") }
+                    }
                     if viewModel.scope != .personal {
                     NavigationLink { FamilyActivity() } label: { Label("家庭动态与周报",systemImage:"person.2") }
                     NavigationLink { recurringList } label: {
@@ -99,7 +101,7 @@ struct StatsView: View {
             .listSectionSpacing(14)
             .contentMargins(.bottom,80,for:.scrollContent)
             .contentMargins(.top, 6, for: .scrollContent)
-            .navigationTitle(viewModel.scope.rawValue + "统计")
+            .navigationTitle(viewModel.scope == .personal ? "我的统计" : viewModel.scope.rawValue + "统计")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: BillBreakdown.self) { breakdown in
                 switch breakdown {
@@ -132,8 +134,12 @@ struct StatsView: View {
         .task(id: queryID) { await refreshReport() }
     }
 
+    private var showReports: Bool {
+        period == .month || (period == .year && !hideAmounts && !displayed.isEmpty) || viewModel.scope != .personal
+    }
     @ViewBuilder private var moreReports: some View {
                 if period == .month && !hideAmounts {
+                    categories
                     LocalChecks(date:viewModel.selectedMonth,scope:viewModel.scope)
                 }
                 if period == .month && renderedRange == rangeID && !hideAmounts && !trend.isEmpty {
@@ -156,7 +162,10 @@ struct StatsView: View {
                     SpendingReview(anchor: viewModel.selectedMonth, scope: viewModel.scope, rows: displayed)
                         .id(rangeID)
                 }
-                if viewModel.scope != .personal { FamilyShares(rows: displayed) }
+                if viewModel.scope != .personal {
+                    FamilyShares(rows: displayed)
+                    if period != .month { NavigationLink("收支明细", value:BillBreakdown.all) }
+                }
                 if viewModel.scope == .all { members }
                 if period == .month {
                     MonthlyReview(rows: displayed, previous: previous, currentMonth: Calendar.current.isDate(viewModel.selectedMonth, equalTo: Date(), toGranularity: .month))

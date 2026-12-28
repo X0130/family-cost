@@ -41,7 +41,7 @@ struct ProfileButton: View {
                 }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("我的，家庭与设置")
+        .accessibilityLabel("头像与设置")
         .sheet(isPresented: $open) {
             AutomationGuideView().presentationDragIndicator(.visible)
         }
@@ -77,7 +77,7 @@ struct FamilyHeader: View {
     }
 }
 
-private struct FamilyProfiles: View {
+struct FamilyProfiles: View {
     @EnvironmentObject private var model: AppViewModel
     @State private var members: [String: String] = [:]
     @State private var nickname = ""
@@ -91,6 +91,7 @@ private struct FamilyProfiles: View {
                 Button("保存昵称") { model.updateMemberName(nickname) }
                     .disabled(nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || nickname == model.memberName)
             }
+            if model.scope != .personal {
             Section {
                 ForEach(members.keys.sorted(), id: \.self) { id in
                     AvatarPicker(member: id, name: members[id] ?? "家人")
@@ -99,10 +100,12 @@ private struct FamilyProfiles: View {
             } header: { Text("家庭成员") } footer: {
                 Text("头像可为每个人单独设置，照片只保存在这台手机上。昵称用于以后记的账。")
             }
+            }
         }
-        .navigationTitle("头像与家庭成员")
+        .navigationTitle(model.scope == .personal ? "头像与昵称" : "头像与家庭成员")
         .task {
             nickname = model.memberName
+            guard model.scope != .personal else { return }
             do {
                 members = try await Task.detached {
                     let rows = try DatabaseManager.shared.fetchTransactions(scope: .family)

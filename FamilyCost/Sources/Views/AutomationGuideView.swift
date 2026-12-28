@@ -56,6 +56,9 @@ struct AutomationGuideView: View {
         NavigationStack {
             List {
                 if viewModel.scope != .personal { FamilyHeader() }
+                else {
+                    NavigationLink { FamilyProfiles() } label: { Label("头像与昵称",systemImage:"person.crop.circle") }
+                }
                 NavigationLink { SafetyCenter() } label: { Label("数据安全中心",systemImage:"checkmark.shield") }
                 NavigationLink { CategoryStudio() } label: { Label("分类与预算",systemImage:"square.grid.2x2") }
                 if viewModel.scope != .personal { NavigationLink { FamilyActivity() } label: { Label("家庭动态与周报",systemImage:"person.2") } }
