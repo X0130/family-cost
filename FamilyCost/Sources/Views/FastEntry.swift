@@ -6,18 +6,20 @@ struct CashPad: View {
     var again: (() -> Void)?
     let save: () -> Void
     @State private var tick = 0
+    private var gap:CGFloat { UIScreen.main.bounds.height <= 700 ? 4 : 7 }
     private var keys: [String] { ["7","8","9","⌫","4","5","6","+","1","2","3","−",".","0",again == nil ? "清空" : "再记","完成"] }
     var body: some View {
-        LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:7),count:4),spacing:7) {
+        LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:gap),count:4),spacing:gap) {
             ForEach(keys,id:\.self) { key in
                 let final = key == "完成"
                 let action = final || key == "再记"
                 Button { press(key) } label: {
                     Text(key).font(key.count > 1 ? .headline : .title2.weight(.medium))
-                        .frame(maxWidth:.infinity,minHeight:46)
+                        .frame(maxWidth:.infinity,minHeight:gap == 4 ? 44 : 48)
                         .foregroundStyle(final ? Color.white : key.count > 1 || Int(key) == nil ? Color.accentColor : Color.primary)
                         .background(final ? Color.accentColor : Color(.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:14))
                 }.buttonStyle(.plain).disabled(action && !enabled)
+                .buttonRepeatBehavior(key == "⌫" ? .enabled : .disabled)
                 .accessibilityLabel(key == "⌫" ? "退格" : key)
             }
         }.sensoryFeedback(.selection,trigger:tick)
@@ -162,10 +164,12 @@ struct BatchPreview: View {
                 }
                 if !errorText.isEmpty { Text(errorText).foregroundStyle(.red) }
                 Button("确认记入 \(selected.count) 笔") {
+                    guard !busy else { return }
                     busy = true
                     do {
                         _ = try DatabaseManager.shared.insertBatch(selected)
                         model.reload()
+                        model.announceEntries(selected.map(\.id))
                         if selected.first?.isFamilyBill == true { model.triggerRemoteSync(reason:"多笔记账") }
                         dismiss()
                         finished()

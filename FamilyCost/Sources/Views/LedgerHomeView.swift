@@ -144,6 +144,14 @@ struct LedgerHomeView: View {
             .sensoryFeedback(.selection, trigger: viewModel.scope)
             .sensoryFeedback(.selection, trigger: viewModel.selectedMonth)
             .onChange(of: viewModel.selectedMonth) { chosen = nil }
+            .onChange(of:viewModel.jumpToBill,initial:true) {
+                guard let id = viewModel.jumpToBill else { return }
+                clearFilters()
+                chosen = nil
+                stopSelection()
+                detail = viewModel.transactions.first { $0.id == id }
+                viewModel.jumpToBill = nil
+            }
             .onChange(of: range) { chosen = nil }
             .sheet(item:$refund) { original in
                 QuickAddTransactionSheet(initialScope:original.isFamilyBill ? .family : .personal,template:original,linkingRefund:true,onSaved:{})
@@ -313,7 +321,7 @@ struct LedgerHomeView: View {
             ForEach(days.keys.sorted(by: >), id: \.self) { day in
                 let items = days[day] ?? []
                 Section {
-                    ForEach(items) { tx in row(tx) }
+                    ForEach(items) { tx in row(tx).transition(reduceMotion ? .identity : .move(edge:.top).combined(with:.opacity)) }
                 } header: {
                     HStack {
                         Text(Calendar.current.isDateInToday(day) ? "今天" : Calendar.current.isDateInYesterday(day) ? "昨天" : day.formatted(.dateTime.month().day().weekday()))

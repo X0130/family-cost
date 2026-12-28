@@ -65,11 +65,15 @@ struct ContentView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 6) {
-                if let message = viewModel.undoToastMessage {
+                if let notice = viewModel.entryNotice {
+                    SavedEntryBanner(receipt:notice)
+                        .transition(.move(edge:.bottom).combined(with:.opacity))
+                } else if let message = viewModel.undoToastMessage {
                     UndoBanner(message: message)
                 }
                 floatingTabBar
             }
+            .animation(.snappy,value:viewModel.entryNotice?.id)
             .padding(.horizontal, 14)
             .padding(.bottom, 4)
         }
@@ -80,6 +84,7 @@ struct ContentView: View {
             if tab != .accounts { walletVisit += 1 }
         }
         .onChange(of:viewModel.scope) { walletVisit += 1 }
+        .onChange(of:viewModel.jumpToBill) { if viewModel.jumpToBill != nil { selectedTab = .bills } }
         .onChange(of: hidden) { WidgetSnapshot.refresh() }
         .onChange(of: protected) { WidgetSnapshot.refresh() }
         .onChange(of: router.request?.id, initial: true) { deliverRequest() }
@@ -188,6 +193,39 @@ private struct NavigationMaterial: ViewModifier {
     }
 }
 
+struct SavedEntryBanner: View {
+    @EnvironmentObject private var model:AppViewModel
+    @AppStorage("fc_hide_amounts") private var hidden = false
+    let receipt:EntryNotice
+    var allowJump = true
+    var body:some View {
+        let first = receipt.first
+        let count = receipt.rows.count
+        let title = first.type == .transfer ? "转账" : BillCategory.find(first.categoryId).name
+        let elsewhere = !Calendar.current.isDate(first.occurredDate,equalTo:model.selectedMonth,toGranularity:.month)
+        HStack(spacing:10) {
+            Image(systemName:"checkmark.circle.fill").foregroundStyle(.teal)
+            VStack(alignment:.leading,spacing:1) {
+                Text((first.isFamilyBill ? "家庭" : "我的") + " · " + (count == 1 ? title : "已录入 \(count) 笔"))
+                    .font(.caption).lineLimit(1)
+                if count == 1 { Text(first.amountLabel(hidden:hidden)).font(.subheadline.bold().monospacedDigit()) }
+                else if receipt.rows.contains(where:{ $0.needsReview }) { Text("含待核对账单").font(.caption) }
+            }.minimumScaleFactor(0.6)
+            Spacer(minLength:0)
+            if allowJump && elsewhere {
+                Button("查看" + first.occurredDate.formatted(.dateTime.month(.wide))) {
+                    model.selectedMonth = first.occurredDate
+                    model.reload()
+                    model.jumpToBill = first.id
+                }.frame(minHeight:44)
+            }
+            Button("撤销") { model.undoEntry(receipt) }.frame(minHeight:44)
+        }.buttonStyle(.borderless).font(.subheadline.weight(.semibold))
+        .padding(.horizontal,14).padding(.vertical,3)
+        .background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
+    }
+}
+
 struct UndoBanner: View {
     @EnvironmentObject private var model: AppViewModel
     let message: String
@@ -218,6 +256,7 @@ struct LedgerScopePicker: View {
 
 struct LedgerMonthPicker: View {
     var compact = false
+    var arrows = true
     var chosen: Binding<Date?>? = nil
     @State private var expanded = true
     @EnvironmentObject private var model: AppViewModel
@@ -227,10 +266,12 @@ struct LedgerMonthPicker: View {
 
     var body: some View {
         HStack(spacing: 0) {
+            if arrows {
             Button { model.shiftMonth(by: -1) } label: {
                 Image(systemName: "chevron.left").frame(width: 44, height: 44)
             }
             .accessibilityLabel("上个月")
+            }
             Button {
                 let calendar = Calendar.current
                 year = calendar.component(.year, from: model.selectedMonth)
@@ -245,10 +286,12 @@ struct LedgerMonthPicker: View {
                 }
                 .frame(minHeight: 44)
             }
+            if arrows {
             Button { model.shiftMonth(by: 1) } label: {
                 Image(systemName: "chevron.right").frame(width: 44, height: 44)
             }
             .accessibilityLabel("下个月")
+            }
         }
         .buttonStyle(.plain)
         .sheet(isPresented: $showingPicker) {

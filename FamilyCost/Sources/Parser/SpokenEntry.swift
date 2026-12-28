@@ -11,12 +11,66 @@ struct SpokenLedger {
     ]
 
     static func category(_ text: String) -> String? {
-        keywords.first { pair in pair.1.contains { text.contains($0) } }?.0
+        if ["宠物","猫咪","狗狗","小狗","小猫","给猫","给狗","猫粮","狗粮","猫砂","宠物店"].contains(where:text.contains) {
+            if ["洗澡","洗护","洗了澡","洗个澡","美容","剪毛","修毛","洗个热水澡"].contains(where:text.contains) { return "pets.groom" }
+            if ["看病","疫苗","绝育","驱虫","医院","看医生"].contains(where:text.contains) { return "pets.clinic" }
+            if ["粮","罐头","零食"].contains(where:text.contains) { return "pets.food" }
+            return "pets"
+        }
+        return keywords.first { pair in pair.1.contains { text.contains($0) } }?.0
+    }
+
+    // Convert currency phrases only. Don't turn a name like "一点点" into a price.
+    private static func chineseInteger(_ word: String) -> Int? {
+        let digits: [Character:Int] = ["零":0,"〇":0,"一":1,"二":2,"两":2,"三":3,"四":4,"五":5,"六":6,"七":7,"八":8,"九":9]
+        let weights: [Character:Int] = ["十":10,"百":100,"千":1000]
+        var result = 0, last = 10000
+        var pending: Int?
+        var zero = false
+        for c in word {
+            if let digit = digits[c] {
+                guard pending == nil else { return nil }
+                if digit == 0 && word.count > 1 { zero = true; continue }
+                pending = digit
+            } else if let unit = weights[c] {
+                guard unit < last, pending != nil || (result == 0 && unit == 10) else { return nil }
+                result += (pending ?? 1) * unit
+                last = unit
+                pending = nil
+                zero = false
+            } else { return nil }
+        }
+        if pending != nil && last >= 100 && last < 10000 && !zero { return nil }
+        return result + (pending ?? 0)
+    }
+
+    static func normalized(_ raw: String) throws -> String {
+        guard raw.count <= 1500 else { throw LedgerError("这句话太长，请分开记账") }
+        var text = raw.precomposedStringWithCompatibilityMapping
+        text = text.replacingOccurrences(of:" ",with:"")
+            .replacingOccurrences(of:#"话费了(?=[0-9零〇一二两三四五六七八九十百千￥¥])"#,with:"花费了",options:.regularExpression)
+        let re = try NSRegularExpression(pattern:#"([零〇一二两三四五六七八九十百千]+)(?:点([零〇一二两三四五六七八九]+))?(?=元|块)"#)
+        for m in re.matches(in:text,range:NSRange(text.startIndex...,in:text)).reversed() {
+            guard let all = Range(m.range,in:text), let integer = Range(m.range(at:1),in:text),
+                  let n = chineseInteger(String(text[integer])) else { throw LedgerError("请把金额改成数字后再识别") }
+            var amount = String(n)
+            if let r = Range(m.range(at:2),in:text) {
+                guard text[r].count <= 2 else { throw LedgerError("金额最多保留两位小数") }
+                amount += "." + text[r].compactMap { chineseInteger(String($0)).map { String($0) } }.joined()
+            }
+            text.replaceSubrange(all,with:amount)
+        }
+        guard text.range(of:#"[0-9](?:元|块)[零〇一二两三四五六七八九半]|[0-9]万|[零〇一二两三四五六七八九十百千万][毛角万]|[0-9][,，][0-9]"#,options:.regularExpression) == nil else {
+            throw LedgerError("金额有歧义，请用数字和小数点填写，如 45.50 元")
+        }
+        return text
     }
 
     static func parse(_ input: String, now: Date = Date()) throws -> (Int, String, Date, Bool) {
-        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = try normalized(input).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.contains("转账"), !text.contains("退款"), !text.contains("分之"),
+              !["明天","后天","上周","上个月","上月","上星期","不要记","不记账","没花","取消","还款","借款"].contains(where:text.contains),
+              text.range(of:#"[0-9](?:月|日|号|点|时|分|年|折|个|斤|公斤|%|岁|次|只|公里|杯|份)"#,options:.regularExpression) == nil,
               text.range(of: #"[0-9][,，][0-9]|[0-9][百千万]|[0-9]毛|[0-9]角"#, options: .regularExpression) == nil else {
             throw LedgerError("请用一个数字表示元和小数，退款和转账请手动选择类型。")
         }
@@ -31,10 +85,14 @@ struct SpokenLedger {
         let offset = text.contains("前天") ? -2 : text.contains("昨天") ? -1 : 0
         let when = Calendar.current.date(byAdding: .day, value: offset, to: now) ?? now
         var label = text.replacingCharacters(in: range, with: "")
-        for word in ["前天","昨天","今天","上午","下午","晚上","中午","我和老婆","和老婆","和老公","我们","花了","花费","支付了","支付","用了","收入","收到","支出","块钱","元钱"] {
+        for word in ["花费了","消费了","支出了","支付了","付了","给我记一笔","帮我记一笔","帮我记","前天","昨天","今天","上午","下午","晚上","中午","我和老婆","和老婆","和老公","我们","花了","花费","支付了","支付","用了","收入","收到","支出","块钱","元钱"] {
             label = label.replacingOccurrences(of: word, with: "")
         }
-        label = label.trimmingCharacters(in: CharacterSet(charactersIn: " 元块￥¥，。了吃在"))
+        label = label.trimmingCharacters(in: CharacterSet(charactersIn: " 元块￥¥，。了吃在,.!?！？、｡"))
+        for prefix in ["我给","我在","我","给"] where label.hasPrefix(prefix) && label.count > prefix.count {
+            label.removeFirst(prefix.count)
+            break
+        }
         return (cents, String(label.prefix(50)), when, income)
     }
 
@@ -42,7 +100,7 @@ struct SpokenLedger {
 
 extension SpokenLedger {
     static func batch(_ input: String, now: Date = Date()) throws -> [(Int,String,Date,Bool)] {
-        let parts = input.components(separatedBy: CharacterSet(charactersIn:"，,；;、。\n"))
+        let parts = try normalized(input).components(separatedBy: CharacterSet(charactersIn:"，,；;、。\n"))
             .map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }.filter { !$0.isEmpty }
         guard (2...20).contains(parts.count) else { throw LedgerError("请用逗号或分号分隔 2 至 20 笔收支") }
         return try parts.map {

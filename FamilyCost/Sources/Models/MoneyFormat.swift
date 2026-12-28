@@ -100,6 +100,12 @@ enum MarketMath {
               let value = Decimal(string: normalized,locale:Locale(identifier:"en_US_POSIX")), value > 0 else { return nil }
         return value
     }
+    static func adjusted(_ units:String,delta:String,adding:Bool) -> String? {
+        guard let initial = number(units), let value = number(delta) else { return nil }
+        let next = initial + (adding ? value : -value)
+        let result = NSDecimalNumber(decimal:next).stringValue
+        return number(result) == nil ? nil : result
+    }
     static func cents(_ amount: Decimal) -> Int? {
         guard !amount.isNaN, amount >= 0, amount < 100_000_000_000_000 else { return nil }
         var raw = amount * 100
@@ -130,12 +136,14 @@ struct DayMark: Codable, Equatable {
     var observed: Date
     var anchor: Date
     var change: Decimal = 0
+    var capital: Decimal?
 
     init(price: Decimal, units: Decimal, at date: Date) {
         self.price = price
         self.units = units
         observed = date
         anchor = date
+        capital = price * units
     }
 
     mutating func record(price next: Decimal, units amount: Decimal, at date: Date, calendar: Calendar = .current) {
@@ -147,8 +155,10 @@ struct DayMark: Codable, Equatable {
                 return
             }
             anchor = observed
+            capital = price * units
             change = 0
         }
+        if amount > units, let start = capital { capital = start + (amount - units) * next }
         change += (next - price) * units
         price = next
         units = amount
@@ -159,5 +169,21 @@ struct DayMark: Codable, Equatable {
         guard observed > anchor, calendar.isDate(observed,inSameDayAs:day),
               let amount = MarketMath.cents(change < 0 ? -change : change) else { return nil }
         return change < 0 ? -amount : amount
+    }
+}
+
+struct PricePoint: Codable, Equatable {
+    let date:Date
+    let price:Decimal
+    static func merging(_ point:PricePoint,into samples:[PricePoint],calendar:Calendar = .current) -> [PricePoint] {
+        guard point.price > 0, point.date >= (samples.last?.date ?? .distantPast) else { return samples }
+        var next = samples
+        if let last = next.last, calendar.isDate(point.date,inSameDayAs:last.date) { next.removeLast() }
+        next.append(point)
+        return Array(next.suffix(31))
+    }
+    static func recent(_ list:[PricePoint],days:Int,now:Date = Date(),calendar:Calendar = .current) -> [PricePoint] {
+        guard let start = calendar.date(byAdding:.day,value:1-days,to:calendar.startOfDay(for:now)) else { return [] }
+        return list.filter { $0.date >= start && $0.date <= now.addingTimeInterval(60) }
     }
 }

@@ -35,6 +35,7 @@ struct SpendingDashboard: View {
         let _ = revision
         let used = Set(rows.filter { $0.type == .expense || $0.feeCents > 0 }.map { calendar.startOfDay(for:$0.occurredDate) }).count
         Section("本月节奏") {
+            NavigationLink(value:BillBreakdown.net) {
             HStack(spacing:20) {
                 if limit > 0 {
                     let progress = max(0,Double(total)/Double(limit))
@@ -54,6 +55,12 @@ struct SpendingDashboard: View {
                     }
                 }.font(.subheadline.monospacedDigit())
             }.padding(.vertical,8)
+            }
+            if limit > 0 {
+                NavigationLink(value:BillBreakdown.net) {
+                    LabeledContent(total > limit ? "超出预算" : "剩余预算",value:money(abs(limit-total)))
+                }
+            }
             if yearMonth.contains(Date()) && elapsed > 0 && total > 0 {
                 LabeledContent("按日均推算月底支出",value:money(Int(Double(total)*Double(days)/Double(elapsed))))
                     .font(.footnote).foregroundStyle(.secondary)
@@ -73,9 +80,11 @@ struct SpendingDashboard: View {
                 ForEach(budgets) { item in
                     let budget = CategoryPrefs.limit(scope == .family,item.id)
                     let sum = rows.filter { $0.costCategory == item.id || BillCategory.find($0.costCategory).groupID == item.id }.reduce(0) { $0 + $1.netCost }
+                    NavigationLink(value:BillBreakdown.budget(item.id)) {
                     VStack {
                         LabeledContent(item.name,value:money(sum) + " / " + money(budget)).font(.footnote)
                         ProgressView(value:min(1,max(0,Double(sum)/Double(budget)))).tint(sum > budget ? Color.orange : item.tint)
+                    }
                     }
                 }
             }
@@ -123,7 +132,7 @@ private struct ConsumptionMap: View {
         let first = c.dateInterval(of:.month,for:anchor)?.start ?? anchor
         let pad = (c.component(.weekday,from:first)+5)%7
         let n = c.range(of:.day,in:.month,for:first)?.count ?? 30
-        let daily = Dictionary(grouping:rows,by:{ c.startOfDay(for:$0.occurredDate) })
+        let daily = Dictionary(grouping:rows.filter { $0.netCost != 0 },by:{ c.startOfDay(for:$0.occurredDate) })
         let totals = daily.mapValues { $0.reduce(0) { $0 + $1.netCost } }
         let peak = max(1,totals.values.max() ?? 0)
         DisclosureGroup("消费热力图") {
@@ -134,7 +143,7 @@ private struct ConsumptionMap: View {
                     else if let day = c.date(byAdding:.day,value:i-pad,to:first) {
                         let amount = totals[day] ?? 0
                         let alpha = amount <= 0 ? 0.05 : 0.2 + 0.8 * sqrt(Double(amount)/Double(peak))
-                        NavigationLink { BillList(title:day.formatted(.dateTime.month().day()),records:daily[day] ?? []) } label: {
+                        NavigationLink(value:BillBreakdown.day(day)) {
                             Text("\(i-pad+1)").font(.caption).frame(maxWidth:.infinity,minHeight:37)
                                 .foregroundStyle(alpha > 0.65 ? Color.white : Color.primary)
                                 .background(Color.teal.opacity(alpha),in:RoundedRectangle(cornerRadius:9))
@@ -156,7 +165,7 @@ private struct Ranking: View {
         let keys = sums.keys.filter { sums[$0,default:0] > 0 }.sorted { sums[$0,default:0] > sums[$1,default:0] }
         DisclosureGroup("商户排行榜") {
             ForEach(Array(keys.prefix(10)),id:\.self) { name in
-                NavigationLink { BillList(title:name,records:bills[name] ?? []) } label: {
+                NavigationLink(value:BillBreakdown.merchant(name)) {
                     LabeledContent(name,value:MoneyFormat.yuan(fromCents:sums[name] ?? 0))
                 }
             }

@@ -10,6 +10,12 @@ enum InvestmentKind: String, Codable, CaseIterable {
     }
 }
 
+struct PositionChange: Codable, Equatable {
+    let time: Int64
+    let before, after: String
+    let kind: InvestmentKind
+}
+
 struct Holding: Identifiable, Codable, Equatable {
     var id = UUID()
     var kind: InvestmentKind = .gold
@@ -17,6 +23,7 @@ struct Holding: Identifiable, Codable, Equatable {
     var units = ""
     var basis = ""
     var manual = ""
+    var movements: [PositionChange]?
     func value(_ prices: PriceBook) -> Int? {
         guard let quantity = MarketMath.number(units), let price = kind == .other ? MarketMath.number(manual) : prices.price(kind) else { return nil }
         return MarketMath.cents(quantity * price)
@@ -110,6 +117,7 @@ extension SavingsGoal {
     }
     static func positionRow(_ item: Holding, removed: Bool, revision: Int64) throws -> SavingsGoal {
         let json = try JSONEncoder().encode(PositionPayload(version:1,position:item))
+        guard removed || json.count <= 4096 else { throw LedgerError("这笔持仓内容过长，请精简后再保存") }
         return SavingsGoal(id:LedgerHolding(item:item,shared:true).id,name:"家庭理财 · 请使用新版查看",
                            targetCents:0,currentCents:0,deadlineText:"",
                            depositsJSON:removed ? nil : String(decoding:json,as:UTF8.self),
@@ -139,7 +147,13 @@ struct PortfolioRows {
 
 @MainActor
 extension AppViewModel {
-    func changePosition(_ item:Holding, shared:Bool, original:Holding?, remove:Bool = false) throws {
+    func changePosition(_ input:Holding, shared:Bool, original:Holding?, remove:Bool = false) throws {
+        var item = input
+        if !remove, original?.units != item.units || original?.kind != item.kind {
+            let previous = original?.kind == item.kind ? original?.units ?? "" : ""
+            let event = PositionChange(time:Int64(Date().timeIntervalSince1970),before:previous,after:item.units,kind:item.kind)
+            item.movements = Array(([event] + (original?.movements ?? [])).prefix(24))
+        }
         guard scope.matches(family:shared), item.valid else { throw LedgerError("请核对账本、数量和总成本") }
         if shared {
             try DatabaseManager.shared.changeSharedPosition(item,original:original,remove:remove)

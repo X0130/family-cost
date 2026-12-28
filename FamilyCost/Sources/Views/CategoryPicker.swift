@@ -155,7 +155,7 @@ struct HomeScopeMenu: View {
     }
     var body: some View {
         Menu {
-            Picker("切换账本",selection:$model.scope) {
+            Picker("切换账本",selection:Binding(get:{ model.scope },set:{ next in withAnimation(.snappy(duration:0.22)) { model.scope = next } })) {
                 ForEach([ViewScope.family,.personal,.all]) { scope in
                     Label(scope == .all ? "全部账本" : scope.rawValue,systemImage:icon(scope)).tag(scope)
                 }

@@ -1,6 +1,12 @@
 import Combine
 import Foundation
 
+struct EntryNotice: Identifiable {
+    let id = UUID()
+    let rows: [TransactionRecord]
+    var first:TransactionRecord { rows[0] }
+}
+
 @MainActor
 final class AppViewModel: ObservableObject {
     @Published var problem: String?
@@ -26,6 +32,9 @@ final class AppViewModel: ObservableObject {
     @Published var scope: ViewScope = .all {
         didSet {
             guard scope != oldValue else { return }
+            entryNotice = nil
+            undoToastMessage = nil
+            undoIDs = []
             UserDefaults.standard.set(scope.rawValue,forKey:"fc15_active_ledger")
             fetchTags()
         }
@@ -562,6 +571,25 @@ final class AppViewModel: ObservableObject {
         return report
     }
 
+    @Published var entryNotice: EntryNotice?
+    @Published var jumpToBill: String?
+    func announceEntries(_ keys:[String]) {
+        let rows = keys.compactMap { try? DatabaseManager.shared.transaction(id:$0) }
+        guard !rows.isEmpty, rows.allSatisfy({ scope.matches(family:$0.isFamilyBill) }) else { return }
+        undoToastMessage = nil
+        undoIDs = []
+        let notice = EntryNotice(rows:rows)
+        entryNotice = notice
+        Task {
+            try? await Task.sleep(for:.seconds(8))
+            if entryNotice?.id == notice.id { entryNotice = nil }
+        }
+    }
+    func undoEntry(_ receipt:EntryNotice) {
+        guard entryNotice?.id == receipt.id else { return }
+        if applyBatch(receipt.rows,change:.delete) { entryNotice = nil }
+    }
+
     func deleteTransaction(_ tx: TransactionRecord) {
         if let deleted = change({ try DatabaseManager.shared.softDeleteTransaction(id: tx.id) }) {
             if deleted.ledgerId == DatabaseManager.familyLedgerID {
@@ -598,6 +626,7 @@ final class AppViewModel: ObservableObject {
     }
 
     private func showUndoToast(message: String, ids: [String]) {
+        entryNotice = nil
         undoToastMessage = message
         undoIDs = ids
         toastDismissTask?.cancel()

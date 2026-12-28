@@ -8,6 +8,7 @@ struct AccountsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     let active: Bool
     @Environment(\.scenePhase) private var phase
+    @Namespace private var cards
     @State private var stacked = true
     @State private var expanded = Set<String>()
     @StateObject private var quotes = WalletQuotes()
@@ -53,7 +54,14 @@ struct AccountsView: View {
         NavigationStack {
             List {
                 Section {
-                    balances
+                    HStack(alignment:.top) {
+                        balances
+                        Spacer(minLength:0)
+                        Button { hideAmounts.toggle() } label: {
+                            Image(systemName:hideAmounts ? "eye.slash" : "eye").frame(width:44,height:44)
+                        }.buttonStyle(.borderless).accessibilityLabel(hideAmounts ? "显示金额" : "隐藏金额")
+                    }
+                    if !quotes.feedback.isEmpty { Text(quotes.feedback).font(.caption).foregroundStyle(.secondary) }
                     InvestmentLink(portfolio:portfolio,showing:$showingMarkets,quotes:quotes)
                 }
                 if family { accountSection("家庭共享账户", summaries:viewModel.sharedAccounts) }
@@ -143,32 +151,24 @@ struct AccountsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .ledgerAlert(viewModel)
             .refreshable {
-                if portfolio.items.contains(where:{ $0.kind != .other }) == true { await quotes.refresh() }
+                if portfolio.items.contains(where:{ $0.kind != .other }) == true { await quotes.refresh(manual:true) }
                 await viewModel.refreshFromCloud()
             }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { ProfileButton() }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) { hideAmounts.toggle() }
-                    } label: {
-                        Image(systemName: hideAmounts ? "eye.slash" : "eye")
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("卡片") { withAnimation(.snappy) { compact = false; stacked = false } }
-                        Button("堆叠") { withAnimation(.snappy) { expanded.removeAll(); compact = false; stacked = true } }
-                        Button("列表") { withAnimation(.snappy) { compact = true; stacked = false } }
-                    } label: { Label("账户显示方式", systemImage: "rectangle.stack") }
-                }
+                ToolbarItem(placement:.topBarLeading) { HomeScopeMenu() }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button { showAddAccount = true } label: { Label("新建账户",systemImage:"creditcard") }
                         Button { addInvestment = true } label: { Label("添加理财持仓",systemImage:"chart.line.uptrend.xyaxis") }
                         Button { showAddGoal = true } label: { Label("新建存钱目标",systemImage:"target") }
+                        Menu("账户显示方式") {
+                            Button("卡片") { compact = false; stacked = false }
+                            Button("堆叠") { expanded.removeAll(); compact = false; stacked = true }
+                            Button("列表") { compact = true; stacked = false }
+                        }
                     } label: { Image(systemName:"plus") }.accessibilityLabel("新建")
                 }
+                ToolbarItem(placement:.topBarTrailing) { ProfileButton() }
             }
             .animation(reduced ? nil : .snappy, value: stacked)
             .sensoryFeedback(.selection, trigger: stacked)
@@ -182,7 +182,8 @@ struct AccountsView: View {
                 AddAccountSheet(scope:viewModel.scope == .personal ? .private : .shared)
             }
             .navigationDestination(item: $showingAccount) { acc in
-                AccountDetails(accountID: acc.id)
+                if reduced { AccountDetails(accountID:acc.id) }
+                else { AccountDetails(accountID:acc.id).navigationTransition(.zoom(sourceID:acc.id,in:cards)) }
             }
             .sheet(isPresented: $showAddGoal) {
                 AddSavingsGoalSheet()
@@ -208,37 +209,72 @@ struct AccountsView: View {
         }
     }
 
-    private func accountSection(_ title: String, summaries: [AccountBalanceSummary]) -> some View {
-        Section(title) {
+    private func accountSection(_ title:String,summaries:[AccountBalanceSummary]) -> some View {
+        let canFold = stacked && !compact && summaries.count > 1
+        let folded = canFold && !expanded.contains(title)
+        return Section {
             if summaries.isEmpty { Text("还没有账户").foregroundStyle(.secondary) }
-            if stacked && !compact && !expanded.contains(title) && summaries.count > 1 {
-                Button {
-                    withAnimation(reduced ? nil : .spring(duration: 0.45, bounce: 0.14)) { _ = expanded.insert(title) }
-                } label: {
-                    VStack(spacing: -56) {
-                        ForEach(summaries) { item in
-                            AccountRow(summary: item, compact: false, hideAmounts: hideAmounts)
-                        }
-                    }
-                }.buttonStyle(.plain).listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets()).accessibilityHint("展开所有账户")
-            } else {
             ForEach(summaries) { item in
                 Button { showingAccount = item.account } label: {
-                    AccountRow(summary: item, compact: compact, hideAmounts: hideAmounts)
+                    if folded {
+                        stackCard(item,rows:summaries)
+                    } else {
+                        AccountRow(summary:item,compact:compact,hideAmounts:hideAmounts)
+                            .frame(maxWidth:.infinity).contentShape(Rectangle())
+                    }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).matchedTransitionSource(id:item.id,in:cards)
                 .listRowBackground(compact ? Color(.secondarySystemGroupedBackground) : Color.clear)
-                .listRowInsets(compact ? EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16)
-                                      : EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                .listRowInsets(compact ? EdgeInsets(top:14,leading:16,bottom:14,trailing:16)
+                    : folded ? EdgeInsets() : EdgeInsets(top:4,leading:0,bottom:4,trailing:0))
                 .listRowSeparator(.hidden)
+                .accessibilityHint("轻点查看，长按拖动排序")
             }
             .onMove { from, to in
-                WalletPrefs.order(summaries, source: from, destination: to)
+                WalletPrefs.order(summaries,source:from,destination:to)
                 viewModel.reload()
             }
-            }
+        } header: {
+            if canFold {
+                Button { setExpanded(folded,title:title) } label: {
+                    HStack {
+                        Text(title).foregroundStyle(.secondary)
+                        Spacer()
+                        Label(folded ? "展开" : "收起",systemImage:folded ? "chevron.down" : "chevron.up")
+                    }.frame(minHeight:44).contentShape(Rectangle())
+                }.buttonStyle(.borderless)
+                .simultaneousGesture(DragGesture(minimumDistance:18).onEnded { gesture in
+                    let d = gesture.translation
+                    if abs(d.height) > abs(d.width), abs(d.height) > 28 { setExpanded(d.height > 0,title:title) }
+                })
+            } else { Text(title) }
         }
+    }
+    private func setExpanded(_ value:Bool,title:String) {
+        withAnimation(reduced ? nil : .snappy) {
+            if value { expanded.insert(title) } else { expanded.remove(title) }
+        }
+    }
+
+    private func stackCard(_ item:AccountBalanceSummary,rows:[AccountBalanceSummary]) -> some View {
+        let index = rows.firstIndex(where:{ $0.id == item.id }) ?? 0
+        let last = index == rows.count-1
+        let account = item.account
+        return VStack(alignment:.leading,spacing:12) {
+            HStack {
+                Label(account.name,systemImage:account.brand.symbol).font(.headline)
+                Spacer(minLength:4)
+                Text(MoneyFormat.display(item.currentBalanceCents,hidden:hideAmounts))
+                    .font(.headline.monospacedDigit()).contentTransition(.numericText())
+            }.lineLimit(1).minimumScaleFactor(0.6)
+            if last { Text(account.type.displayName).font(.footnote).opacity(0.85) }
+        }.padding(.horizontal,16).padding(.vertical,17).foregroundStyle(.white)
+        .frame(maxWidth:.infinity,alignment:.leading)
+        .background(account.brand.color.gradient,in:UnevenRoundedRectangle(topLeadingRadius:18,
+            bottomLeadingRadius:last ? 18 : 0,bottomTrailingRadius:last ? 18 : 0,topTrailingRadius:18))
+        .background(alignment:.top) {
+            if index > 0 { rows[index-1].account.brand.color.frame(height:19) }
+        }.contentShape(Rectangle())
     }
 }
 

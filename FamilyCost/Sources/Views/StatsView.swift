@@ -12,6 +12,7 @@ private struct SpendingGroup: Identifiable {
 
 // Navigate by filter, not by a captured array. The last row can be deleted and restored in place.
 enum BillBreakdown: Hashable {
+    case net, income, gross, refunds, balance, family, merchant(String), budget(String), day(Date)
     case all, category(String), member(String), familyMember(String, String), large(Int)
 }
 
@@ -105,6 +106,28 @@ struct StatsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: BillBreakdown.self) { breakdown in
                 switch breakdown {
+                case .net:
+                    BillList(title:"净支出",records:displayed.filter { $0.netCost != 0 })
+                case .income:
+                    BillList(title:"收入",records:displayed.filter { $0.type == .income })
+                case .gross:
+                    BillList(title:"消费及手续费",records:displayed.filter { $0.netCost > 0 })
+                case .refunds:
+                    BillList(title:"退款",records:displayed.filter { $0.netCost < 0 })
+                case .balance:
+                    BillList(title:"结余明细",records:displayed.filter { $0.type == .income || $0.netCost != 0 })
+                case .family:
+                    BillList(title:"家庭预算明细",records:displayed.filter { $0.isFamilyBill && $0.netCost != 0 })
+                case .merchant(let name):
+                    BillList(title:name,records:displayed.filter { $0.merchant == name && $0.netCost != 0 })
+                case .day(let day):
+                    BillList(title:day.formatted(.dateTime.month().day()),records:displayed.filter {
+                        Calendar.current.isDate($0.occurredDate,inSameDayAs:day) && $0.netCost != 0
+                    })
+                case .budget(let id):
+                    BillList(title:BillCategory.find(id).name,records:displayed.filter {
+                        $0.netCost != 0 && ($0.costCategory == id || BillCategory.find($0.costCategory).groupID == id)
+                    })
                 case .large(let threshold):
                     BillList(title: "大额支出", records: displayed.filter { $0.type == .expense && $0.amountCents >= threshold * 100 })
                 case .familyMember(let id, let name):
@@ -123,11 +146,12 @@ struct StatsView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { ask = true } label: { Label("问账本", systemImage: "text.bubble") }
                 }
-                ToolbarItem(placement: .topBarLeading) { ProfileButton() }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { hideAmounts.toggle() } label: { Image(systemName: hideAmounts ? "eye.slash" : "eye") }
-                        .accessibilityLabel(hideAmounts ? "显示金额" : "隐藏金额")
+                ToolbarItem(placement:.topBarLeading) { HomeScopeMenu() }
+                ToolbarItem(placement:.principal) {
+                    if period == .month { LedgerMonthPicker(compact:true,arrows:false) }
+                    else { Text("统计").font(.headline) }
                 }
+                ToolbarItem(placement:.topBarTrailing) { ProfileButton() }
             }
             .refreshable { await viewModel.refreshFromCloud() }
         }
@@ -185,7 +209,7 @@ struct StatsView: View {
             DatePicker("选择一周内的日期", selection: $weekAnchor, displayedComponents: .date)
             Text(dateRange).font(.footnote).foregroundStyle(.secondary)
         case .month:
-            LedgerMonthPicker().frame(maxWidth: .infinity)
+            EmptyView()
         case .quarter, .year:
             let step = period == .year ? 12 : 3
             HStack {
@@ -219,6 +243,7 @@ struct StatsView: View {
         let gross = rows.reduce(0) { $0 + max(0, $1.netCost) }
         let income = rows.filter { $0.type == .income }.reduce(0) { $0 + $1.amountCents }
         return Section {
+            NavigationLink(value:BillBreakdown.net) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("净支出").font(.subheadline).foregroundStyle(.secondary)
                 Text(money(net)).font(.largeTitle.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.5)
@@ -230,12 +255,21 @@ struct StatsView: View {
                 }
             }
             .padding(.vertical, 6)
-            LabeledContent("收入", value: money(income))
-            LabeledContent("结余", value: money(income - net))
+            }
+            NavigationLink(value:BillBreakdown.income) { LabeledContent("收入", value:money(income)) }
+            NavigationLink(value:BillBreakdown.balance) { LabeledContent("结余", value: money(income - net)) }
             DisclosureGroup("收支明细") {
-                LabeledContent("消费及手续费", value: money(gross))
-                LabeledContent("退款", value: money(gross - net))
+                NavigationLink(value:BillBreakdown.gross) { LabeledContent("消费及手续费", value: money(gross)) }
+                NavigationLink(value:BillBreakdown.refunds) { LabeledContent("退款", value: money(gross - net)) }
                 NavigationLink("全部 \(rows.count) 笔", value: BillBreakdown.all)
+            }
+        } header: {
+            HStack {
+                Text(dateRange)
+                Spacer()
+                Button { hideAmounts.toggle() } label: {
+                    Image(systemName:hideAmounts ? "eye.slash" : "eye").frame(width:44,height:44)
+                }.accessibilityLabel(hideAmounts ? "显示金额" : "隐藏金额")
             }
         }
     }
@@ -291,7 +325,9 @@ struct StatsView: View {
             } label: {
                 LabeledContent("家庭月预算", value: money(viewModel.familyBudgetCents))
             }
-            LabeledContent(rest < 0 ? "超出预算" : "预算剩余", value: money(abs(rest)))
+            NavigationLink(value:BillBreakdown.family) {
+                LabeledContent(rest < 0 ? "超出预算" : "预算剩余",value:money(abs(rest)))
+            }
             if Calendar.current.isDate(Date(), equalTo: viewModel.selectedMonth, toGranularity: .month) {
                 LabeledContent("剩余日均可用", value: money(insight.dailyRemainingCents))
             }

@@ -55,7 +55,7 @@ struct BalanceSummary: View {
         VStack(alignment: .leading, spacing: 9) {
             Text(title).font(.subheadline).foregroundStyle(.secondary)
             Text(amount(assets - debt)).font(.largeTitle.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.5)
-                .contentTransition(.numericText())
+                .contentTransition(.numericText()).animation(.snappy,value:assets - debt)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 18) { Text("资产 " + amount(assets)); Text("负债 " + amount(debt)) }
                 VStack(alignment: .leading) { Text("资产 " + amount(assets)); Text("负债 " + amount(debt)) }
