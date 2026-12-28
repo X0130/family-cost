@@ -1,8 +1,49 @@
 import SwiftUI
 
+struct QuoteSample: Equatable {
+    let key: String
+    let price: Decimal
+    let units: Decimal
+    let time: Date?
+    static func capture(_ rows:[LedgerHolding],book:PriceBook,active:Bool) -> [QuoteSample] {
+        guard active else { return [] }
+        return rows.compactMap { row in
+            let item = row.item
+            guard let amount = MarketMath.number(item.units),
+                  let value = item.kind == .other ? MarketMath.number(item.manual) : book.price(item.kind) else { return nil }
+            return QuoteSample(key:row.markKey,price:value,units:amount,time:book.ticks[item.kind.rawValue]?.updatedAt)
+        }
+    }
+}
+
 @MainActor
 final class WalletQuotes: ObservableObject {
     @Published private(set) var book: PriceBook
+    @Published private(set) var marks = [String:DayMark]()
+    private let dayKey = "market_day_marks_v1"
+
+    func observe(_ rows:[LedgerHolding],scope:ViewScope,complete:Bool) {
+        let now = Date()
+        var next = marks
+        if complete {
+            let keys = Set(rows.map(\.markKey))
+            next = next.filter { key,_ in !scope.matches(family:key.hasPrefix("holding_")) || keys.contains(key) }
+        }
+        for sample in QuoteSample.capture(rows,book:book,active:true) {
+            let date = sample.time ?? now
+            guard date <= now.addingTimeInterval(60), Calendar.current.isDate(date,inSameDayAs:now) else { continue }
+            var mark = next[sample.key] ?? DayMark(price:sample.price,units:sample.units,at:date)
+            mark.record(price:sample.price,units:sample.units,at:date)
+            next[sample.key] = mark
+        }
+        guard next != marks, let data = try? JSONEncoder().encode(next) else { return }
+        UserDefaults.standard.set(data,forKey:dayKey)
+        marks = next
+    }
+    func today(_ row:LedgerHolding) -> Int? {
+        guard row.item.value(book) != nil, let mark = marks[row.markKey] else { return nil }
+        return mark.result(on:Date())
+    }
     @Published private(set) var busy = false
     @Published private(set) var lastAttempt = Date.distantPast
     @Published private(set) var warning = ""
@@ -11,6 +52,9 @@ final class WalletQuotes: ObservableObject {
     init() {
         let data = UserDefaults.standard.data(forKey:"market_cache_v1") ?? Data()
         book = (try? JSONDecoder().decode(PriceBook.self,from:data)) ?? PriceBook()
+        if let saved = UserDefaults.standard.data(forKey:dayKey) {
+            marks = (try? JSONDecoder().decode([String:DayMark].self,from:saved)) ?? [:]
+        }
     }
 
     func stale(_ kind: InvestmentKind) -> Bool {
@@ -19,7 +63,7 @@ final class WalletQuotes: ObservableObject {
         return failed.contains(kind.rawValue) || failed.contains("汇率") || Date().timeIntervalSince(tick.updatedAt) > 300 || Date().timeIntervalSince(day) > 4*86400 || lastAttempt == .distantPast
     }
     func refresh() async {
-        guard !busy, Date().timeIntervalSince(lastAttempt) >= 5 else { return }
+        guard !busy, Date().timeIntervalSince(lastAttempt) >= 30 else { return }
         busy = true
         defer { busy = false }
         var fresh = book
@@ -106,24 +150,41 @@ struct InvestmentPage: View {
         List {
             summary
             Section {
-                ticker(.gold)
-                ticker(.bitcoin)
-                if let fx = book.fx {
-                    Text("美元兑人民币 \(NSDecimalNumber(decimal:fx.rate).stringValue) · \(fx.date)")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                if !warning.isEmpty { Text(warning).font(.caption).foregroundStyle(.orange) }
-                Toggle("账户页每分钟刷新行情",isOn:$auto).tint(.teal)
-            } header: { Text("参考行情") } footer: {
-                Text("国际金价按金衡盎司换算，不含工费和回收差价。Gold API 美元报价按 Frankfurter 参考汇率折算，汇率非实时。休市或延迟时保留上次价格。")
-            }
-            Section {
-                Button { adding = true } label: { Label("添加持仓",systemImage:"plus.circle.fill") }
                 if portfolio.incomplete { Text("部分持仓读取失败，未计入估值。").foregroundStyle(.orange) }
                 ForEach(portfolio.rows) { row in position(row) }
-                if hidden { Text("显示金额后可编辑已有持仓。").font(.caption).foregroundStyle(.secondary) }
-            } header: { Text(model.scope.rawValue + "持仓") } footer: {
-                Text(visibility + "估值计入对应账本净资产，不产生收支。请勿在现金账户重复登记。")
+                Button { adding = true } label: { Label("添加持仓",systemImage:"plus.circle.fill").frame(minHeight:36) }
+                if hidden { Text("显示金额后可编辑持仓。").font(.caption).foregroundStyle(.secondary) }
+            } header: { Text(model.scope.rawValue + "持仓") }
+            Section {
+                DisclosureGroup {
+                    ticker(.gold)
+                    ticker(.bitcoin)
+                    if let fx = book.fx {
+                        LabeledContent("美元兑人民币",value:NSDecimalNumber(decimal:fx.rate).stringValue + " · " + fx.date)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Toggle("账户页每分钟刷新",isOn:$auto).tint(.teal)
+                    Text("国际金价按金衡盎司换算，不含工费与回收差价。Gold API 报价按 Frankfurter 参考汇率折算，汇率非实时。")
+                        .font(.caption).foregroundStyle(.secondary)
+                } label: { Label("参考行情",systemImage:"chart.xyaxis.line") }
+                DisclosureGroup("盈亏与估值说明") {
+                    Text("按本机记录的人民币单价变化估算，优先与昨天最后一次报价比较。没有昨天报价时，从今天第一次报价开始。调整数量本身不产生收益，之后按新数量计算。仅统计仍持有的项目，不含已卖出收益。")
+                    if !hidden {
+                        ForEach(portfolio.rows) { row in
+                            if let mark = quotes.marks[row.markKey], Calendar.current.isDateInToday(mark.observed) {
+                                LabeledContent(row.item.title,value:mark.anchor.formatted(.dateTime.month().day().hour().minute()))
+                            }
+                        }
+                    }
+                    Text(visibility + "各设备采样时间可能不同，估值不产生收支。")
+                    if !hidden {
+                        ForEach(portfolio.rows.filter { $0.item.kind == .other }) { row in
+                            if let value = row.item.value(book), let cost = row.item.cost {
+                                LabeledContent(row.item.title + " · 持有盈亏",value:money(value-cost,signed:true))
+                            }
+                        }
+                    }
+                }.font(.subheadline)
             }
         }
         .contentMargins(.bottom,90,for:.scrollContent)
@@ -148,27 +209,57 @@ struct InvestmentPage: View {
             }
         }
     }
+    private var todayTotal: Int? {
+        guard !portfolio.incomplete, !items.isEmpty else { return nil }
+        var sum = 0
+        for row in portfolio.rows {
+            guard let value = quotes.today(row) else { return nil }
+            let result = sum.addingReportingOverflow(value)
+            guard !result.overflow && result.partialValue != Int.min else { return nil }
+            sum = result.partialValue
+        }
+        return sum
+    }
+
+    private func gain(_ cents:Int?) -> some View {
+        let value = cents ?? 0
+        let color: Color = hidden || value == 0 ? .secondary : (value > 0 ? .red : .green)
+        return Text(hidden ? "¥****" : cents == nil ? "—" : money(value,signed:true))
+            .font(.subheadline.weight(.semibold).monospacedDigit())
+            .foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.65)
+            .contentTransition(.numericText())
+    }
     private var summary: some View {
         let total = portfolio.incomplete ? nil : book.total(items)
-        let cost = items.reduce(0) { $0 + ($1.cost ?? 0) }
         let delayed = items.contains { $0.kind != .other && stale($0.kind) }
+        let day = todayTotal
         return Section {
-            VStack(alignment:.leading,spacing:9) {
-                Text(delayed ? "持仓估值 · 含缓存或延迟报价" : "持仓估值（人民币）").font(.subheadline).foregroundStyle(.secondary)
-                Text(items.isEmpty ? "暂无持仓" : money(total)).font(.largeTitle.bold()).monospacedDigit().minimumScaleFactor(0.55).lineLimit(1)
+            VStack(alignment:.leading,spacing:10) {
+                HStack {
+                    Text("持仓总市值").font(.subheadline)
+                    Spacer()
+                    if busy { ProgressView().controlSize(.small) }
+                    else if delayed { Label("缓存或延迟",systemImage:"clock").font(.caption).foregroundStyle(.orange) }
+                }.foregroundStyle(.secondary)
+                Text(items.isEmpty ? "暂无持仓" : money(total))
+                    .font(.largeTitle.bold().monospacedDigit()).minimumScaleFactor(0.5).lineLimit(1)
                     .contentTransition(.numericText())
                 if !items.isEmpty {
-                    LabeledContent("持仓总成本",value:money(cost))
-                    if let total {
-                        LabeledContent("浮动盈亏",value:money(total-cost,signed:true))
-                        if !hidden && cost > 0 {
-                            LabeledContent("收益率",value:String(format:"%+.2f%%",Double(total-cost)*100/Double(cost)))
-                        }
-                    } else { Text("有持仓缺少报价，暂不合计市值和盈亏。").font(.caption) }
+                    HStack {
+                        Text("今日盈亏 · 估算").font(.subheadline).foregroundStyle(.secondary)
+                        Spacer()
+                        gain(day)
+                    }
+                    if !hidden && day == nil {
+                        Text(total == nil ? "部分持仓缺少报价，暂不合计。" : "等待可比较的今日报价，单项盈亏见下方。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
-            }.padding(.vertical,6)
+                if !warning.isEmpty { Text(warning).font(.caption).foregroundStyle(.orange) }
+            }.padding(.vertical,8)
         }
     }
+
     private func ticker(_ kind: InvestmentKind) -> some View {
         VStack(alignment:.leading,spacing:5) {
             HStack {
@@ -192,21 +283,28 @@ struct InvestmentPage: View {
         let item = row.item
         let value = item.value(book)
         return Button { editing = row } label: {
-            VStack(spacing:6) {
-                HStack {
-                    Text(hidden ? item.kind.label : item.title).font(.headline)
-                    if model.scope == .all { Text(row.shared ? "家庭" : "我的").font(.caption).foregroundStyle(.secondary) }
-                    Spacer()
-                    Text(money(value)).monospacedDigit()
+            HStack(spacing:12) {
+                let symbol = item.kind == .gold ? "square.stack.3d.up.fill" : item.kind == .bitcoin ? "bitcoinsign.circle.fill" : "chart.bar.fill"
+                let tint: Color = item.kind == .gold ? .yellow : item.kind == .bitcoin ? .orange : .teal
+                Image(systemName:symbol).font(.title3).foregroundStyle(tint)
+                    .frame(width:40,height:40).background(tint.opacity(0.12),in:Circle())
+                VStack(alignment:.leading,spacing:5) {
+                    HStack(spacing:5) {
+                        Text(hidden ? item.kind.label : item.title).font(.headline).lineLimit(1)
+                        if model.scope == .all { Text(row.shared ? "家庭" : "我的").font(.caption2).foregroundStyle(.secondary) }
+                    }
+                    Text(hidden ? "••••" : item.units + " " + item.kind.unit).font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.65)
                 }
-                if !hidden {
-                    HStack {
-                        Text(item.kind.label + " · " + item.units + " " + item.kind.unit)
-                        Spacer()
-                        if let value, let cost = item.cost { Text(money(value-cost,signed:true)).monospacedDigit() }
-                    }.font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength:3)
+                VStack(alignment:.trailing,spacing:5) {
+                    Text(money(value)).font(.headline.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
+                    HStack(spacing:4) {
+                        Text("今日").font(.caption).foregroundStyle(.secondary)
+                        gain(quotes.today(row))
+                    }
                 }
-            }.padding(.vertical,3)
+            }.contentShape(Rectangle()).padding(.vertical,7)
         }.buttonStyle(.plain).disabled(hidden)
         .swipeActions(allowsFullSwipe:false) {
             if !hidden {
@@ -235,11 +333,11 @@ struct HoldingEditor: View {
         original?.shared ?? (model.scope == .family || (model.scope == .all && chooseFamily))
     }
     private var hint: String? {
-        if draft.name.count > 30 { return "名称请控制在 30 个字内" }
+        if draft.kind == .other && draft.name.count > 30 { return "名称请控制在 30 个字内" }
         if draft.kind == .other && draft.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { return "请输入产品名称" }
         if MarketMath.number(draft.units) == nil { return "请输入大于零的数量，最多 8 位小数" }
-        if draft.cost == nil { return "请输入人民币总成本，最多两位小数" }
-        if !draft.valid { return "请核对数量和当前单价" }
+        if draft.kind == .other && draft.cost == nil { return "请输入人民币总成本，最多两位小数" }
+        if draft.kind == .other && !draft.valid { return "请核对数量和当前单价" }
         return nil
     }
     var body: some View {
@@ -255,16 +353,26 @@ struct HoldingEditor: View {
                         LabeledContent("账本",value:shared ? "家庭" : "我的")
                     }
                 } footer: {
-                    Text(shared ? "保存后，家人可以查看和修改名称、数量和成本。" : "这笔持仓仅保存在本机。")
+                    Text(shared ? "家庭成员可以查看和修改这笔持仓。" : "这笔持仓仅保存在本机。")
                 }
                 Section {
                     Picker("品种",selection:$draft.kind) {
                         ForEach(InvestmentKind.allCases,id:\.self) { kind in Text(kind.label).tag(kind) }
                     }.pickerStyle(.segmented)
-                    TextField(draft.kind == .other ? "产品名称（必填）" : "账户名称（选填）",text:$draft.name)
+                    .onChange(of:draft.kind) {
+                        if draft.kind != .other {
+                            let same = original?.item.kind == draft.kind
+                            draft.basis = same ? (original?.item.basis ?? "") : ""
+                            draft.name = same ? (original?.item.name ?? "") : ""
+                            draft.manual = ""
+                        }
+                    }
+                    if draft.kind == .other { TextField("产品名称",text:$draft.name) }
                     field("数量（\(draft.kind.unit)）",$draft.units)
-                    field("总成本（元）",$draft.basis)
-                    if draft.kind == .other { field("当前单价（元）",$draft.manual) }
+                    if draft.kind == .other {
+                        field("当前单价（元）",$draft.manual)
+                        field("总成本（元）",$draft.basis)
+                    }
                 } footer: {
                     if let hint { Text(hint) }
                     else { Text("保存后计入净资产，不会从现金账户自动扣款。") }

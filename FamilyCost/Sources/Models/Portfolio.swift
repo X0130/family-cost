@@ -24,8 +24,10 @@ struct Holding: Identifiable, Codable, Equatable {
     var cost: Int? { MoneyFormat.parse(basis.replacingOccurrences(of:",",with:".")) }
     var title: String { name.isEmpty ? kind.label : name }
     var valid: Bool {
-        guard MarketMath.number(units) != nil, cost != nil, name.count <= 30 else { return false }
-        return kind != .other || (!name.isEmpty && value(PriceBook()) != nil)
+        guard MarketMath.number(units) != nil, name.count <= 30 else { return false }
+        if kind != .other { return basis.isEmpty || cost != nil }
+        guard cost != nil else { return false }
+        return !name.isEmpty && value(PriceBook()) != nil
     }
 }
 
@@ -88,6 +90,7 @@ struct LedgerHolding: Identifiable {
     let item: Holding
     let shared: Bool
     var id: String { (shared ? "holding_" : "local_") + item.id.uuidString }
+    var markKey: String { id + "_" + item.kind.rawValue }
 }
 
 // Shared positions use the existing family asset collection. Its opaque JSON field

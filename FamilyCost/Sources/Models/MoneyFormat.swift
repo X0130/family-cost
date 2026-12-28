@@ -122,3 +122,42 @@ struct HoldingTotals {
         }
     }
 }
+
+// Per-position reference in local calendar time. A change in units is not a profit.
+struct DayMark: Codable, Equatable {
+    var price: Decimal
+    var units: Decimal
+    var observed: Date
+    var anchor: Date
+    var change: Decimal = 0
+
+    init(price: Decimal, units: Decimal, at date: Date) {
+        self.price = price
+        self.units = units
+        observed = date
+        anchor = date
+    }
+
+    mutating func record(price next: Decimal, units amount: Decimal, at date: Date, calendar: Calendar = .current) {
+        guard date >= observed, next > 0, amount > 0 else { return }
+        if !calendar.isDate(date, inSameDayAs:observed) {
+            guard let yesterday = calendar.date(byAdding:.day,value:-1,to:date),
+                  calendar.isDate(yesterday,inSameDayAs:observed) else {
+                self = DayMark(price:next,units:amount,at:date)
+                return
+            }
+            anchor = observed
+            change = 0
+        }
+        change += (next - price) * units
+        price = next
+        units = amount
+        observed = date
+    }
+
+    func result(on day:Date, calendar:Calendar = .current) -> Int? {
+        guard observed > anchor, calendar.isDate(observed,inSameDayAs:day),
+              let amount = MarketMath.cents(change < 0 ? -change : change) else { return nil }
+        return change < 0 ? -amount : amount
+    }
+}

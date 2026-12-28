@@ -135,9 +135,6 @@ struct AccountsView: View {
                             }
                         }
                     }
-                if family {
-                    NavigationLink { Wishes() } label: { Label("家庭心愿清单",systemImage:"heart.text.square") }
-                }
             }
             .listSectionSpacing(14)
             .contentMargins(.bottom,96,for:.scrollContent)
@@ -197,6 +194,10 @@ struct AccountsView: View {
                     .presentationDetents([.medium,.large])
                     .presentationDragIndicator(.visible)
             }
+        }
+        .onChange(of:QuoteSample.capture(portfolio.rows,book:quotes.book,active:active && phase == .active),initial:true) {
+            guard active && phase == .active else { return }
+            quotes.observe(portfolio.rows,scope:viewModel.scope,complete:!portfolio.incomplete)
         }
         .task(id:trackQuotes) {
             guard trackQuotes else { return }

@@ -3,6 +3,21 @@ import Foundation
 @main
 struct EntrySelfVerify {
     static func main() throws {
+        var local = Calendar(identifier:.gregorian)
+        local.timeZone = TimeZone(secondsFromGMT:28800)!
+        let evening = local.date(from:DateComponents(year:2026,month:12,day:28,hour:23,minute:59))!
+        let morning = evening.addingTimeInterval(120)
+        var mark = DayMark(price:600,units:10,at:evening)
+        precondition(mark.result(on:evening,calendar:local) == nil)
+        mark.record(price:610,units:10,at:morning,calendar:local)
+        precondition(mark.result(on:morning,calendar:local) == 10000)
+        mark.record(price:610,units:12,at:morning,calendar:local)
+        precondition(mark.result(on:morning,calendar:local) == 10000)
+        mark.record(price:600,units:12,at:morning.addingTimeInterval(60),calendar:local)
+        precondition(mark.result(on:morning,calendar:local) == -2000)
+        precondition(mark.result(on:morning.addingTimeInterval(86400),calendar:local) == nil)
+        mark.record(price:650,units:12,at:morning.addingTimeInterval(172800),calendar:local)
+        precondition(mark.result(on:morning.addingTimeInterval(172800),calendar:local) == nil)
         let totals = HoldingTotals([700000, nil, 4320987])
         precondition(totals.included == 5020987 && totals.missing)
         precondition(HoldingTotals([]).included == 0 && !HoldingTotals([]).missing)
