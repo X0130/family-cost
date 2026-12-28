@@ -7,8 +7,12 @@ private enum ReportPeriod: String, CaseIterable {
 
 private struct SpendingGroup: Identifiable {
     let id: String
-    let records: [TransactionRecord]
     let net: Int
+}
+
+// Navigate by filter, not by a captured array. The last row can be deleted and restored in place.
+private enum BillBreakdown: Hashable {
+    case all, category(String), member(String)
 }
 
 struct StatsView: View {
@@ -70,7 +74,7 @@ struct StatsView: View {
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 3, trailing: 0))
 
-                overview
+                overview.modifier(TabSwipeArea())
                 if period == .month && renderedRange == rangeID && !hideAmounts && !trend.isEmpty {
                     Section("近六个月净支出") {
                         MonthlyChart(values: trend, selection: $selected)
@@ -101,6 +105,17 @@ struct StatsView: View {
             .contentMargins(.top, 6, for: .scrollContent)
             .navigationTitle("统计")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: BillBreakdown.self) { breakdown in
+                switch breakdown {
+                case .all:
+                    BillList(title: "收支明细", records: displayed)
+                case .category(let id):
+                    BillList(title: BillCategory.find(id).name,
+                             records: displayed.filter { $0.netCost != 0 && $0.costCategory == id })
+                case .member(let name):
+                    BillList(title: name, records: displayed.filter { $0.netCost != 0 && $0.paidByName == name })
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { hideAmounts.toggle() } label: { Image(systemName: hideAmounts ? "eye.slash" : "eye") }
@@ -108,8 +123,8 @@ struct StatsView: View {
                 }
             }
             .refreshable { await viewModel.refreshFromCloud() }
-            .task(id: queryID) { await refreshReport() }
         }
+        .task(id: queryID) { await refreshReport() }
     }
 
     @ViewBuilder private var periodControls: some View {
@@ -171,7 +186,7 @@ struct StatsView: View {
             DisclosureGroup("收支明细") {
                 LabeledContent("消费及手续费", value: money(gross))
                 LabeledContent("退款", value: money(gross - net))
-                NavigationLink("全部 \(rows.count) 笔") { BillList(title: "收支明细", records: rows) }
+                NavigationLink("全部 \(rows.count) 笔", value: BillBreakdown.all)
             }
         }
     }
@@ -179,7 +194,7 @@ struct StatsView: View {
     private func grouped(by key: KeyPath<TransactionRecord, String>) -> [SpendingGroup] {
         let items = Dictionary(grouping: displayed.filter { $0.netCost != 0 }, by: { $0[keyPath: key] })
         return items.map { id, rows in
-            SpendingGroup(id: id, records: rows, net: rows.reduce(0) { $0 + $1.netCost })
+            SpendingGroup(id: id, net: rows.reduce(0) { $0 + $1.netCost })
         }.sorted { $0.net > $1.net }
     }
 
@@ -190,7 +205,7 @@ struct StatsView: View {
             if groups.isEmpty { Text("这段时间暂无支出").foregroundStyle(.secondary) }
             ForEach(groups) { group in
                 let category = BillCategory.find(group.id)
-                NavigationLink { BillList(title: category.name, records: group.records) } label: {
+                NavigationLink(value: BillBreakdown.category(group.id)) {
                     VStack(spacing: 8) {
                         HStack {
                             Label(category.name, systemImage: category.symbol)
@@ -211,7 +226,7 @@ struct StatsView: View {
         return Section("成员支出") {
             if groups.isEmpty { Text("暂无成员支出").foregroundStyle(.secondary) }
             ForEach(groups) { group in
-                NavigationLink { BillList(title: group.id, records: group.records) } label: {
+                NavigationLink(value: BillBreakdown.member(group.id)) {
                     LabeledContent(group.id, value: money(group.net))
                 }
             }

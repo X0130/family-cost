@@ -145,6 +145,8 @@ struct LedgerHomeView: View {
         return List {
             Section {
                 summary(rows)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .modifier(TabSwipeArea())
             }
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
@@ -244,12 +246,7 @@ struct LedgerHomeView: View {
         Button { detail = tx } label: { TransactionRow(tx: tx) }
             .buttonStyle(.plain)
             .swipeActions(edge: .leading, allowsFullSwipe: false) { moveButton(tx) }
-            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                Button(role: .destructive) { viewModel.deleteTransaction(tx) } label: {
-                    Label("删除", systemImage: "trash")
-                }
-                Button { editing = tx } label: { Label("编辑", systemImage: "pencil") }.tint(.indigo)
-            }
+            .billSwipeActions(tx, editing: $editing, model: viewModel)
             .contextMenu {
                 Button { editing = tx } label: { Label("编辑", systemImage: "pencil") }
                 moveButton(tx)
@@ -339,6 +336,7 @@ private struct PendingReviewSheet: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("fc_hide_amounts") private var hideAmounts = false
     @State private var moveCandidate: TransactionRecord?
+    @State private var editing: TransactionRecord?
     @State private var reviews = 0
     @State private var sources: [String:String] = [:]
     @State private var targets: [String:String] = [:]
@@ -411,10 +409,13 @@ private struct PendingReviewSheet: View {
                             }
                         }
                         .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                        .billSwipeActions(tx, editing: $editing, model: viewModel)
                     }
                 }
             }
             .sensoryFeedback(.success, trigger: reviews)
+            .sheet(item: $editing) { EditTransactionSheet(tx: $0) }
             .ledgerMoveDialog($moveCandidate)
             .safeAreaInset(edge: .bottom) {
                 if let message = viewModel.undoToastMessage { UndoBanner(message: message).padding(.horizontal) }

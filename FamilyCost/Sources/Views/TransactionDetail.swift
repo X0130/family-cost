@@ -1,5 +1,19 @@
 import SwiftUI
 
+extension View {
+    @MainActor
+    func billSwipeActions(_ tx: TransactionRecord, editing: Binding<TransactionRecord?>,
+                          model: AppViewModel) -> some View {
+        // The first trailing action is the outermost button. A long swipe must never delete.
+        swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button("删除", role: .destructive) { model.deleteTransaction(tx) }
+                .tint(.red)
+            Button("编辑") { editing.wrappedValue = tx }
+                .tint(.blue)
+        }
+    }
+}
+
 struct TransactionDetail: View {
     @EnvironmentObject private var model: AppViewModel
     @Environment(\.dismiss) private var dismiss
@@ -193,9 +207,11 @@ struct EditTransactionSheet: View {
 }
 
 struct BillList: View {
+    @EnvironmentObject private var model: AppViewModel
     let title: String
     let records: [TransactionRecord]
     @State private var detail: TransactionRecord?
+    @State private var editing: TransactionRecord?
 
     var body: some View {
         List(records) { tx in
@@ -205,11 +221,19 @@ struct BillList: View {
                     Text(tx.occurredDate.formatted(date: .abbreviated, time: .shortened))
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .billSwipeActions(tx, editing: $editing, model: model)
+        }
+        .overlay {
+            if records.isEmpty {
+                ContentUnavailableView("暂无符合条件的账单", systemImage: "receipt")
+            }
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $detail) { TransactionDetail(tx: $0) }
+        .sheet(item: $editing) { EditTransactionSheet(tx: $0) }
     }
 }

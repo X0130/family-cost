@@ -7,6 +7,30 @@ enum AppTab: Int, CaseIterable, Hashable {
     case my = 3
 }
 
+private extension EnvironmentValues {
+    @Entry var appTabSelection: Binding<AppTab>? = nil
+}
+
+// Only attach this to surfaces without bill rows. Native list actions own horizontal drags on bills.
+struct TabSwipeArea: ViewModifier {
+    @Environment(\.appTabSelection) private var selection
+    @Environment(\.layoutDirection) private var direction
+
+    func body(content: Content) -> some View {
+        content.simultaneousGesture(
+            DragGesture(minimumDistance: 24).onEnded { drag in
+                let offset = drag.translation
+                guard let selection, abs(offset.width) > 56,
+                      abs(offset.width) > 2 * abs(offset.height) else { return }
+                let forward = (offset.width < 0) == (direction == .leftToRight)
+                if let next = AppTab(rawValue: selection.wrappedValue.rawValue + (forward ? 1 : -1)) {
+                    selection.wrappedValue = next
+                }
+            }
+        )
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Namespace private var tabNS
@@ -20,18 +44,21 @@ struct ContentView: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             LedgerHomeView()
+                .toolbar(.hidden, for: .tabBar)
                 .tag(AppTab.bills)
 
             AccountsView()
+                .toolbar(.hidden, for: .tabBar)
                 .tag(AppTab.accounts)
 
             StatsView()
+                .toolbar(.hidden, for: .tabBar)
                 .tag(AppTab.stats)
 
             AutomationGuideView()
+                .toolbar(.hidden, for: .tabBar)
                 .tag(AppTab.my)
         }
-        .tabViewStyle(.page(indexDisplayMode: .never))
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 6) {
                 if let message = viewModel.undoToastMessage {
@@ -42,6 +69,7 @@ struct ContentView: View {
             .padding(.horizontal, 14)
             .padding(.bottom, 4)
         }
+        .environment(\.appTabSelection, $selectedTab)
         .ledgerAlert(viewModel)
         .tint(accentColor)
         .sheet(isPresented: $showQuickAdd) {
@@ -67,6 +95,7 @@ struct ContentView: View {
             }
             .padding(5)
             .modifier(NavigationMaterial())
+            .modifier(TabSwipeArea())
             .animation(.snappy(duration: 0.25), value: selectedTab)
 
             Button {

@@ -111,6 +111,7 @@ struct AccountsView: View {
                 }
             }
             .listSectionSpacing(16)
+            .modifier(TabSwipeArea())
             .navigationTitle("账户")
             .navigationBarTitleDisplayMode(.inline)
             .ledgerAlert(viewModel)
@@ -219,6 +220,7 @@ private struct AccountDetails: View {
     @State private var edit = false
     @State private var selection: String?
     @State private var detail: TransactionRecord?
+    @State private var editingBill: TransactionRecord?
 
     private var summary: AccountBalanceSummary? { model.accountSummaries.first { $0.id == accountID } }
 
@@ -268,8 +270,10 @@ private struct AccountDetails: View {
                                 }
                                 .font(.caption).foregroundStyle(.secondary)
                             }
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .billSwipeActions(tx, editing: $editingBill, model: model)
                     }
                 }
             }
@@ -283,6 +287,7 @@ private struct AccountDetails: View {
             if let summary { EditAccountSheet(account: summary.account) }
         }
         .sheet(item: $detail) { TransactionDetail(tx: $0) }
+        .sheet(item: $editingBill) { EditTransactionSheet(tx: $0) }
         .task(id: model.dataRevision) {
             do {
                 let id = accountID

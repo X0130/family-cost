@@ -127,6 +127,7 @@ struct AutomationGuideView: View {
                     }
                 }
             }
+            .modifier(TabSwipeArea())
             .navigationTitle("我的")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showShortcutWizard) {
