@@ -16,6 +16,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Select installed Xcode 26 for native glass
+        run: |
+          XCODE=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' -type d | sort -V | tail -n 1)
+          if [ -n "$XCODE" ]; then
+            echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
+          fi
+
       - name: Install Prebuilt XcodeGen
         run: |
           curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o /tmp/xcodegen.zip
