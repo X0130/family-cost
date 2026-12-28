@@ -55,12 +55,12 @@ struct AutomationGuideView: View {
     var body: some View {
         NavigationStack {
             List {
-                FamilyHeader()
+                if viewModel.scope != .personal { FamilyHeader() }
                 NavigationLink { SafetyCenter() } label: { Label("数据安全中心",systemImage:"checkmark.shield") }
                 NavigationLink { CategoryStudio() } label: { Label("分类与预算",systemImage:"square.grid.2x2") }
-                NavigationLink { FamilyActivity() } label: { Label("家庭动态与周报",systemImage:"person.2") }
+                if viewModel.scope != .personal { NavigationLink { FamilyActivity() } label: { Label("家庭动态与周报",systemImage:"person.2") } }
                 NavigationLink { HomePreferences() } label: { Label("外观与偏好", systemImage: "paintpalette") }
-                // 1. Clean 1-row Cloud Sync Summary (sensitive URL/Key/Code tucked inside CloudSyncSettingsView)
+                if viewModel.scope != .personal {
                 Section {
                     NavigationLink {
                         CloudSyncSettingsView()
@@ -101,10 +101,11 @@ struct AutomationGuideView: View {
                     }
                     .tint(.teal)
                 } header: {
-                    Text("我的家庭")
+                    Text("家庭同步")
+                }
                 }
 
-                Section("自动记账") {
+                DisclosureGroup("自动记账") {
                     Button { showShortcutWizard = true } label: {
                         Label("安装与设置快捷指令", systemImage: "wand.and.stars")
                     }
@@ -117,9 +118,11 @@ struct AutomationGuideView: View {
                 }
 
                 Section("偏好设置") {
+                    if viewModel.scope == .all {
                     Picker("从「全部」记账时默认使用", selection: $defaultLedger) {
                         Text("家庭").tag("family")
                         Text("个人").tag("personal")
+                    }
                     }
                     NavigationLink { privacySettings } label: {
                         Label("隐私与提醒", systemImage: "lock.shield")
@@ -128,14 +131,14 @@ struct AutomationGuideView: View {
                         Label("商户规则", systemImage: "tag")
                     }
                 }
-                Section("数据管理") {
+                DisclosureGroup("数据管理") {
                     NavigationLink { RecentlyDeleted() } label: { Label("最近删除", systemImage: "trash") }
                     NavigationLink { dataManagement } label: {
                         Label("导入、备份与恢复", systemImage: "externaldrive")
                     }
                 }
             }
-            .navigationTitle("我的")
+            .navigationTitle("设置")
             .ledgerAlert(viewModel)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             .navigationBarTitleDisplayMode(.inline)
@@ -248,16 +251,19 @@ struct AutomationGuideView: View {
         .navigationTitle("隐私与提醒")
     }
 
+    private var filteredRules: [MerchantRule] {
+        viewModel.merchantRules.filter { viewModel.scope.matches(family:$0.defaultLedgerId == DatabaseManager.familyLedgerID) }
+    }
     private var rulesList: some View {
         List {
             // 5. Local Merchant Rules
-            Section("已记住的商户规则（\(viewModel.merchantRules.count) 条）") {
-                if viewModel.merchantRules.isEmpty {
+            Section("已记住的商户规则（\(filteredRules.count) 条）") {
+                if filteredRules.isEmpty {
                     Text("编辑支出时，开启「记住这个商户的分类和账本」即可添加规则。")
                         .font(.caption)
                         .foregroundStyle(Color.secondary)
                 } else {
-                    ForEach(viewModel.merchantRules) { rule in
+                    ForEach(filteredRules) { rule in
                         HStack {
                             Text(rule.merchantKey)
                             Spacer()

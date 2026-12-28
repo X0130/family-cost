@@ -540,13 +540,13 @@ final class DatabaseManager {
     }
 
     /// Cross-month aggregation of all family/personal bills carrying an event tag (e.g. 房子装修, 国庆旅游).
-    func fetchEventTagSummaries() throws -> [EventTagSummary] {
+    func fetchEventTagSummaries(scope: ViewScope = .all) throws -> [EventTagSummary] {
         try dbPool.read { db in
             let txs = try TransactionRecord
                 .filter(Column("is_deleted") == false && Column("event_tag") != "")
                 .filter(Column("duplicate_of") == nil && Column("unresolved_transfer") == false)
                 .fetchAll(db)
-            let grouped = Dictionary(grouping: txs, by: \.eventTag)
+            let grouped = Dictionary(grouping: txs.filter { scope.matches(family:$0.isFamilyBill) }, by: \.eventTag)
             return grouped.map { tag, list in
                 return EventTagSummary(tag: tag, totalExpenseCents: list.reduce(0) { $0 + $1.netCost }, count: list.count)
             }

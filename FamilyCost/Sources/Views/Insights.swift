@@ -19,9 +19,11 @@ struct AskLedger: View {
     var body: some View {
         NavigationStack {
             List {
+                if model.scope == .all {
                 Picker("范围", selection: $scope) {
                     ForEach(ViewScope.allCases) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented)
+                }
                 Section {
                     TextField("问一笔消费或收支", text: $input, axis: .vertical).lineLimit(1...3)
                     HStack {

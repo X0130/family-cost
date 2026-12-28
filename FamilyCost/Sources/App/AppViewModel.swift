@@ -23,7 +23,19 @@ final class AppViewModel: ObservableObject {
         return NSDecimalNumber(decimal: Decimal(amount) * 100).rounding(accordingToBehavior:
             NSDecimalNumberHandler(roundingMode: .plain, scale: 0, raiseOnExactness: false, raiseOnOverflow: false, raiseOnUnderflow: false, raiseOnDivideByZero: false)).intValue
     }
-    @Published var scope: ViewScope = .all
+    @Published var scope: ViewScope = .all {
+        didSet {
+            guard scope != oldValue else { return }
+            UserDefaults.standard.set(scope.rawValue,forKey:"fc15_active_ledger")
+            fetchTags()
+        }
+    }
+    var visibleAccounts: [AccountBalanceSummary] {
+        accountSummaries.filter { scope.includes($0.account.scope) }
+    }
+    private func fetchTags() {
+        eventTagSummaries = (try? DatabaseManager.shared.fetchEventTagSummaries(scope:scope)) ?? []
+    }
     @Published var selectedMonth: Date = Date()
     @Published private(set) var dataRevision = 0
     @Published var allMonthTransactions: [TransactionRecord] = []
@@ -58,6 +70,7 @@ final class AppViewModel: ObservableObject {
 
     init() {
         if UserDefaults.standard.bool(forKey:"fc15_localOnly") { scope = .personal }
+        else if let last = UserDefaults.standard.string(forKey:"fc15_active_ledger"), let saved = ViewScope(rawValue:last) { scope = saved }
         NotificationCenter.default.publisher(for: .familyCostDataDidChange)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -266,7 +279,7 @@ final class AppViewModel: ObservableObject {
         merchantRules = try db.fetchAllMerchantRules()
         recurringItems = try db.fetchRecurringItems()
         savingsGoals = try db.fetchSavingsGoals()
-        eventTagSummaries = try db.fetchEventTagSummaries()
+        eventTagSummaries = try db.fetchEventTagSummaries(scope:scope)
         allPendingReviews = try db.fetchPendingReviewTransactions()
 
         if let prevMonth = Calendar.current.date(byAdding: .month, value: -1, to: selectedMonth) {

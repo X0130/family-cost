@@ -64,7 +64,6 @@ struct StatsView: View {
         NavigationStack {
             List {
                 Section {
-                    LedgerScopePicker()
                     Picker("时间范围", selection: $period) {
                         ForEach(ReportPeriod.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
@@ -78,51 +77,29 @@ struct StatsView: View {
                 overview.modifier(TabSwipeArea())
                 if period == .month && !hideAmounts {
                     SpendingDashboard(rows:displayed,date:viewModel.selectedMonth,scope:viewModel.scope,familyLimit:viewModel.familyBudgetCents).id(rangeID)
-                    LocalChecks(date:viewModel.selectedMonth,scope:viewModel.scope)
-                }
-                if period == .month && renderedRange == rangeID && !hideAmounts && !trend.isEmpty {
-                    Section("近六个月净支出") {
-                        MonthlyChart(values: trend, selection: $selected)
-                        if let point = trend.first(where: { $0.id == selected }) {
-                            Button("切换到 \(point.id)") {
-                                viewModel.selectedMonth = point.date
-                                viewModel.reload()
-                                selected = nil
-                            }
-                        }
-                    }
-                }
-                if period == .year && !hideAmounts && !displayed.isEmpty {
-                    YearTrend(rows:displayed).id(rangeID)
-                    YearReview(rows: displayed, date: viewModel.selectedMonth)
-                }
-                if period == .month && !hideAmounts {
-                    SpendingReview(anchor: viewModel.selectedMonth, scope: viewModel.scope, rows: displayed)
-                        .id(rangeID)
                 }
                 categories
-                if viewModel.scope != .personal { FamilyShares(rows: displayed) }
-                if viewModel.scope == .all { members }
-                if period == .month {
-                    MonthlyReview(rows: displayed, previous: previous, currentMonth: Calendar.current.isDate(viewModel.selectedMonth, equalTo: Date(), toGranularity: .month))
-                        .id(rangeID + String(displayed.hashValue))
-                }
-                if viewModel.scope != .personal && period == .month {
-                    familyOverview
-                }
-                Section("更多") {
+                Section {
+                    NavigationLink {
+                        List { moreReports }
+                            .navigationTitle("趋势与复盘")
+                            .contentMargins(.bottom,80,for:.scrollContent)
+                    } label: { Label("趋势与复盘",systemImage:"chart.line.uptrend.xyaxis") }
+                    if viewModel.scope != .personal {
                     NavigationLink { FamilyActivity() } label: { Label("家庭动态与周报",systemImage:"person.2") }
                     NavigationLink { recurringList } label: {
                         Label("家庭固定支出与订阅", systemImage: "calendar.badge.clock")
+                    }
                     }
                     NavigationLink { eventList } label: {
                         Label("专项消费 · 跨月", systemImage: "tag")
                     }
                 }
             }
-            .listSectionSpacing(16)
+            .listSectionSpacing(14)
+            .contentMargins(.bottom,80,for:.scrollContent)
             .contentMargins(.top, 6, for: .scrollContent)
-            .navigationTitle("统计")
+            .navigationTitle(viewModel.scope.rawValue + "统计")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: BillBreakdown.self) { breakdown in
                 switch breakdown {
@@ -153,6 +130,41 @@ struct StatsView: View {
             .refreshable { await viewModel.refreshFromCloud() }
         }
         .task(id: queryID) { await refreshReport() }
+    }
+
+    @ViewBuilder private var moreReports: some View {
+                if period == .month && !hideAmounts {
+                    LocalChecks(date:viewModel.selectedMonth,scope:viewModel.scope)
+                }
+                if period == .month && renderedRange == rangeID && !hideAmounts && !trend.isEmpty {
+                    Section("近六个月净支出") {
+                        MonthlyChart(values: trend, selection: $selected)
+                        if let point = trend.first(where: { $0.id == selected }) {
+                            Button("切换到 \(point.id)") {
+                                viewModel.selectedMonth = point.date
+                                viewModel.reload()
+                                selected = nil
+                            }
+                        }
+                    }
+                }
+                if period == .year && !hideAmounts && !displayed.isEmpty {
+                    YearTrend(rows:displayed).id(rangeID)
+                    YearReview(rows: displayed, date: viewModel.selectedMonth)
+                }
+                if period == .month && !hideAmounts {
+                    SpendingReview(anchor: viewModel.selectedMonth, scope: viewModel.scope, rows: displayed)
+                        .id(rangeID)
+                }
+                if viewModel.scope != .personal { FamilyShares(rows: displayed) }
+                if viewModel.scope == .all { members }
+                if period == .month {
+                    MonthlyReview(rows: displayed, previous: previous, currentMonth: Calendar.current.isDate(viewModel.selectedMonth, equalTo: Date(), toGranularity: .month))
+                        .id(rangeID + String(displayed.hashValue))
+                }
+                if viewModel.scope != .personal && period == .month {
+                    familyOverview
+                }
     }
 
     @ViewBuilder private var periodControls: some View {
@@ -427,7 +439,7 @@ struct StatsView: View {
                 LabeledContent("\(item.tag) · \(item.count) 笔", value: money(item.totalExpenseCents))
             }
         }
-        .navigationTitle("全部账本 · 专项消费")
+        .navigationTitle(viewModel.scope.rawValue + " · 专项消费")
     }
 }
 

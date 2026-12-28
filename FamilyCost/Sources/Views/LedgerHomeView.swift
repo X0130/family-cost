@@ -149,7 +149,7 @@ struct LedgerHomeView: View {
                 QuickAddTransactionSheet(initialScope:original.isFamilyBill ? .family : .personal,template:original,linkingRefund:true,onSaved:{})
             }
             .task(id:"\(viewModel.dataRevision)-\(viewModel.scope.rawValue)") { await loadComparison() }
-            .onChange(of: viewModel.scope) { filterMemberName = "" }
+            .onChange(of: viewModel.scope) { clearFilters(); previousNet = nil; stopSelection() }
             .task(id: "\(range.rawValue)-\(viewModel.scope.rawValue)-\(viewModel.dataRevision)") {
                 guard range != .month else { history = []; loadedHistoryKey = ""; return }
                 let interval = range.interval(ending: viewModel.selectedMonth)
@@ -193,11 +193,13 @@ struct LedgerHomeView: View {
                 }
             }
             .pickerStyle(.menu)
+            if viewModel.scope != .personal {
             Picker("付款人", selection: $filterMemberName) {
                 Text("所有人").tag("")
                 ForEach(Set(source.map(\.paidByName)).sorted(), id: \.self) { Text($0).tag($0) }
             }
             .pickerStyle(.menu)
+            }
             if filtering { Button("清除筛选", action: clearFilters) }
         } label: {
             Image(systemName: filtering ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
@@ -591,11 +593,11 @@ private struct PendingReviewSheet: View {
                             if tx.unresolvedTransfer {
                                 Picker("转出", selection: Binding(get: { sources[tx.id] ?? tx.accountId ?? "" }, set: { sources[tx.id] = $0 })) {
                                     Text("请选择").tag("")
-                                    ForEach(viewModel.accountSummaries) { Text($0.account.name).tag($0.account.id) }
+                                    ForEach(viewModel.visibleAccounts) { Text($0.account.name).tag($0.account.id) }
                                 }
                                 Picker("转入", selection: Binding(get: { targets[tx.id] ?? "" }, set: { targets[tx.id] = $0 })) {
                                     Text("请选择").tag("")
-                                    ForEach(viewModel.accountSummaries) { Text($0.account.name).tag($0.account.id) }
+                                    ForEach(viewModel.visibleAccounts) { Text($0.account.name).tag($0.account.id) }
                                 }
                             }
                             HStack(spacing: 8) {

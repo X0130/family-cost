@@ -44,20 +44,23 @@ extension Account {
 struct BalanceSummary: View {
     let accounts: [AccountBalanceSummary]
     let hidden: Bool
+    let title: String
+    let investments: Int
+    let quoteNote: String
     private func amount(_ value: Int) -> String { MoneyFormat.display(value, hidden: hidden) }
 
     var body: some View {
-        let assets = accounts.reduce(0) { $0 + max(0,$1.currentBalanceCents) }
+        let assets = accounts.reduce(investments) { $0 + max(0,$1.currentBalanceCents) }
         let debt = accounts.reduce(0) { $0 + max(0,-$1.currentBalanceCents) }
         VStack(alignment: .leading, spacing: 9) {
-            Text("净资产").font(.subheadline).foregroundStyle(.secondary)
+            Text(title).font(.subheadline).foregroundStyle(.secondary)
             Text(amount(assets - debt)).font(.largeTitle.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.5)
                 .contentTransition(.numericText())
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 18) { Text("资产 " + amount(assets)); Text("负债 " + amount(debt)) }
                 VStack(alignment: .leading) { Text("资产 " + amount(assets)); Text("负债 " + amount(debt)) }
             }.font(.subheadline.monospacedDigit())
-            Text("按未归档账户计算，负余额计入负债。").font(.caption).foregroundStyle(.secondary)
+            if !hidden && !quoteNote.isEmpty { Text(quoteNote).font(.caption).foregroundStyle(.secondary) }
         }.padding(.vertical, 6)
     }
 }

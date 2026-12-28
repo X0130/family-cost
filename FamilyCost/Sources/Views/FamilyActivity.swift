@@ -6,7 +6,6 @@ struct FamilyActivity: View {
     @AppStorage("fc_hide_amounts") private var hidden = false
     @AppStorage("fc_alert_amount") private var threshold = 1000
     @AppStorage("fc15_learn") private var learn = true
-    @AppStorage("fc15_localOnly") private var personal = false
     @AppStorage("fc15_comments") private var comments = false
     @AppStorage("fc15_mask_names") private var mask = false
     @AppStorage("fc15_week") private var weekly = false
@@ -55,7 +54,6 @@ struct FamilyActivity: View {
                 }
             }
             Section("本机偏好 · 不影响其他成员") {
-                Toggle("默认打开我的账本",isOn:$personal)
                 Toggle("列表隐藏商户和备注",isOn:$mask)
                 Toggle("记住本人在详情中修改的商户分类",isOn:$learn)
                 Toggle("家人留言提醒",isOn:$comments).onChange(of:comments) {

@@ -33,6 +33,7 @@ struct TabSwipeArea: ViewModifier {
 struct ContentView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Namespace private var tabNS
+    @State private var walletVisit = 0
     @State private var selectedTab: AppTab = .bills
     @Environment(\.colorScheme) private var scheme
     @ObservedObject private var router = EntryRouter.shared
@@ -52,11 +53,13 @@ struct ContentView: View {
                 .toolbar(.hidden, for: .tabBar)
                 .tag(AppTab.bills)
 
-            AccountsView()
+            AccountsView(active:selectedTab == .accounts)
+                .id(walletVisit)
                 .toolbar(.hidden, for: .tabBar)
                 .tag(AppTab.accounts)
 
             StatsView()
+                .id(viewModel.scope)
                 .toolbar(.hidden, for: .tabBar)
                 .tag(AppTab.stats)
         }
@@ -73,6 +76,10 @@ struct ContentView: View {
         .environment(\.appTabSelection, $selectedTab)
         .ledgerAlert(viewModel)
         .tint(accentColor)
+        .onChange(of:selectedTab) { _, tab in
+            if tab != .accounts { walletVisit += 1 }
+        }
+        .onChange(of:viewModel.scope) { walletVisit += 1 }
         .onChange(of: hidden) { WidgetSnapshot.refresh() }
         .onChange(of: protected) { WidgetSnapshot.refresh() }
         .onChange(of: router.request?.id, initial: true) { deliverRequest() }
@@ -137,6 +144,7 @@ struct ContentView: View {
         let active = selectedTab == tab
         return Button {
             withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                if tab == .accounts && active { walletVisit += 1 }
                 selectedTab = tab
             }
         } label: {

@@ -60,6 +60,13 @@ enum ViewScope: String, CaseIterable, Identifiable {
     case family = "家庭"
     case personal = "我的"
 
+    func includes(_ account: AccountScope) -> Bool {
+        self == .all || (self == .family ? account == .shared : account == .private)
+    }
+    func matches(family: Bool) -> Bool {
+        self == .all || (self == .family) == family
+    }
+
     var id: String { rawValue }
 }
 

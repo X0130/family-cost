@@ -185,7 +185,7 @@ struct RecentlyDeleted: View {
             Button("恢复全部") { model.restore(ids: rows.map(\.id)) }
         }
         .task(id: model.dataRevision) {
-            do { rows = try DatabaseManager.shared.recentDeletions() }
+            do { rows = try DatabaseManager.shared.recentDeletions().filter { model.scope.matches(family:$0.isFamilyBill) } }
             catch { model.problem = error.localizedDescription }
         }
     }

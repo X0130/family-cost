@@ -3,6 +3,10 @@ import Foundation
 @main
 struct EntrySelfVerify {
     static func main() throws {
+        let totals = HoldingTotals([700000, nil, 4320987])
+        precondition(totals.included == 5020987 && totals.missing)
+        precondition(HoldingTotals([]).included == 0 && !HoldingTotals([]).missing)
+        precondition(HoldingTotals([Int.max, 3200]).included == 3200)
         let gold = MarketMath.convert(usd:Decimal(311034768) / 100000,rate:7,gold:true)
         precondition(MarketMath.cents(gold * 10) == 700000)
         let bitcoin = MarketMath.convert(usd:50000,rate:7,gold:false)

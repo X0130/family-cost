@@ -164,8 +164,8 @@ struct HomeScopeMenu: View {
             HStack(spacing:4) {
                 Image(systemName:icon(model.scope)).font(.footnote)
                 Text(model.scope.rawValue).font(.subheadline.weight(.semibold))
-                Image(systemName:"chevron.down").font(.caption2.weight(.bold))
-            }.lineLimit(1).minimumScaleFactor(0.8).frame(minHeight:40)
+                Image(systemName:"chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+            }.padding(.horizontal,5).lineLimit(1).minimumScaleFactor(0.8).frame(minHeight:44).contentShape(Capsule())
         }.accessibilityLabel("切换账本，当前" + model.scope.rawValue)
     }
 }

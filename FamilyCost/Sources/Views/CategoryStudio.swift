@@ -33,8 +33,10 @@ enum CategoryPrefs {
 }
 
 struct CategoryStudio: View {
+    @EnvironmentObject private var model: AppViewModel
     @AppStorage("fc15_revision") private var rev = 0
-    @State private var family = true
+    @State private var choice = true
+    private var family: Bool { model.scope == .all ? choice : model.scope == .family }
     @State private var income = false
     @State private var query = ""
     @State private var add = false
@@ -47,7 +49,9 @@ struct CategoryStudio: View {
         let hidden = CategoryPrefs.list("hidden")
         List {
             Picker("收支",selection:$income) { Text("支出").tag(false); Text("收入").tag(true) }.pickerStyle(.segmented)
-            Picker("常用与预算",selection:$family) { Text("家庭").tag(true); Text("我的").tag(false) }.pickerStyle(.segmented)
+            if model.scope == .all {
+                Picker("常用与预算",selection:$choice) { Text("家庭").tag(true); Text("我的").tag(false) }.pickerStyle(.segmented)
+            }
             Section {
                 ForEach(rows) { item in
                     Button { picked = item } label: {

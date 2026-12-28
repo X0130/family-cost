@@ -1,19 +1,74 @@
 import SwiftUI
 
+@MainActor
+final class WalletQuotes: ObservableObject {
+    @Published private(set) var book: PriceBook
+    @Published private(set) var busy = false
+    @Published private(set) var lastAttempt = Date.distantPast
+    @Published private(set) var warning = ""
+    @Published private(set) var failed = Set<String>()
+
+    init() {
+        let data = UserDefaults.standard.data(forKey:"market_cache_v1") ?? Data()
+        book = (try? JSONDecoder().decode(PriceBook.self,from:data)) ?? PriceBook()
+    }
+
+    func stale(_ kind: InvestmentKind) -> Bool {
+        if kind == .other { return false }
+        guard let tick = book.ticks[kind.rawValue], let day = book.fx?.day else { return true }
+        return failed.contains(kind.rawValue) || failed.contains("汇率") || Date().timeIntervalSince(tick.updatedAt) > 300 || Date().timeIntervalSince(day) > 4*86400 || lastAttempt == .distantPast
+    }
+    func refresh() async {
+        guard !busy, Date().timeIntervalSince(lastAttempt) >= 5 else { return }
+        busy = true
+        defer { busy = false }
+        var fresh = book
+        var errors = Set<String>()
+        let needsFX = fresh.fx == nil || Date().timeIntervalSince(UserDefaults.standard.object(forKey:"market_fx_checked") as? Date ?? .distantPast) > 3600
+        if needsFX {
+            do {
+                let fx = try await PriceBook.fetch("https://api.frankfurter.dev/v2/rate/USD/CNY",as:ReferenceFX.self)
+                guard fx.valid, fx.date >= (fresh.fx?.date ?? "") else { throw URLError(.cannotParseResponse) }
+                fresh.fx = fx
+            } catch { errors.insert("汇率") }
+        }
+        for kind in [InvestmentKind.gold, .bitcoin] {
+            if Task.isCancelled { return }
+            do {
+                if kind == .bitcoin { try await Task.sleep(for:.seconds(1)) }
+                let tick = try await PriceBook.fetch("https://api.gold-api.com/price/" + kind.rawValue,as:MarketTick.self)
+                guard tick.valid(for:kind,now:Date()), tick.updatedAt >= (fresh.ticks[kind.rawValue]?.updatedAt ?? .distantPast) else { throw URLError(.cannotParseResponse) }
+                fresh.ticks[kind.rawValue] = tick
+            } catch { errors.insert(kind.rawValue) }
+        }
+        guard !Task.isCancelled, let encoded = try? JSONEncoder().encode(fresh) else { return }
+        if needsFX && !errors.contains("汇率") { UserDefaults.standard.set(Date(),forKey:"market_fx_checked") }
+        UserDefaults.standard.set(encoded,forKey:"market_cache_v1")
+        book = fresh
+        lastAttempt = Date()
+        failed = errors
+        warning = errors.isEmpty ? "" : errors.sorted().joined(separator:"、") + " 更新失败，请检查网络后下拉重试。"
+    }
+}
+
 struct InvestmentLink: View {
+    @Binding var showing: Bool
+    @ObservedObject var quotes: WalletQuotes
     @AppStorage("fc15_holdings") private var data = Data()
     @AppStorage("fc_hide_amounts") private var hidden = false
     var body: some View {
-        NavigationLink { InvestmentPage() } label: {
+        NavigationLink { InvestmentPage(quotes:quotes).onAppear { showing = true }.onDisappear { showing = false } } label: {
             HStack(spacing:12) {
                 Image(systemName:"chart.line.uptrend.xyaxis").font(.title3).foregroundStyle(.teal)
                 VStack(alignment:.leading,spacing:3) {
                     Text("理财账户").font(.headline)
-                    Text("黄金 · BTC · 其他持仓").font(.caption).foregroundStyle(.secondary)
+                    if hidden || data.isEmpty { Text("黄金 · BTC · 其他持仓").font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer()
                 if !hidden, let items = try? JSONDecoder().decode([Holding].self,from:data), !items.isEmpty {
-                    Text("\(items.count) 笔").foregroundStyle(.secondary)
+                    if let amount = quotes.book.total(items) {
+                        Text(MoneyFormat.yuan(fromCents:amount)).monospacedDigit()
+                    } else { Text("待估值").foregroundStyle(.secondary) }
                 }
             }.padding(.vertical,4)
         }
@@ -21,29 +76,23 @@ struct InvestmentLink: View {
 }
 
 struct InvestmentPage: View {
-    @Environment(\.scenePhase) private var phase
+    @ObservedObject var quotes: WalletQuotes
     @AppStorage("fc_hide_amounts") private var hidden = false
     @AppStorage("fc15_holdings") private var data = Data()
-    @AppStorage("market_cache_v1") private var cache = Data()
     @AppStorage("fc15_market_auto") private var auto = true
     @State private var editing: Holding?
     @State private var removing: Holding?
-    @State private var busy = false
-    @State private var lastAttempt = Date.distantPast
-    @State private var warning = ""
-    @State private var failed = Set<String>()
     private var decoded: [Holding]? {
         data.isEmpty ? [] : (try? JSONDecoder().decode([Holding].self,from:data))
     }
     private var items: [Holding] { decoded ?? [] }
-    private var book: PriceBook { (try? JSONDecoder().decode(PriceBook.self,from:cache)) ?? PriceBook() }
+    private var book: PriceBook { quotes.book }
+    private var busy: Bool { quotes.busy }
+    private var warning: String { quotes.warning }
+    private func stale(_ kind: InvestmentKind) -> Bool { quotes.stale(kind) }
     private func money(_ cents: Int?, signed: Bool = false) -> String {
         guard let cents else { return "待估值" }
         return MoneyFormat.display(cents,hidden:hidden,signed:signed)
-    }
-    private func stale(_ kind: InvestmentKind) -> Bool {
-        guard let tick = book.ticks[kind.rawValue], let day = book.fx?.day else { return true }
-        return failed.contains(kind.rawValue) || failed.contains("汇率") || Date().timeIntervalSince(tick.updatedAt) > 300 || Date().timeIntervalSince(day) > 4*86400 || lastAttempt == .distantPast
     }
     var body: some View {
         List {
@@ -56,7 +105,7 @@ struct InvestmentPage: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if !warning.isEmpty { Text(warning).font(.caption).foregroundStyle(.orange) }
-                Toggle("页面打开时每分钟刷新",isOn:$auto).tint(.teal)
+                Toggle("账户页每分钟刷新行情",isOn:$auto).tint(.teal)
             } header: { Text("参考行情") } footer: {
                 Text("国际金价按金衡盎司换算，不含工费和回收差价。Gold API 美元报价按 Frankfurter 参考汇率折算，汇率非实时。休市或延迟时保留上次价格。")
             }
@@ -70,26 +119,19 @@ struct InvestmentPage: View {
                     if hidden { Text("点右上角眼睛显示金额后可修改持仓").font(.caption).foregroundStyle(.secondary) }
                 }
             } header: { Text("我的持仓") } footer: {
-                Text("只保存在本机，包含在本机设置快照内。不会同步给家人或导入收支，估值与现金余额分开统计。查价只请求公开品种与汇率。")
+                Text("只保存在本机，包含在本机设置快照内。估值计入个人净资产，不计入收支或家庭账本。请勿在现金账户重复登记同一笔资产。")
             }
         }
         .navigationTitle("理财账户")
         .toolbar {
             ToolbarItemGroup(placement:.topBarTrailing) {
                 Button { hidden.toggle() } label: { Image(systemName:hidden ? "eye.slash" : "eye") }.accessibilityLabel("切换金额可见性")
-                Button { Task { await refresh() } } label: {
+                Button { Task { await quotes.refresh() } } label: {
                     if busy { ProgressView() } else { Image(systemName:"arrow.clockwise") }
                 }.disabled(busy).accessibilityLabel("刷新行情")
             }
         }
-        .refreshable { await refresh() }
-        .task(id:phase == .active && auto) {
-            guard phase == .active && auto else { return }
-            while !Task.isCancelled {
-                await refresh()
-                do { try await Task.sleep(for:.seconds(60)) } catch { break }
-            }
-        }
+        .refreshable { await quotes.refresh() }
         .sheet(item:$editing) { item in
             HoldingEditor(draft:item) { changed in
                 guard var next = decoded else { return false }
@@ -168,36 +210,7 @@ struct InvestmentPage: View {
             }
         }
     }
-    @MainActor private func refresh() async {
-        guard !busy, Date().timeIntervalSince(lastAttempt) >= 5 else { return }
-        busy = true
-        defer { busy = false }
-        var fresh = book
-        var errors = Set<String>()
-        let needsFX = fresh.fx == nil || Date().timeIntervalSince(UserDefaults.standard.object(forKey:"market_fx_checked") as? Date ?? .distantPast) > 3600
-        if needsFX {
-            do {
-                let fx = try await PriceBook.fetch("https://api.frankfurter.dev/v2/rate/USD/CNY",as:ReferenceFX.self)
-                guard fx.valid, fx.date >= (fresh.fx?.date ?? "") else { throw URLError(.cannotParseResponse) }
-                fresh.fx = fx
-            } catch { errors.insert("汇率") }
-        }
-        for kind in [InvestmentKind.gold, .bitcoin] {
-            if Task.isCancelled { return }
-            do {
-                if kind == .bitcoin { try await Task.sleep(for:.seconds(1)) }
-                let tick = try await PriceBook.fetch("https://api.gold-api.com/price/" + kind.rawValue,as:MarketTick.self)
-                guard tick.valid(for:kind,now:Date()), tick.updatedAt >= (fresh.ticks[kind.rawValue]?.updatedAt ?? .distantPast) else { throw URLError(.cannotParseResponse) }
-                fresh.ticks[kind.rawValue] = tick
-            } catch { errors.insert(kind.rawValue) }
-        }
-        guard !Task.isCancelled, let encoded = try? JSONEncoder().encode(fresh) else { return }
-        if needsFX && !errors.contains("汇率") { UserDefaults.standard.set(Date(),forKey:"market_fx_checked") }
-        cache = encoded
-        lastAttempt = Date()
-        failed = errors
-        warning = errors.isEmpty ? "" : errors.sorted().joined(separator:"、") + " 更新失败，请检查网络后下拉重试。"
-    }
+
 }
 
 private struct HoldingEditor: View {

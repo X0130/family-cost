@@ -22,6 +22,8 @@ enum HomeLayout {
 }
 
 struct HomePreferences: View {
+    @AppStorage("fc15_localOnly") private var personal = false
+    @EnvironmentObject private var model: AppViewModel
     @AppStorage("fc_theme_v13") private var theme = 0
     @AppStorage("fc_layout_v13") private var order = HomeLayout.standard
     @AppStorage("fc_defaults_v13") private var suggest = true
@@ -69,7 +71,9 @@ struct HomePreferences: View {
                     order = modules.joined(separator: ",")
                 }
             }.environment(\.editMode, .constant(.active))
+            if model.scope != .family {
             Section {
+                Toggle("默认打开我的账本",isOn:$personal)
                 LabeledContent("个人月预算", value: budget > 0 ? MoneyFormat.display(budget, hidden: hidden) : "未设置")
                 TextField("输入金额，填 0 关闭", text: $input).keyboardType(.decimalPad)
                 Button("更新预算") {
@@ -77,6 +81,7 @@ struct HomePreferences: View {
                     budget = cents; input = ""; error = ""
                 }.disabled(input.isEmpty)
             } footer: { Text("个人预算仅保存在本机。长按账单可设为常用。") }
+            }
             if !error.isEmpty { Text(error).foregroundStyle(.red) }
         }.navigationTitle("外观与偏好")
     }

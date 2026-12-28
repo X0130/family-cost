@@ -46,10 +46,10 @@ struct TransactionDetail: View {
     private func quickAccount(_ target: Bool) -> some View {
         let id = target ? current.targetAccountId : current.accountId
         let title = target ? "转入账户" : current.type == .transfer ? "转出账户" : "付款账户"
-        let display = model.accountSummaries.first { $0.id == id }?.account.name ?? (target ? "未显示" : current.paymentLabel)
+        let display = model.visibleAccounts.first { $0.id == id }?.account.name ?? (id != nil ? "原账户" : (target ? "未显示" : current.paymentLabel))
         return Menu {
             if current.type != .transfer { Button("不关联账户") { var next = current; next.accountId = nil; apply(next) } }
-            ForEach(model.accountSummaries) { entry in
+            ForEach(model.visibleAccounts) { entry in
                 Button(entry.account.name) {
                     var next = current
                     if target { next.targetAccountId = entry.id } else { next.accountId = entry.id }
@@ -235,10 +235,10 @@ struct EditTransactionSheet: View {
     private func accountPicker(_ title: String, _ binding: Binding<String?>) -> some View {
         Picker(title, selection: binding) {
             Text("未关联账户").tag(String?.none)
-            if let id = binding.wrappedValue, !model.accountSummaries.contains(where: { $0.id == id }) {
+            if let id = binding.wrappedValue, !model.visibleAccounts.contains(where: { $0.id == id }) {
                 Text("原账户（不可用）").tag(Optional(id))
             }
-            ForEach(model.accountSummaries) { item in
+            ForEach(model.visibleAccounts) { item in
                 Text(item.account.name).tag(Optional(item.id))
             }
         }

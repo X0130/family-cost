@@ -22,6 +22,7 @@ struct QuickAddTransactionSheet: View {
     @State private var assistantHint = ""
     @State private var classifying = false
     @State private var showSentence = false
+    @State private var scan = false
     @State private var recent: [TransactionRecord] = []
     @State private var showSaved = false
     @State private var preselectRefund = false
@@ -55,7 +56,7 @@ struct QuickAddTransactionSheet: View {
     }
 
     private var account: Account? {
-        viewModel.accountSummaries.first { $0.id == selectedAccountId }?.account
+        viewModel.visibleAccounts.first { $0.id == selectedAccountId }?.account
     }
 
     private var canSave: Bool {
@@ -96,11 +97,12 @@ struct QuickAddTransactionSheet: View {
             HStack {
                 Button { withAnimation(.snappy) { padOpen.toggle() } } label: {
                     Image(systemName:padOpen ? "keyboard.chevron.compact.down" : "keyboard")
-                    Text((isFamily ? "家庭" : "我的") + " · " + BillCategory.find(categoryId).name).lineLimit(1)
+                    Text((isFamily ? "家庭" : "我的") + " · " + (type == .transfer ? "转账" : BillCategory.find(categoryId).name)).lineLimit(1)
                 }
                 Spacer()
                 if padOpen {
-                    Text(parsedYuan > 0 ? MoneyFormat.yuan(fromCents:Int((parsedYuan*100).rounded())) : "输入金额").font(.headline.monospacedDigit())
+                    if !Calendar.current.isDateInToday(date) { Text(date.formatted(date:.abbreviated,time:.omitted)).font(.caption) }
+                    else if !note.isEmpty || !merchant.isEmpty || !eventTag.isEmpty { Image(systemName:"text.badge.checkmark") }
                 } else {
                     Button("保存再记") { commitSave(again:true) }.disabled(!canSave)
                     Button("完成") { commitSave(again:false) }.buttonStyle(.borderedProminent).disabled(!canSave)
@@ -110,6 +112,54 @@ struct QuickAddTransactionSheet: View {
                 CashPad(text:$amountString,enabled:canSave,again:{ commitSave(again:true) },save:{ commitSave(again:false) })
             }
         }.padding(.horizontal).padding(.bottom,5).background(.regularMaterial)
+    }
+
+    @ViewBuilder private var extraFields: some View {
+                if showMoreOptions && !hidden && !suggestions.isEmpty {
+                    Section {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack {
+                                ForEach(suggestions, id: \.self) { value in
+                                    Button { note = value } label: {
+                                        Text(value).lineLimit(1).frame(maxWidth: 180)
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if scan && !linkingRefund && template == nil {
+                    if !hidden {
+                        ScanPanel(photo: $attachment) { name, amount in
+                            merchant = name
+                            amountString = amount
+                            type = .expense
+                            categoryId = BillResolver.classifyCategoryNLP(merchant: name, note: "")
+                            suggest(name, for: .expense)
+                            showMoreOptions = true
+                        }
+                    }
+                }
+                if showMoreOptions {
+                    Section {
+                        HStack {
+                            Text("商户")
+                                .foregroundStyle(Color.secondary)
+                            TextField("可选（默认用分类名）", text: $merchant)
+                                .multilineTextAlignment(.trailing)
+                                .onSubmit { suggest(merchant, for: type) }
+                        }
+                        DatePicker("交易时间", selection: $date, in: ...Date())
+                        Picker("专项标签", selection: $eventTag) {
+                            Text("无").tag("")
+                            ForEach(BillCategory.presetEventTags, id: \.self) { tag in
+                                Text("#\(tag)").tag(tag)
+                            }
+                        }
+                    }
+                }
     }
 
     var body: some View {
@@ -169,6 +219,25 @@ struct QuickAddTransactionSheet: View {
 
                 Section {
                     HStack(spacing:6) {
+                    Picker(type == .transfer ? "转出账户" : "账户", selection: $selectedAccountId) {
+                        Text(type == .transfer ? "请选择" : "不关联账户").tag("")
+                        ForEach(viewModel.visibleAccounts) { item in
+                            Text(item.account.name).tag(item.account.id)
+                        }
+                    }
+                    .labelsHidden().pickerStyle(.menu)
+                    Spacer()
+                    Button { withAnimation(.snappy) { showMoreOptions.toggle(); padOpen = !showMoreOptions } } label: {
+                        Label(showMoreOptions ? "收起" : "更多",systemImage:showMoreOptions ? "chevron.up" : "ellipsis.circle")
+                            .frame(minHeight:44)
+                    }
+                    }.font(.footnote).buttonStyle(.borderless)
+                    if type == .refund && refundId.isEmpty {
+                        CategoryButton(kind:type,value:categoryId) { categoryId = $0 }
+                    }
+                    if showSentence { sentenceForm }
+                    if showMoreOptions {
+                        if viewModel.scope == .all {
                     Picker("账本", selection: Binding(get: { isFamily }, set: { value in
                         guard value != isFamily else { return }
                         if value && (!note.isEmpty || !merchant.isEmpty || !eventTag.isEmpty) {
@@ -181,23 +250,9 @@ struct QuickAddTransactionSheet: View {
                         Text("个人").tag(false)
                     }
 
-                    .pickerStyle(.menu).labelsHidden()
-                    Picker(type == .transfer ? "转出账户" : "账户", selection: $selectedAccountId) {
-                        Text(type == .transfer ? "请选择" : "不关联账户").tag("")
-                        ForEach(viewModel.accountSummaries) { item in
-                            Text(item.account.name).tag(item.account.id)
+                    .pickerStyle(.menu)
                         }
-                    }
-                    .labelsHidden().pickerStyle(.menu)
-                    DatePicker("日期",selection:$date,in: ...Date(),displayedComponents:.date).labelsHidden().fixedSize()
-                    }.font(.footnote).buttonStyle(.borderless)
-                    if type == .refund && refundId.isEmpty {
-                        CategoryButton(kind:type,value:categoryId) { categoryId = $0 }
-                    }
-                    TextField("添加备注",text:$note)
-                    if !linkingRefund && template == nil {
-                        Button { showSentence.toggle(); padOpen = false } label: { Label("一句话 / 多笔记账",systemImage:"waveform") }.buttonStyle(.borderless)
-                        if showSentence { sentenceForm }
+                        TextField("添加备注",text:$note)
                     }
                     Color.clear.frame(height:0).listRowInsets(EdgeInsets())
                     .onChange(of: selectedAccountId) { _, newID in
@@ -214,7 +269,7 @@ struct QuickAddTransactionSheet: View {
                     if type == .transfer {
                         Picker("转入账户", selection: $targetId) {
                             Text("请选择").tag("")
-                            ForEach(viewModel.accountSummaries.filter { $0.account.id != selectedAccountId }) { item in
+                            ForEach(viewModel.visibleAccounts.filter { $0.account.id != selectedAccountId }) { item in
                                 Text(item.account.name).tag(item.account.id)
                             }
                         }
@@ -246,51 +301,7 @@ struct QuickAddTransactionSheet: View {
                     }
                 }
 
-                Section {
-                    if !hidden && !suggestions.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack {
-                                ForEach(suggestions, id: \.self) { value in
-                                    Button { note = value } label: {
-                                        Text(value).lineLimit(1).frame(maxWidth: 180)
-                                    }
-                                    .buttonStyle(.bordered)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if !linkingRefund && template == nil {
-                    if !hidden {
-                        ScanPanel(photo: $attachment) { name, amount in
-                            merchant = name
-                            amountString = amount
-                            type = .expense
-                            categoryId = BillResolver.classifyCategoryNLP(merchant: name, note: "")
-                            suggest(name, for: .expense)
-                            showMoreOptions = true
-                        }
-                    }
-                }
-                Section {
-                    DisclosureGroup("更多选项", isExpanded: $showMoreOptions) {
-                        HStack {
-                            Text("商户")
-                                .foregroundStyle(Color.secondary)
-                            TextField("可选（默认用分类名）", text: $merchant)
-                                .multilineTextAlignment(.trailing)
-                                .onSubmit { suggest(merchant, for: type) }
-                        }
-                        DatePicker("交易时间", selection: $date, in: ...Date())
-                        Picker("专项标签", selection: $eventTag) {
-                            Text("无").tag("")
-                            ForEach(BillCategory.presetEventTags, id: \.self) { tag in
-                                Text("#\(tag)").tag(tag)
-                            }
-                        }
-                    }
-                }
+                extraFields
             }
             .listStyle(.insetGrouped)
             .listSectionSpacing(12)
@@ -302,6 +313,23 @@ struct QuickAddTransactionSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
+                }
+                if !linkingRefund && template == nil {
+                    ToolbarItem(placement:.topBarTrailing) {
+                        Menu {
+                            Button {
+                                showSentence.toggle()
+                                padOpen = !showSentence
+                            } label: { Label(showSentence ? "收起一句话" : "一句话 / 多笔记账",systemImage:"waveform") }
+                            if !hidden {
+                                Button {
+                                    scan.toggle()
+                                    padOpen = !scan
+                                } label: { Label(scan ? "收起小票" : "扫描小票或添加附件",systemImage:"doc.viewfinder") }
+                            }
+                        } label: { Image(systemName:attachment == nil ? "wand.and.stars" : "paperclip") }
+                        .accessibilityLabel("智能记账与附件")
+                    }
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
@@ -359,7 +387,7 @@ struct QuickAddTransactionSheet: View {
             eventTag = template.eventTag
             showMoreOptions = true
             preselectRefund = linkingRefund
-            if let id = template.accountId, viewModel.accountSummaries.contains(where: { $0.id == id }) {
+            if let id = template.accountId, viewModel.visibleAccounts.contains(where: { $0.id == id }) {
                 selectedAccountId = id
             } else {
                 selectedAccountId = ""
@@ -367,13 +395,13 @@ struct QuickAddTransactionSheet: View {
             if !linkingRefund {
                 note = template.note
                 if !hidden { amountString = String(format: "%.2f", Double(template.amountCents) / 100) }
-                if let id = template.targetAccountId, viewModel.accountSummaries.contains(where: { $0.id == id }) {
+                if let id = template.targetAccountId, viewModel.visibleAccounts.contains(where: { $0.id == id }) {
                     targetId = id
                 }
             }
         }
         if template == nil && spoken.isEmpty { suggest("", for: preset) }
-        if !spoken.isEmpty { sentence = spoken; showSentence = true; fillSentence() }
+        if !spoken.isEmpty { sentence = spoken; showSentence = true; padOpen = false; fillSentence() }
         else { padOpen = true }
     }
 
@@ -421,13 +449,14 @@ struct QuickAddTransactionSheet: View {
         preselectRefund = false
         refundId = ""
         originals = []
+        targetId = ""
         if value && (!merchant.isEmpty || !eventTag.isEmpty) { showMoreOptions = true }
         selectRecentAccount()
     }
 
     private func selectRecentAccount() {
         let key = "fc_recent_account_" + ledger
-        let accounts = viewModel.accountSummaries
+        let accounts = viewModel.visibleAccounts
         let remembered = UserDefaults.standard.string(forKey: key)
         let preferred = accounts.first { $0.id == remembered }
         let fallback = accounts.first { $0.account.scope == (isFamily ? .shared : .private) }
@@ -453,7 +482,7 @@ struct QuickAddTransactionSheet: View {
         guard let best = groups.values.max(by: { $0.count < $1.count }),
               best.count >= (key.isEmpty ? 3 : 1), let first = best.first else { return }
         if !CategoryPrefs.list("hidden").contains(first.categoryId) { categoryId = first.categoryId }
-        if let id = first.accountId, viewModel.accountSummaries.contains(where: { $0.id == id }),
+        if let id = first.accountId, viewModel.visibleAccounts.contains(where: { $0.id == id }),
            UserDefaults.standard.string(forKey: "fc_recent_account_" + ledger) != "" { selectedAccountId = id }
     }
 
@@ -495,6 +524,8 @@ struct QuickAddTransactionSheet: View {
             if again {
                 amountString = ""
                 showSentence = false
+                showMoreOptions = false
+                scan = false
                 sentence = ""
                 assistantHint = ""
                 note = ""

@@ -6,7 +6,37 @@ struct AccountsView: View {
     @State private var showAddAccount = false
     @AppStorage("fc_compact_accounts") private var compact = false
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @AppStorage("fc_stack_accounts") private var stacked = false
+    let active: Bool
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("fc_stack_accounts") private var stacked = true
+    @State private var expanded = Set<String>()
+    @StateObject private var quotes = WalletQuotes()
+    @AppStorage("fc15_market_auto") private var auto = true
+    @AppStorage("fc15_holdings") private var data = Data()
+    private var family: Bool { viewModel.scope != .personal }
+    private var personal: Bool { viewModel.scope != .family }
+    private var holdings: [Holding]? {
+        guard personal, !data.isEmpty else { return [] }
+        return try? JSONDecoder().decode([Holding].self,from:data)
+    }
+    private var trackQuotes: Bool {
+        active && phase == .active && auto && personal &&
+        (holdings?.contains { $0.kind != .other } == true || showingMarkets)
+    }
+    @State private var showingMarkets = false
+    private var balances: some View {
+        let items = holdings ?? []
+        let totals = HoldingTotals(items.map { $0.value(quotes.book) })
+        let delayed = items.contains { quotes.stale($0.kind) && $0.value(quotes.book) != nil }
+        let warnings = [
+            holdings == nil ? "持仓读取失败，暂未计入" : "",
+            totals.missing ? "未计入缺少有效报价的持仓" : "",
+            delayed ? "含缓存或延迟行情" : ""
+        ].filter { !$0.isEmpty }.joined(separator:" · ")
+        let title = viewModel.scope == .all ? "净资产" : viewModel.scope.rawValue + "净资产"
+        return BalanceSummary(accounts:viewModel.visibleAccounts,hidden:hideAmounts,title:title,
+                              investments:totals.included,quoteNote:warnings)
+    }
     @State private var showingAccount: Account?
     @State private var showAddGoal = false
     @State private var contributingGoal: SavingsGoal?
@@ -15,41 +45,18 @@ struct AccountsView: View {
         NavigationStack {
             List {
                 Section {
-                    BalanceSummary(accounts: viewModel.accountSummaries, hidden: hideAmounts)
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("家庭共享资产")
-                                .font(.caption)
-                                .foregroundStyle(Color.secondary)
-                            Text(MoneyFormat.display(viewModel.sharedTotalCents, hidden: hideAmounts))
-                                .font(.title2.weight(.bold).monospacedDigit())
-                                .foregroundStyle(Color.teal)
-                                .contentTransition(.numericText())
-                        }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 4) {
-                            Text("我的私密资产")
-                                .font(.caption)
-                                .foregroundStyle(Color.secondary)
-                            Text(MoneyFormat.display(viewModel.privateTotalCents, hidden: hideAmounts))
-                                .font(.headline.weight(.semibold).monospacedDigit())
-                                .contentTransition(.numericText())
-                        }
-                    }
-                    .padding(.vertical, 4)
-                    .animation(.snappy(duration: 0.3), value: viewModel.sharedTotalCents)
+                    balances
+                    if personal { InvestmentLink(showing:$showingMarkets,quotes:quotes) }
                 }
-
-                if !hideAmounts && !viewModel.sharedAccounts.isEmpty {
+                if family { accountSection("家庭共享账户", summaries:viewModel.sharedAccounts) }
+                if personal { accountSection("我的账户", summaries:viewModel.privateAccounts) }
+                if !hideAmounts && family && !viewModel.sharedAccounts.isEmpty {
                     SharedHistory()
                 }
-                InvestmentLink()
-                NavigationLink { Wishes() } label: { Label("家庭心愿清单",systemImage:"heart.text.square") }
-                accountSection("家庭共享账户", summaries: viewModel.sharedAccounts)
-                accountSection("我的私密账户", summaries: viewModel.privateAccounts)
-                if !viewModel.archivedAccounts.isEmpty {
+                let archived = viewModel.archivedAccounts.filter { viewModel.scope.includes($0.account.scope) }
+                if !archived.isEmpty {
                     DisclosureGroup("已归档账户") {
-                        ForEach(viewModel.archivedAccounts) { summary in
+                        ForEach(archived) { summary in
                             HStack {
                                 Text(summary.account.name)
                                 Spacer()
@@ -62,20 +69,13 @@ struct AccountsView: View {
                     }
                 }
 
-                Section {
-                    if viewModel.savingsGoals.filter({ !$0.id.hasPrefix("wish_") }).isEmpty {
-                        HStack {
-                            Text("和家人一起为旅行、换车等目标存钱")
-                                .font(.caption)
-                                .foregroundStyle(Color.secondary)
-                            Spacer()
-                            Button("新建") {
-                                showAddGoal = true
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(.teal)
-                        }
-                    } else {
+                if family {
+                    Section("家庭存钱目标") {
+                        Button { showAddGoal = true } label: {
+                            Label("新建存钱目标",systemImage:"plus.circle.fill")
+                                .frame(maxWidth:.infinity,minHeight:46,alignment:.leading)
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.borderless)
                         ForEach(viewModel.savingsGoals.filter { !$0.id.hasPrefix("wish_") }) { goal in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
@@ -128,23 +128,24 @@ struct AccountsView: View {
                             }
                         }
                     }
-                } header: {
-                    HStack {
-                        Text("家庭存钱目标")
-                        Spacer()
-                        Button("新增目标") {
-                            showAddGoal = true
-                        }
-                        .font(.caption)
-                    }
+                    NavigationLink { Wishes() } label: { Label("家庭心愿清单",systemImage:"heart.text.square") }
                 }
             }
-            .listSectionSpacing(16)
+            .listSectionSpacing(14)
+            .contentMargins(.bottom,96,for:.scrollContent)
             .modifier(TabSwipeArea())
-            .navigationTitle("账户")
+            .navigationTitle(viewModel.scope == .all ? "全部账户" : viewModel.scope.rawValue + "账户")
+            .task(id:trackQuotes) {
+                guard trackQuotes else { return }
+                while !Task.isCancelled {
+                    await quotes.refresh()
+                    do { try await Task.sleep(for:.seconds(60)) } catch { return }
+                }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .ledgerAlert(viewModel)
             .refreshable {
+                if personal && holdings?.contains(where:{ $0.kind != .other }) == true { await quotes.refresh() }
                 await viewModel.refreshFromCloud()
             }
             .toolbar {
@@ -159,7 +160,7 @@ struct AccountsView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button("卡片") { withAnimation(.snappy) { compact = false; stacked = false } }
-                        Button("堆叠") { withAnimation(.snappy) { compact = false; stacked = true } }
+                        Button("堆叠") { withAnimation(.snappy) { expanded.removeAll(); compact = false; stacked = true } }
                         Button("列表") { withAnimation(.snappy) { compact = true; stacked = false } }
                     } label: { Label("账户显示方式", systemImage: "rectangle.stack") }
                 }
@@ -174,7 +175,7 @@ struct AccountsView: View {
             .animation(reduced ? nil : .snappy, value: stacked)
             .sensoryFeedback(.selection, trigger: stacked)
             .sheet(isPresented: $showAddAccount) {
-                AddAccountSheet()
+                AddAccountSheet(scope:viewModel.scope == .personal ? .private : .shared)
             }
             .navigationDestination(item: $showingAccount) { acc in
                 AccountDetails(accountID: acc.id)
@@ -195,9 +196,9 @@ struct AccountsView: View {
     private func accountSection(_ title: String, summaries: [AccountBalanceSummary]) -> some View {
         Section(title) {
             if summaries.isEmpty { Text("还没有账户").foregroundStyle(.secondary) }
-            if stacked && !compact && summaries.count > 1 {
+            if stacked && !compact && !expanded.contains(title) && summaries.count > 1 {
                 Button {
-                    withAnimation(reduced ? nil : .spring(duration: 0.45, bounce: 0.14)) { stacked = false }
+                    withAnimation(reduced ? nil : .spring(duration: 0.45, bounce: 0.14)) { _ = expanded.insert(title) }
                 } label: {
                     VStack(spacing: -56) {
                         ForEach(summaries) { item in
@@ -272,7 +273,7 @@ private struct AccountDetails: View {
     @State private var detail: TransactionRecord?
     @State private var editingBill: TransactionRecord?
 
-    private var summary: AccountBalanceSummary? { model.accountSummaries.first { $0.id == accountID } }
+    private var summary: AccountBalanceSummary? { model.visibleAccounts.first { $0.id == accountID } }
 
     // Mirror the ledger's balance calculation, including both sides of transfers.
     private func delta(_ tx: TransactionRecord) -> Int {
@@ -357,8 +358,9 @@ private struct AccountDetails: View {
         .task(id: model.dataRevision) {
             do {
                 let id = accountID
+                let ledger = model.scope
                 let rows = try await Task.detached(priority: .userInitiated) {
-                    try DatabaseManager.shared.fetchTransactions(scope: .all, accountID: id)
+                    try DatabaseManager.shared.fetchTransactions(scope: ledger, accountID: id)
                 }.value
                 if !Task.isCancelled { transactions = rows }
             } catch { model.problem = error.localizedDescription }
@@ -380,17 +382,23 @@ private struct AddAccountSheet: View {
     @State private var name = ""
     @State private var scope: AccountScope = .shared
     @State private var type: AccountType = .sharedPot
+    init(scope:AccountScope) {
+        _scope = State(initialValue:scope)
+        _type = State(initialValue:scope == .private ? .debit : .sharedPot)
+    }
     @State private var initialText = ""
     @State private var keywordsText = ""
 
     var body: some View {
         NavigationStack {
             Form {
-                TextField("账户名称（如：家庭招行卡）", text: $name)
+                TextField("账户名称", text: $name)
+                if viewModel.scope == .all {
                 Picker("可见范围", selection: $scope) {
                     Text("双方共享").tag(AccountScope.shared)
                     Text("仅自己可见").tag(AccountScope.private)
                 }
+                } else { LabeledContent("账本",value:viewModel.scope.rawValue) }
                 Picker("账户类型", selection: $type) {
                     ForEach(AccountType.allCases, id: \.self) { t in
                         Text(t.displayName).tag(t)

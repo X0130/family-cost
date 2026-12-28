@@ -7,7 +7,7 @@ struct SharedHistory: View {
     var body: some View {
         DisclosureGroup("家庭净资产趋势") {
             MonthlyChart(values: points, selection: $selection)
-            Text("从当前未归档的共享账户余额倒推月末余额，含关联的个人流水。校准或更改账户会影响历史估算。")
+            Text("按共享账户当前余额和家庭流水估算。")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .task(id: model.dataRevision) {
@@ -18,7 +18,7 @@ struct SharedHistory: View {
                   let first = c.date(byAdding: .month, value: -5, to: start) else { return }
             do {
                 let changes = try await Task.detached {
-                    let rows = try DatabaseManager.shared.fetchTransactions(scope: .all, interval: DateInterval(start: first, end: now.addingTimeInterval(1)))
+                    let rows = try DatabaseManager.shared.fetchTransactions(scope: .family, interval: DateInterval(start: first, end: now.addingTimeInterval(1)))
                     return MonthlyValue.series(ending: now, rows: rows) { t in
                         let incoming = t.type == .transfer && ids.contains(t.targetAccountId ?? "") ? t.amountCents : 0
                         guard ids.contains(t.accountId ?? "") else { return incoming }

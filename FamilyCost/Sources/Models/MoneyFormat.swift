@@ -108,3 +108,17 @@ enum MarketMath {
         return NSDecimalNumber(decimal:result).intValue
     }
 }
+
+struct HoldingTotals {
+    private(set) var included = 0
+    private(set) var missing = false
+    init(_ amounts: [Int?]) {
+        for amount in amounts {
+            guard let value = amount, value >= 0, value <= Int.max / 2 - included else {
+                missing = true
+                continue
+            }
+            included += value
+        }
+    }
+}
