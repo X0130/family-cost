@@ -34,6 +34,7 @@ struct ContentView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Namespace private var tabNS
     @State private var selectedTab: AppTab = .bills
+    @Environment(\.colorScheme) private var scheme
     @ObservedObject private var router = EntryRouter.shared
     @ObservedObject private var lock = AppLockManager.shared
     @AppStorage("fc_hide_amounts") private var hidden = false
@@ -42,7 +43,9 @@ struct ContentView: View {
     @State private var addTapTick = 0
     @State private var saveSuccessTick = 0
 
-    private let accentColor = Color(red: 0.06, green: 0.46, blue: 0.43)
+    private var accentColor: Color {
+        scheme == .dark ? Color(red: 0.34, green: 0.84, blue: 0.76) : Color(red: 0.06, green: 0.46, blue: 0.43)
+    }
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -116,7 +119,7 @@ struct ContentView: View {
             } label: {
                 Image(systemName: "plus")
                     .font(.title2.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(scheme == .dark ? Color.black : Color.white)
                     .frame(width: 56, height: 56)
                     .background(accentColor, in: Circle())
             }

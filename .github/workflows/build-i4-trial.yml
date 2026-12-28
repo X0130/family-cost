@@ -41,6 +41,10 @@ jobs:
             Tests/ParserSelfVerify.swift \
             -o /tmp/parser_verify
           /tmp/parser_verify
+          swiftc -parse-as-library Sources/Models/MoneyFormat.swift \
+            Sources/Parser/SpokenEntry.swift Tests/EntrySelfVerify.swift \
+            -o /tmp/entry_verify
+          /tmp/entry_verify
           plutil -lint Sources/Resources/Info.plist
           grep -q "<string>shortcuts</string>" Sources/Resources/Info.plist
 

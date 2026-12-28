@@ -36,9 +36,11 @@ enum AutoNotifyPreference {
     static func postRecordedBanner(merchant: String, amountCents: Int, type: TransactionType) {
         guard isEnabled else { return }
         let content = UNMutableNotificationContent()
-        content.title = "FamilyCost 已自动记账"
+        let limit = UserDefaults.standard.integer(forKey: "fc_alert_amount")
+        let large = type == .expense && amountCents >= (limit > 0 ? limit : 1000) * 100
+        content.title = large ? "FamilyCost · 大额支出，请核对" : "FamilyCost 已自动记账"
         let sign = type == .expense ? "-" : (type == .transfer ? "⇄ " : "+")
-        content.body = MoneyFormat.isHidden ? "已记录一笔\(type.displayName)" : "\(merchant) \(sign)\(MoneyFormat.yuan(fromCents: amountCents))"
+        content.body = (MoneyFormat.isHidden || UserDefaults.standard.bool(forKey: "fc_faceid_lock_enabled_v1")) ? "已记录一笔\(type.displayName)" : "\(merchant) \(sign)\(MoneyFormat.yuan(fromCents: amountCents))"
         content.sound = .default
         let req = UNNotificationRequest(identifier: "fc_auto_\(UUID().uuidString)", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req)

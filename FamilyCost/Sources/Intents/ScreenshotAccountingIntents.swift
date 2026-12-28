@@ -135,6 +135,7 @@ private func persistSilently(parsed: ParsedBill) async throws -> String {
         await RemoteCloudSyncManager.shared.syncNow(reason: "无感入账")
     }
     await MainActor.run {
+        WidgetSnapshot.refresh()
         NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
     }
     if saved.duplicateOf != nil { return "疑似重复，等待核对" }
@@ -159,6 +160,7 @@ private func persistAndBuildState(parsed: ParsedBill) async throws -> BillSnippe
         await RemoteCloudSyncManager.shared.syncNow(reason: "自动入账")
     }
     await MainActor.run {
+        WidgetSnapshot.refresh()
         NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
     }
 

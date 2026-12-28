@@ -130,6 +130,33 @@ actor RemoteAIClassifier {
         }
     }
 
+    func interpret(_ text: String) async throws -> String {
+        let cfg = RemoteCloudSyncManager.shared.loadConfig()
+        guard Self.isEnabled, cfg.syncMode.usesNAS, cfg.provider == .customHTTP, cfg.isConfigured,
+              let url = URL(string: cfg.endpointURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")) + "/v1/ai/query")
+        else { throw LedgerError("请先开启智能分类并连接家庭服务器，或直接使用本机查账。") }
+        guard text.utf16.count <= 120, text.range(of: #"[0-9]{4,}"#, options: .regularExpression) == nil else {
+            throw LedgerError("请缩短问题并移除连续数字，或使用本机查账。")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(cfg.apiKey, forHTTPHeaderField: "X-API-Key")
+        req.httpBody = try JSONEncoder().encode(["text": text])
+        let (data, response) = try await session.data(for: req)
+        struct Criteria: Decodable { let period: String; let type: String; let term: String }
+        if (response as? HTTPURLResponse)?.statusCode == 404 {
+            throw LedgerError("家庭服务器尚未更新，可直接使用本机查账。")
+        }
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let reply = try? JSONDecoder().decode(Criteria.self, from: data),
+              ["今天","昨天","本周","上周","本月","上月","今年","去年"].contains(reply.period),
+              ["支出","收入"].contains(reply.type), reply.term.count <= 24 else {
+            throw LedgerError("无法识别查询条件，请调整问法。")
+        }
+        return reply.period + reply.term + reply.type
+    }
+
     func review(shares: [String:Int]) async -> String {
         let cfg = RemoteCloudSyncManager.shared.loadConfig()
         guard Self.isEnabled, cfg.syncMode.usesNAS, cfg.provider == .customHTTP,

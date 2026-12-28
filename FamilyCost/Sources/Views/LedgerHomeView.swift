@@ -34,6 +34,7 @@ struct LedgerHomeView: View {
     @State private var selecting = false
     @State private var selected = Set<String>()
     @State private var operation: BatchChange?
+    @State private var pendingBatch: [TransactionRecord] = []
     @State private var copying: TransactionRecord?
     @State private var collapsed = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -185,24 +186,33 @@ struct LedgerHomeView: View {
     }
 
     private func stopSelection() { selected.removeAll(); selecting = false }
+    private func requestBatch(_ change: BatchChange) {
+        pendingBatch = picked
+        operation = change
+    }
+
     private func apply(_ change: BatchChange) {
-        if viewModel.applyBatch(picked, change: change) { stopSelection() }
+        guard pendingBatch == picked else {
+            viewModel.problem = "所选账单已发生变化，请重新核对"
+            return
+        }
+        if viewModel.applyBatch(pendingBatch, change: change) { stopSelection() }
     }
 
     private var selectionTools: some View {
         HStack {
             Menu("改分类") {
                 ForEach(BillCategory.all.filter { $0.type == .expense || $0.type == .income }) { cat in
-                    Button(cat.name) { operation = .category(cat.id) }
+                    Button(cat.name) { requestBatch(.category(cat.id)) }
                 }
             }
             Spacer()
             Menu("移到账本") {
-                Button("家庭") { operation = .move(DatabaseManager.familyLedgerID) }
-                Button("个人") { operation = .move(DatabaseManager.personalLedgerID) }
+                Button("家庭") { requestBatch(.move(DatabaseManager.familyLedgerID)) }
+                Button("个人") { requestBatch(.move(DatabaseManager.personalLedgerID)) }
             }
             Spacer()
-            Button("删除", role: .destructive) { operation = .delete }
+            Button("删除", role: .destructive) { requestBatch(.delete) }
         }
         .disabled(selected.isEmpty)
         .padding().background(.regularMaterial)

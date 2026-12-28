@@ -10,6 +10,9 @@ struct AskLedger: View {
     @State private var question = ""
     @State private var failure = ""
     @State private var loading = false
+    @State private var interpreting = false
+    @State private var consent = false
+    @State private var queryHint = ""
     let initial: String
     var body: some View {
         NavigationStack {
@@ -19,7 +22,16 @@ struct AskLedger: View {
                 }.pickerStyle(.segmented)
                 Section {
                     TextField("问一笔消费或收支", text: $input, axis: .vertical).lineLimit(1...3)
-                    Button("查账") { submit() }.disabled(input.isEmpty)
+                    HStack {
+                        Button("本机查账") { submit() }
+                        Spacer()
+                        if RemoteAIClassifier.isEnabled {
+                            Button(interpreting ? "正在理解…" : "千问理解问题") { consent = true }
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || interpreting)
+                    if !queryHint.isEmpty { Text(queryHint).font(.footnote).foregroundStyle(.secondary) }
                 } footer: {
                     Text("仅查所选账本。默认本月，可说今天、昨天、本周、上周、上月、今年或去年。按分类、商户和备注等匹配，金额在本机汇总。")
                 }
@@ -39,6 +51,22 @@ struct AskLedger: View {
                 Section("试试这样问") {
                     ForEach(["这个月外卖花了多少钱","上个月餐饮花了多少","今年收入多少","上周打车花了多少"], id: \.self) { value in
                         Button(value) { input = value; submit() }
+                    }
+                }
+            }
+            .confirmationDialog("只将输入的这句话交给千问提取查询条件。请勿填写隐私信息。不会附带账单，可能消耗百炼额度。", isPresented: $consent, titleVisibility: .visible) {
+                Button("发送问题") {
+                    let text = input
+                    interpreting = true
+                    queryHint = ""
+                    Task {
+                        defer { interpreting = false }
+                        do {
+                            let result = try await RemoteAIClassifier.shared.interpret(text)
+                            guard input == text else { return }
+                            input = result
+                            queryHint = "已提取查询条件，请核对后点「本机查账」。"
+                        } catch { queryHint = error.localizedDescription }
                     }
                 }
             }
@@ -64,6 +92,7 @@ struct AskLedger: View {
             if !Task.isCancelled { loading = false }
         }
         .onChange(of: scope) { answer = nil }
+        .onChange(of: input) { if input != question { answer = nil; question = "" } }
     }
     private func submit() { question = input.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
@@ -87,7 +116,7 @@ struct MonthlyReview: View {
         let net = rows.reduce(0) { $0 + $1.netCost }
         let flagged = rows.filter { $0.type == .expense && $0.amountCents >= threshold * 100 }
         let leaders = categories
-        Section("本月回顾") {
+        Section(currentMonth ? "本月回顾" : "月度回顾") {
             if hidden {
                 Label("显示金额后查看分析", systemImage: "eye.slash").foregroundStyle(.secondary)
             } else if rows.isEmpty {
