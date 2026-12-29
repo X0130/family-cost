@@ -1051,6 +1051,7 @@ struct QuickAddTransactionSheet: View {
         automatic = nil
         assistantHint = ""
         do {
+            parsedSentence = ""
             let command = try SpokenLedger.instruction(sentence)
             let input = command.text
             let blank = template == nil && attachment == nil && amountString.isEmpty && merchant.isEmpty && eventTag.isEmpty && note.isEmpty && !linkingRefund && !draftPrompt
@@ -1095,7 +1096,7 @@ struct QuickAddTransactionSheet: View {
             parsedSentence = sentence
             if !categoryFixed {
                 categoryId = income ? (label.contains("工资") ? "salary" : "other_income") :
-                    (SpokenLedger.category(label) ?? BillResolver.classifyCategoryNLP(merchant:label,note:""))
+                    (SpokenLedger.suggestedCategory(label) ?? BillResolver.classifyCategoryNLP(merchant:label,note:""))
             }
             suggest(label,for:kind)
             if command.family == nil && command.account == nil && !routed && fromVoice && beganEmpty && handsFree && !hidden && phase == .active && !showCatalog && !showTemplates &&
@@ -1105,7 +1106,7 @@ struct QuickAddTransactionSheet: View {
                 automatic = VoiceConfirmation(draft:currentDraft)
             }
             if fromVoice && askAI && !hidden && !income && RemoteAIClassifier.isEnabled && !categoryFixed &&
-                suggestionSource.isEmpty && SpokenLedger.category(label) == nil && safeLabel {
+                suggestionSource.isEmpty && SpokenLedger.suggestedCategory(label) == nil && safeLabel {
                 refine()
             }
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)

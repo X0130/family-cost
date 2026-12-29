@@ -150,7 +150,7 @@ struct ParsedBatch: Identifiable {
         rows = try parts.enumerated().map { i, entry in
             let (amount,name,date,income) = entry
             let rule = try db.fetchMerchantRule(for: BillResolver.normalizeMerchantKey(name))
-            let code = income ? "other_income" : (rule?.categoryId ?? SpokenLedger.category(name) ?? "other_expense")
+            let code = income ? "other_income" : (rule?.categoryId ?? SpokenLedger.suggestedCategory(name) ?? "other_expense")
             return TransactionRecord(id:UUID().uuidString,ledgerId:ledger,accountId:account?.id,targetAccountId:nil,
                 type:income ? .income : .expense,amountCents:amount,categoryId:code,merchant:name,note:"",
                 occurredAt:Int64(date.timeIntervalSince1970),paidByMemberId:db.currentMemberId,paidByName:db.currentMemberName,

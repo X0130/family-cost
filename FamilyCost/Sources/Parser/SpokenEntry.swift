@@ -47,6 +47,14 @@ struct SpokenLedger {
         return result
     }
 
+    static func suggestedCategory(_ name:String) -> String? {
+        if name.contains("早餐") || name.contains("早饭") { return "dining.breakfast" }
+        if name.contains("午餐") || name.contains("午饭") { return "dining.lunch" }
+        if name.contains("晚餐") || name.contains("晚饭") { return "dining.dinner" }
+        if name.contains("打车") || name.contains("滴滴") { return "transport.taxi" }
+        return category(name)
+    }
+
     static func category(_ text: String) -> String? {
         if ["猫洗","狗洗","宠物","猫咪","狗狗","小狗","小猫","给猫","给狗","猫粮","狗粮","猫砂","宠物店"].contains(where:text.contains) {
             if ["洗澡","洗护","洗了澡","洗个澡","美容","剪毛","修毛","洗个热水澡"].contains(where:text.contains) { return "pets.groom" }

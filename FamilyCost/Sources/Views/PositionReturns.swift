@@ -93,26 +93,52 @@ struct QuoteLimit: View {
         values[kind.rawValue] = rule
         if let data = try? JSONEncoder().encode(values) { rules = data }
     }
+    private var currentRule: Rule? { Self.decode(rules)[kind.rawValue] }
+    private var title: String {
+        let prefix = kind.label + " · "
+        guard let rule = currentRule else { return prefix + "未设置" }
+        let direction = rule.above ? "≥ " : "≤ "
+        let value = NSDecimalNumber(decimal:rule.value).stringValue
+        let status = rule.hit ? " · 已触发" : ""
+        return prefix + direction + value + " 元" + status
+    }
+    private func enable() {
+        guard let number = MarketMath.number(input) else { hint = "请填写有效单价"; return }
+        save(Rule(value:number,above:above))
+        hint = "已保存，下次行情刷新时检查"
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let granted = try? await center.requestAuthorization(options:[.alert,.sound])
+            if granted != true { hint = "已保存，仅在应用内提示" }
+        }
+    }
+    private var actions: some View {
+        HStack {
+            Button("保存提醒",action:enable)
+            Spacer()
+            if currentRule != nil {
+                Button("关闭提醒",role:.destructive) { save(nil); hint = ""; input = "" }
+            }
+        }.buttonStyle(.borderless)
+    }
     var body: some View {
-        let rule = Self.decode(rules)[kind.rawValue]
-        DisclosureGroup(kind.label + " · " + (rule.map { ($0.above ? "≥ " : "≤ ") + NSDecimalNumber(decimal:$0.value).stringValue + " 元" + ($0.hit ? " · 已触发" : "") } ?? "未设置")) {
-            Picker("方向",selection:$above) { Text("涨至").tag(true); Text("跌至").tag(false) }.pickerStyle(.segmented)
+        DisclosureGroup {
+            Picker("方向",selection:$above) {
+                Text("涨至").tag(true)
+                Text("跌至").tag(false)
+            }.pickerStyle(.segmented)
             TextField("人民币 / " + kind.unit,text:$input).keyboardType(.decimalPad)
-            HStack {
-                Button("保存提醒") {
-                    guard let number = MarketMath.number(input), number > 0 else { hint = "请填写有效单价"; return }
-                    save(Rule(value:number,above:above))
-                    hint = "已保存，下次行情刷新时检查"
-                    Task {
-                        let granted = try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])
-                        if granted != true { hint = "已保存，仅在应用内提示" }
-                    }
-                }
-                Spacer()
-                if rule != nil { Button("关闭提醒",role:.destructive) { save(nil); hint = ""; input = "" } }
-            }.buttonStyle(.borderless)
+            actions
             if !hint.isEmpty { Text(hint).font(.caption).foregroundStyle(.secondary) }
-        }.onAppear { if let rule { input = NSDecimalNumber(decimal:rule.value).stringValue; above = rule.above } }
+        } label: {
+            Text(title)
+        }
+        .onAppear {
+            if let rule = currentRule {
+                input = NSDecimalNumber(decimal:rule.value).stringValue
+                above = rule.above
+            }
+        }
     }
     @MainActor static func check(_ quotes:WalletQuotes) -> String? {
         let key = "fc18_price_rules"
