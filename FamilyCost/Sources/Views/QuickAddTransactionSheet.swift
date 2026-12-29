@@ -173,25 +173,15 @@ struct QuickAddTransactionSheet: View {
         voice.begin()
     }
 
-    private var microphone: some View {
+    private var voiceToolbarButton: some View {
         Button { toggleVoice() } label: {
-            ZStack {
-                if voice.active {
-                    Circle().fill(Color.red)
-                    Image(systemName:"stop.fill").font(.system(size:13,weight:.semibold))
-                } else {
-                    Circle().fill(LinearGradient(colors:[Color(red:0.16,green:0.64,blue:0.79),
-                        Color(red:0.26,green:0.34,blue:0.84),Color(red:0.48,green:0.28,blue:0.76)],
-                        startPoint:.topLeading,endPoint:.bottomTrailing))
-                    Image(systemName:"waveform").font(.system(size:16,weight:.semibold)).offset(x:-1.5,y:1.5)
-                    Image(systemName:"sparkles").font(.system(size:9,weight:.bold)).offset(x:7,y:-7)
-                }
-            }.frame(width:34,height:34).foregroundStyle(.white)
-                .shadow(color:.indigo.opacity(0.13),radius:3,y:2)
-                .frame(width:44,height:44).contentShape(Rectangle())
-        }.buttonStyle(.borderless)
-            .accessibilityLabel(voice.active ? "结束语音" : "智能语音记账")
-            .accessibilityHint(voice.active ? "停止收音并识别" : "说出一笔消费或收入")
+            Image(systemName: voice.active ? "stop.fill" : "waveform")
+                .font(.system(size: voice.active ? 15 : 19, weight: .medium))
+                .foregroundStyle(voice.active ? Color.red : Color.accentColor)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel(voice.active ? "结束语音" : "智能语音记账")
+        .accessibilityHint(voice.active ? "停止收音并识别" : "说出一笔消费或收入")
     }
 
     private func openScanner() {
@@ -485,7 +475,6 @@ struct QuickAddTransactionSheet: View {
                     }.foregroundStyle(Color.accentColor).frame(maxWidth:.infinity,minHeight:54,alignment:.leading)
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain).contextMenu { Button("清空金额") { amountString = "" } }
-                if !linkingRefund && template == nil { microphone }
             }
             .contentShape(Rectangle()).simultaneousGesture(typeSwipe)
             if showSaved, let receipt = viewModel.entryNotice { SavedEntryBanner(receipt:receipt,allowJump:false) }
@@ -639,8 +628,11 @@ struct QuickAddTransactionSheet: View {
         } label: { Label(isFamily ? "账本 · 家庭" : "账本 · 我的",systemImage:isFamily ? "house" : "person") }
         .disabled(viewModel.scope != .all || linkingRefund)
     }
-    private var moreMenu: some View {
-        Menu {
+    @ViewBuilder private var entryTitleActions: some View {
+        Group {
+            if !linkingRefund && !hidden {
+                Button { showTemplates = true } label: { Label("记账模板", systemImage: "bookmark") }
+            }
             if viewModel.scope == .all && !linkingRefund { ledgerMenu }
             Button {
                 merchantInput = merchant
@@ -676,9 +668,7 @@ struct QuickAddTransactionSheet: View {
                     Toggle("语音遇到未知支出时发送事项给千问",isOn:$askAI)
                 }
             }
-        } label: {
-            Image(systemName:merchant.isEmpty && eventTag.isEmpty ? "ellipsis.circle" : "ellipsis.circle.fill")
-        }.disabled(voice.active).accessibilityLabel("更多记账选项")
+        }
     }
 
     private var entryList: some View {
@@ -702,13 +692,16 @@ struct QuickAddTransactionSheet: View {
 
     private var entryControls: some View {
         entryList
+            .toolbarTitleMenu {
+                entryTitleActions.disabled(voice.active || automatic != nil)
+            }
             .toolbar {
-                ToolbarItem(placement:.cancellationAction) { Button("取消") { requestClose() } }
-                ToolbarItemGroup(placement:.topBarTrailing) {
-                    if !linkingRefund && !hidden && !voice.active {
-                        Button { showTemplates = true } label: { Image(systemName:"bookmark") }.accessibilityLabel("记账模板")
-                    }
-                    moreMenu
+                ToolbarItem(placement:.cancellationAction) {
+                    Button { requestClose() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("取消")
+                }
+                if !linkingRefund && template == nil {
+                    ToolbarItem(placement:.topBarTrailing) { voiceToolbarButton }
                 }
                 ToolbarItemGroup(placement:.keyboard) {
                     Spacer()
