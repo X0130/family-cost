@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>豆豆的任务屋</title>
+  <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/3.5.0/model-viewer.min.js"></script>
+  <style>
+    :root {
+      --purple: #6b52b2;
+      --purple-soft: #f0ebff;
+      --teal: #0d736d;
+      --teal-soft: #e8f7f4;
+      --text: #241d35;
+      --muted: #817895;
+      --line: #e8e1f3;
+      --card: rgba(255,255,255,.88);
+      --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-height: 100%; background: #f6f3ff; }
+    body { font-family: var(--font); color: var(--text); -webkit-font-smoothing: antialiased; }
+    button { font: inherit; border: 0; cursor: pointer; }
+
+    .app { min-height: 100svh; padding: calc(env(safe-area-inset-top) + 12px) 15px calc(env(safe-area-inset-bottom) + 20px); background: radial-gradient(circle at 12% 0%, #fff 0 16%, transparent 38%), linear-gradient(160deg, #faf9ff, #f0ebff); }
+    .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .hello { color: var(--muted); font-size: 11px; font-weight: 700; }
+    .title { margin-top: 3px; font-size: 22px; font-weight: 850; letter-spacing: -.4px; }
+    .wallet { padding: 8px 10px; border-radius: 11px; color: var(--purple); background: #fff; box-shadow: 0 4px 12px rgba(80,50,120,.08); font-size: 12px; font-weight: 800; }
+
+    .pet-room { margin-top: 13px; padding: 12px; border: 1px solid #ddd2f6; border-radius: 22px; background: linear-gradient(145deg, rgba(255,255,255,.95), rgba(239,233,255,.93)); box-shadow: 0 12px 26px rgba(92,70,150,.12); }
+    .pet-name-row { display: flex; align-items: center; justify-content: space-between; }
+    .pet-name { font-size: 17px; font-weight: 850; }
+    .pet-level { padding: 5px 8px; border-radius: 8px; color: var(--purple); background: var(--purple-soft); font-size: 10px; font-weight: 850; }
+    .model-wrap { position: relative; height: 245px; margin-top: 5px; overflow: hidden; display: grid; place-items: center; }
+    .model-wrap::after { content: ""; position: absolute; left: 22%; right: 22%; bottom: 8px; height: 22px; border-radius: 50%; background: rgba(92,70,150,.13); filter: blur(5px); pointer-events: none; }
+    model-viewer { width: 100%; height: 245px; background: transparent; --poster-color: transparent; --progress-bar-color: var(--purple); z-index: 1; }
+    .status-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-top: 4px; }
+    .status { padding: 8px; border-radius: 11px; background: rgba(255,255,255,.75); }
+    .status-head { display: flex; justify-content: space-between; color: var(--muted); font-size: 10px; font-weight: 750; }
+    .status-head strong { color: var(--purple); }
+    .status-bar { height: 6px; margin-top: 6px; overflow: hidden; border-radius: 4px; background: #e7e0f5; }
+    .status-bar span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #b99bf0, #7155c6); }
+    .action-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-top: 9px; }
+    .action { padding: 9px 5px; border: 1px solid #e0d5f5; border-radius: 10px; color: var(--purple); background: #fff; font-size: 11px; font-weight: 800; }
+    .action:active, .task-button:active { transform: scale(.97); }
+
+    .mission { margin-top: 12px; padding: 14px; border: 1px solid #b8ded9; border-radius: 17px; background: linear-gradient(145deg, #fff, #effbf9); box-shadow: 0 8px 18px rgba(13,115,109,.08); }
+    .mission-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .mission-kicker { color: var(--teal); font-size: 10px; font-weight: 850; }
+    .mission-time { padding: 4px 7px; border-radius: 6px; color: var(--teal); background: var(--teal-soft); font-size: 10px; font-weight: 800; }
+    .mission-title { margin-top: 8px; font-size: 18px; font-weight: 850; line-height: 1.35; }
+    .mission-copy { margin-top: 4px; color: #527873; font-size: 11px; line-height: 1.45; }
+    .mission-bottom { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; padding-top: 9px; border-top: 1px solid rgba(13,115,109,.13); }
+    .rewards { display: flex; gap: 5px; flex-wrap: wrap; }
+    .reward { padding: 4px 6px; border-radius: 6px; color: var(--purple); background: var(--purple-soft); font-size: 10px; font-weight: 800; }
+    .task-button { padding: 9px 13px; border-radius: 10px; color: #fff; background: var(--teal); box-shadow: 0 5px 12px rgba(13,115,109,.2); font-size: 12px; font-weight: 850; }
+    .task-button.secondary { color: var(--teal); background: #fff; border: 1px solid #b8ded9; box-shadow: none; }
+
+    .section-head { display: flex; align-items: center; justify-content: space-between; margin: 17px 2px 8px; }
+    .section-head strong { font-size: 14px; }
+    .section-head span { color: var(--muted); font-size: 10px; font-weight: 700; }
+    .task-list { display: grid; gap: 8px; }
+    .task { padding: 11px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+    .task-row { display: flex; align-items: center; gap: 9px; }
+    .task-icon { width: 31px; height: 31px; display: grid; place-items: center; flex: 0 0 31px; border-radius: 10px; color: var(--teal); background: var(--teal-soft); font-size: 16px; }
+    .task-copy { flex: 1; min-width: 0; }
+    .task-title { font-size: 13px; font-weight: 800; }
+    .task-sub { margin-top: 3px; color: var(--muted); font-size: 10px; }
+    .task-button.small { padding: 7px 9px; font-size: 10px; }
+    .empty { padding: 22px 12px; border: 1px dashed #c9bce9; border-radius: 14px; color: var(--muted); background: rgba(255,255,255,.55); text-align: center; font-size: 11px; }
+    .toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 24px); z-index: 20; transform: translate(-50%, 12px); opacity: 0; padding: 10px 13px; border-radius: 11px; color: #fff; background: rgba(36,29,53,.93); font-size: 11px; font-weight: 700; transition: opacity .2s ease, transform .2s ease; pointer-events: none; }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header class="topbar">
+      <div><div class="hello">小雨的任务屋</div><div class="title">今天和豆豆一起冒险</div></div>
+      <div class="wallet" id="wallet">🍪 4</div>
+    </header>
+
+    <section class="pet-room">
+      <div class="pet-name-row"><div class="pet-name">豆豆</div><div class="pet-level">Lv.3</div></div>
+      <div class="model-wrap"><model-viewer id="petModel" src="pets/doudou-optimized.glb" poster="pets/doudou-default-cutout.png" camera-controls touch-action="pan-y" auto-rotate rotation-per-second="18deg" shadow-intensity="0.7" exposure="0.95" interaction-prompt="none" reveal="auto" loading="eager" alt="豆豆的三维橘白小狗角色"></model-viewer></div>
+      <div class="status-grid">
+        <div class="status"><div class="status-head"><span>🍪 饱腹</span><strong id="hungerValue">90%</strong></div><div class="status-bar"><span id="hungerBar" style="width:90%"></span></div></div>
+        <div class="status"><div class="status-head"><span>♥ 快乐</span><strong id="happyValue">72%</strong></div><div class="status-bar"><span id="happyBar" style="width:72%"></span></div></div>
+        <div class="status"><div class="status-head"><span>⚡ 精力</span><strong id="energyValue">100%</strong></div><div class="status-bar"><span id="energyBar" style="width:100%"></span></div></div>
+      </div>
+      <div class="action-row"><button class="action" onclick="interact('head')">摸摸头</button><button class="action" onclick="interact('feed')">喂零食</button><button class="action" onclick="interact('play')">逗它玩</button></div>
+    </section>
+
+    <section id="missionArea"></section>
+
+    <div class="section-head"><strong>今天的任务</strong><span id="taskSummary"></span></div>
+    <section class="task-list" id="taskList"></section>
+  </main>
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const tasks = [
+      { id: 1, title: '整理自己的玩具', time: '今天 17:30', status: 'available', food: 2, exp: 8 },
+      { id: 2, title: '给餐桌摆好餐具', time: '今天 18:00', status: 'available', food: 1, exp: 5 },
+      { id: 3, title: '晚上 8 点倒垃圾', time: '今天 20:00', status: 'available', food: 1, exp: 5 }
+    ];
+    const pet = { food: 4, happiness: 72, energy: 100, exp: 28, nextExp: 45 };
+    let toastTimer;
+
+    function showToast(text) {
+      const node = document.getElementById('toast');
+      node.textContent = text;
+      node.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => node.classList.remove('show'), 1800);
+    }
+
+    function setMeter(name, value) {
+      const safe = Math.max(0, Math.min(100, value));
+      document.getElementById(`${name}Value`).textContent = `${safe}%`;
+      document.getElementById(`${name}Bar`).style.width = `${safe}%`;
+    }
+
+    function refreshPet() {
+      document.getElementById('wallet').textContent = `🍪 ${pet.food}`;
+      setMeter('hunger', Math.min(100, 42 + pet.food * 12));
+      setMeter('happy', pet.happiness);
+      setMeter('energy', pet.energy);
+    }
+
+    function interact(kind) {
+      if (kind === 'feed') {
+        if (pet.food <= 0) return showToast('豆豆还想再吃一口');
+        pet.food -= 1;
+        pet.happiness = Math.min(100, pet.happiness + 5);
+        refreshPet();
+        showToast('豆豆吃到了零食');
+      } else if (kind === 'head') {
+        pet.happiness = Math.min(100, pet.happiness + 2);
+        refreshPet();
+        showToast('豆豆喜欢摸摸头');
+      } else {
+        pet.energy = Math.max(0, pet.energy - 4);
+        pet.happiness = Math.min(100, pet.happiness + 4);
+        refreshPet();
+        showToast('豆豆陪你玩了一会儿');
+      }
+      const model = document.getElementById('petModel');
+      model.style.transform = kind === 'feed' ? 'translateY(3px) rotate(-2deg)' : 'translateY(-5px) rotate(2deg)';
+      setTimeout(() => model.style.transform = '', 500);
+    }
+
+    function claimTask(id) {
+      const task = tasks.find(item => item.id === id);
+      if (!task) return;
+      task.status = 'active';
+      renderTasks();
+      showToast(`已接单「${task.title}」`);
+    }
+
+    function completeTask(id) {
+      const task = tasks.find(item => item.id === id);
+      if (!task) return;
+      task.status = 'done';
+      pet.food += task.food;
+      pet.exp += task.exp;
+      pet.happiness = Math.min(100, pet.happiness + 6);
+      pet.energy = Math.max(0, pet.energy - 8);
+      refreshPet();
+      renderTasks();
+      showToast(`完成任务，豆豆获得 ${task.food} 个零食和 ${task.exp} 点经验`);
+    }
+
+    function renderMission() {
+      const active = tasks.find(task => task.status === 'active');
+      const available = tasks.find(task => task.status === 'available');
+      const task = active || available;
+      const area = document.getElementById('missionArea');
+      if (!task) {
+        area.innerHTML = '<section class="mission"><div class="mission-title">今天的任务都完成了</div><div class="mission-copy">豆豆在等你一起玩。</div></section>';
+        return;
+      }
+      const activeState = task.status === 'active';
+      area.innerHTML = `<section class="mission"><div class="mission-top"><span class="mission-kicker">${activeState ? '我正在做' : '最近的任务'}</span><span class="mission-time">${task.time}</span></div><div class="mission-title">${task.title}</div><div class="mission-copy">${activeState ? '完成后提交给爸妈确认，奖励会马上到账。' : '接下后就成为你的任务，完成可以帮助豆豆成长。'}</div><div class="mission-bottom"><div class="rewards"><span class="reward">🍪 +${task.food}</span><span class="reward">✨ +${task.exp} 经验</span></div><button class="task-button" onclick="${activeState ? `completeTask(${task.id})` : `claimTask(${task.id})`}">${activeState ? '完成任务' : '接单'}</button></div></section>`;
+    }
+
+    function renderTasks() {
+      const list = document.getElementById('taskList');
+      const remaining = tasks.filter(task => task.status !== 'done');
+      document.getElementById('taskSummary').textContent = `${tasks.filter(task => task.status === 'done').length}/${tasks.length} 已完成`;
+      list.innerHTML = remaining.length ? remaining.map(task => `<article class="task"><div class="task-row"><div class="task-icon">⌂</div><div class="task-copy"><div class="task-title">${task.title}</div><div class="task-sub">${task.time} · 🍪 +${task.food} · ✨ +${task.exp}</div></div><button class="task-button small ${task.status === 'active' ? 'secondary' : ''}" onclick="${task.status === 'active' ? `completeTask(${task.id})` : `claimTask(${task.id})`}">${task.status === 'active' ? '完成' : '接单'}</button></div></article>`).join('') : '<div class="empty">今天的任务完成啦，豆豆很开心。</div>';
+      renderMission();
+    }
+
+    renderTasks();
+  </script>
+</body>
+</html>
+

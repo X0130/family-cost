@@ -1,0 +1,1423 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FamilyRemind — 家庭提醒原型</title>
+  <style>
+    :root {
+      --bg-canvas: #eef1f4;
+      --bg-surface: #ffffff;
+      --bg-subtle: #f6f7f9;
+      --border: #e3e7ec;
+      --border-strong: #cfd6de;
+      --text-primary: #14171f;
+      --text-secondary: #5f6876;
+      --text-muted: #8b95a5;
+      --accent: #0d736d;
+      --accent-soft: #e6f4f2;
+      --blue: #3972c9;
+      --blue-soft: #eaf1ff;
+      --orange: #b45309;
+      --orange-soft: #fff4df;
+      --red: #c24145;
+      --red-soft: #fdebed;
+      --green: #15803d;
+      --green-soft: #eaf7ef;
+      --radius: 14px;
+      --radius-sm: 9px;
+      --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--font);
+      background: var(--bg-canvas);
+      color: var(--text-primary);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, select { font: inherit; }
+    button { cursor: pointer; }
+
+    .top-strip {
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 18px 20px 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .brand-row, .top-actions, .member-switcher, .sync-pill, .brand-mark, .status-actions {
+      display: flex;
+      align-items: center;
+    }
+
+    .brand-row { gap: 10px; }
+    .brand-mark {
+      width: 32px;
+      height: 32px;
+      justify-content: center;
+      border-radius: 9px;
+      color: #fff;
+      background: var(--accent);
+      font-weight: 800;
+      font-size: 17px;
+      box-shadow: 0 5px 12px rgba(13, 115, 109, .18);
+    }
+
+    .brand-name { font-size: 16px; font-weight: 750; }
+    .brand-subtitle { color: var(--text-muted); font-size: 12px; margin-top: 2px; }
+    .top-actions { gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+
+    .member-switcher {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 3px;
+    }
+
+    .member-switcher button {
+      border: 0;
+      background: transparent;
+      color: var(--text-secondary);
+      padding: 7px 10px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 650;
+    }
+
+    .member-switcher button.active { background: var(--accent); color: #fff; }
+
+    .sync-pill {
+      gap: 7px;
+      padding: 7px 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      border-radius: 10px;
+      color: var(--text-secondary);
+      font-size: 12px;
+    }
+
+    .sync-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
+
+    .workspace {
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 18px 20px 36px;
+      display: grid;
+      grid-template-columns: 390px minmax(0, 1fr);
+      gap: 24px;
+      align-items: start;
+    }
+
+    .phone-shell {
+      width: 390px;
+      height: 780px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-strong);
+      border-radius: 44px;
+      box-shadow: 0 20px 50px rgba(20, 23, 31, .14), inset 0 0 0 3px rgba(255, 255, 255, .65);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+
+    .status-bar {
+      height: 44px;
+      flex-shrink: 0;
+      padding: 0 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: rgba(255, 255, 255, .86);
+      backdrop-filter: blur(18px) saturate(180%);
+      font-size: 12px;
+      font-weight: 650;
+      position: relative;
+      z-index: 4;
+    }
+
+    .dynamic-island {
+      position: absolute;
+      left: 50%;
+      top: 10px;
+      transform: translateX(-50%);
+      width: 96px;
+      height: 24px;
+      border-radius: 14px;
+      background: #0c0e12;
+      transition: width .28s ease;
+    }
+
+    .dynamic-island.active { width: 138px; }
+
+    .app-header {
+      flex-shrink: 0;
+      padding: 5px 16px 12px;
+      background: rgba(255, 255, 255, .86);
+      backdrop-filter: blur(18px) saturate(180%);
+      border-bottom: 1px solid var(--border);
+      position: relative;
+      z-index: 3;
+    }
+
+    .header-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .header-title { display: flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 750; }
+    .member-chip { padding: 3px 7px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 700; }
+    .status-actions { gap: 7px; }
+
+    .icon-btn {
+      width: 32px;
+      height: 32px;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-size: 16px;
+    }
+
+    .scope-bar {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 3px;
+      padding: 3px;
+      border-radius: 10px;
+      background: #eef1f4;
+    }
+
+    .scope-bar button {
+      border: 0;
+      padding: 7px 4px;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 680;
+    }
+
+    .scope-bar button.active {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      box-shadow: 0 2px 5px rgba(20, 23, 31, .08);
+    }
+
+    .phone-content {
+      min-height: 0;
+      flex: 1;
+      overflow: auto;
+      padding: 14px 14px 98px;
+      scrollbar-width: none;
+    }
+
+    .phone-content::-webkit-scrollbar { display: none; }
+
+    .page { animation: fadeIn .2s ease; }
+    @keyframes fadeIn { from { opacity: .4; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+
+    .today-card {
+      padding: 16px;
+      border-radius: 17px;
+      color: #fff;
+      background: linear-gradient(135deg, #0d736d, #188a80);
+      box-shadow: 0 10px 24px rgba(13, 115, 109, .18);
+      margin-bottom: 13px;
+    }
+
+    .today-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+    .today-card-label { font-size: 12px; opacity: .82; }
+    .today-card-number { margin-top: 4px; font-size: 29px; font-weight: 780; letter-spacing: -1px; }
+    .today-card-copy { margin-top: 4px; font-size: 12px; opacity: .84; }
+    .progress-ring { width: 54px; height: 54px; position: relative; flex-shrink: 0; }
+    .progress-ring svg { width: 54px; height: 54px; transform: rotate(-90deg); }
+    .progress-ring circle { fill: none; stroke-width: 5; }
+    .progress-ring .track { stroke: rgba(255, 255, 255, .25); }
+    .progress-ring .value { stroke: #fff; stroke-linecap: round; transition: stroke-dashoffset .35s ease; }
+    .progress-ring span { position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; font-weight: 750; }
+
+    .nearest-card {
+      padding: 14px;
+      margin-bottom: 12px;
+      border: 1px solid #b9dfdb;
+      border-radius: 17px;
+      background: linear-gradient(145deg, #ffffff, #f1fbf9);
+      box-shadow: 0 8px 20px rgba(13, 115, 109, .10);
+      cursor: pointer;
+    }
+    .nearest-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .nearest-kicker { color: var(--accent); font-size: 11px; font-weight: 800; }
+    .nearest-audience { padding: 4px 7px; border-radius: 6px; color: var(--blue); background: var(--blue-soft); font-size: 10px; font-weight: 750; }
+    .nearest-title { margin-top: 9px; font-size: 18px; font-weight: 780; line-height: 1.35; letter-spacing: -.2px; }
+    .nearest-meta { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 7px; }
+    .nearest-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 13px; padding-top: 10px; border-top: 1px solid rgba(13, 115, 109, .12); }
+    .nearest-owner { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-secondary); font-size: 11px; }
+    .nearest-owner strong { color: var(--text-primary); }
+    .dispatch-strip { display: flex; align-items: center; gap: 9px; padding: 10px 11px; margin-bottom: 12px; border: 1px solid #f3d5a4; border-radius: 12px; background: var(--orange-soft); color: var(--orange); }
+    .dispatch-strip-icon { width: 27px; height: 27px; display: grid; place-items: center; flex-shrink: 0; border-radius: 8px; background: #fff; font-size: 14px; }
+    .dispatch-strip-copy { flex: 1; min-width: 0; }
+    .dispatch-strip-copy strong { display: block; font-size: 12px; }
+    .dispatch-strip-copy span { display: block; margin-top: 2px; color: #9b6b28; font-size: 10px; }
+    .dispatch-strip button { border: 0; background: transparent; color: var(--orange); font-size: 11px; font-weight: 800; }
+
+    .pet-card {
+      padding: 14px;
+      margin-bottom: 12px;
+      border: 1px solid #d9caf4;
+      border-radius: 17px;
+      color: #3d315f;
+      background: linear-gradient(145deg, #fbf9ff, #f2edff);
+      box-shadow: 0 8px 20px rgba(122, 99, 199, .12);
+    }
+    .pet-top { display: flex; align-items: center; gap: 11px; }
+    .pet-stage { width: 118px; height: 112px; position: relative; flex-shrink: 0; perspective: 520px; }
+    .pet-shadow { position: absolute; left: 18px; bottom: 5px; width: 83px; height: 17px; border-radius: 50%; background: rgba(87, 63, 148, .18); filter: blur(4px); transform: rotate(-4deg); }
+    .pet-3d { position: absolute; left: 5px; top: 1px; width: 106px; height: 106px; transform-style: preserve-3d; transform: rotateX(7deg) rotateY(-10deg); transform-origin: bottom center; animation: petFloat 3.8s ease-in-out infinite; }
+    .pet-body { position: absolute; left: 20px; bottom: 11px; width: 74px; height: 60px; border-radius: 50% 50% 43% 43%; background: radial-gradient(circle at 28% 18%, #ffdca5 0 12%, transparent 26%), linear-gradient(150deg, #f6ad5d, #c86833 72%); box-shadow: inset -10px -10px 0 rgba(132, 61, 35, .13), inset 8px 9px 0 rgba(255, 224, 173, .26), 7px 11px 11px rgba(98, 49, 40, .16); transform: translateZ(1px); }
+    .pet-belly { position: absolute; left: 16px; top: 17px; width: 42px; height: 32px; border-radius: 50%; background: rgba(255, 224, 173, .48); transform: translateZ(8px); }
+    .pet-head { position: absolute; left: 7px; top: 8px; z-index: 3; width: 92px; height: 75px; border-radius: 48% 48% 44% 44%; background: radial-gradient(circle at 30% 18%, #ffdba3 0 12%, transparent 28%), linear-gradient(150deg, #f5ad5d, #cc6b37 76%); box-shadow: inset -9px -9px 0 rgba(132, 61, 35, .12), inset 8px 8px 0 rgba(255, 224, 173, .22), 7px 10px 12px rgba(98, 49, 40, .16); transform: translateZ(9px); }
+    .pet-ear { position: absolute; top: -13px; z-index: -1; width: 32px; height: 39px; border-radius: 60% 60% 24% 24%; background: linear-gradient(145deg, #f5ae61, #c56432); clip-path: polygon(50% 0, 100% 88%, 13% 100%); filter: drop-shadow(3px 5px 3px rgba(98, 49, 40, .14)); }
+    .pet-ear::after { content: ""; position: absolute; left: 9px; top: 9px; width: 14px; height: 21px; border-radius: 50%; background: #ef9a96; opacity: .75; transform: rotate(-5deg); }
+    .pet-ear.left { left: 9px; transform: rotate(-21deg); }
+    .pet-ear.right { right: 9px; transform: rotate(21deg); }
+    .pet-face { position: absolute; inset: 0; }
+    .pet-eye { position: absolute; top: 31px; width: 14px; height: 17px; border-radius: 50%; background: #2b2130; box-shadow: inset 2px 2px 0 rgba(255, 255, 255, .55), 0 2px 2px rgba(98, 49, 40, .2); animation: petBlink 5.6s ease-in-out infinite; }
+    .pet-eye::after { content: ""; position: absolute; right: 2px; top: 3px; width: 4px; height: 4px; border-radius: 50%; background: #fff; }
+    .pet-eye.left { left: 22px; }
+    .pet-eye.right { right: 22px; }
+    .pet-muzzle { position: absolute; left: 26px; top: 45px; width: 40px; height: 25px; border-radius: 50%; background: #ffe1b0; box-shadow: inset 0 -3px 0 rgba(207, 117, 70, .12); }
+    .pet-nose { position: absolute; left: 16px; top: 4px; width: 9px; height: 7px; border-radius: 48% 48% 55% 55%; background: #58333a; }
+    .pet-mouth { position: absolute; left: 15px; top: 11px; width: 11px; height: 7px; border-bottom: 2px solid #58333a; border-radius: 0 0 12px 12px; }
+    .pet-cheek { position: absolute; top: 50px; width: 12px; height: 7px; border-radius: 50%; background: rgba(239, 132, 140, .58); }
+    .pet-cheek.left { left: 12px; }
+    .pet-cheek.right { right: 12px; }
+    .pet-foot { position: absolute; z-index: 4; bottom: 5px; width: 25px; height: 19px; border-radius: 52% 52% 44% 44%; background: linear-gradient(150deg, #f6b166, #c96937); box-shadow: inset -4px -4px 0 rgba(132, 61, 35, .12), 3px 5px 5px rgba(98, 49, 40, .12); }
+    .pet-foot.left { left: 18px; transform: rotate(-8deg) translateZ(7px); }
+    .pet-foot.right { right: 18px; transform: rotate(8deg) translateZ(7px); }
+    .pet-tail { position: absolute; right: -2px; bottom: 31px; z-index: 0; width: 38px; height: 49px; border-radius: 60% 70% 58% 45%; background: linear-gradient(145deg, #f4ab5d, #bd6035); box-shadow: inset -6px -6px 0 rgba(132, 61, 35, .12), 5px 8px 8px rgba(98, 49, 40, .12); transform: rotate(29deg) translateZ(-3px); }
+    @keyframes petFloat { 0%, 100% { transform: rotateX(7deg) rotateY(-10deg) translateY(0); } 50% { transform: rotateX(7deg) rotateY(-10deg) translateY(-4px); } }
+    @keyframes petBlink { 0%, 46%, 50%, 100% { transform: scaleY(1); } 48% { transform: scaleY(.12); } }
+    .pet-heading { flex: 1; min-width: 0; }
+    .pet-heading strong { display: block; font-size: 17px; }
+    .pet-heading span { display: block; margin-top: 4px; color: #766a96; font-size: 11px; }
+    .pet-level { padding: 5px 8px; border-radius: 8px; color: #6b52b2; background: #fff; font-size: 10px; font-weight: 800; }
+    .pet-progress-label { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; color: #766a96; font-size: 10px; font-weight: 700; }
+    .pet-progress { height: 8px; margin-top: 6px; overflow: hidden; border-radius: 5px; background: rgba(122, 99, 199, .14); }
+    .pet-progress > span { display: block; width: 62%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #a889ef, #6e57c2); }
+    .pet-rewards { display: flex; gap: 7px; margin-top: 12px; }
+    .pet-reward { flex: 1; padding: 8px 9px; border-radius: 10px; background: rgba(255, 255, 255, .72); }
+    .pet-reward strong { display: block; font-size: 13px; }
+    .pet-reward span { display: block; margin-top: 3px; color: #766a96; font-size: 10px; }
+    .pet-goal { display: flex; align-items: center; gap: 9px; margin-top: 12px; padding: 9px 10px; border-radius: 11px; color: #5f4b8e; background: rgba(255, 255, 255, .75); font-size: 11px; line-height: 1.45; }
+    .pet-goal-icon { width: 26px; height: 26px; display: grid; place-items: center; flex-shrink: 0; border-radius: 8px; background: #fff; font-size: 14px; }
+    .real-pet-stage { width: 132px; height: 128px; overflow: visible; cursor: pointer; }
+    .real-pet-3d { left: 0; top: 0; width: 126px; height: 126px; overflow: hidden; border-radius: 19px; background: transparent; box-shadow: 0 8px 15px rgba(80, 50, 120, .15); transform: none; animation: none; position: relative; }
+    .real-pet-3d.interact-happy { animation: petImageHappy .7s cubic-bezier(.22, 1.2, .36, 1); }
+    .real-pet-3d.interact-laugh { animation: petImageLaugh .75s cubic-bezier(.22, 1.2, .36, 1); }
+    .real-pet-3d.interact-eat { animation: petImageEat 1.1s ease-in-out; }
+    .pet-image { width: 100%; height: 100%; display: block; object-fit: cover; border-radius: inherit; }
+    .pet-fallback-image { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; display: block; object-fit: cover; border-radius: inherit; }
+    .pet-model { position: relative; z-index: 1; width: 100%; height: 100%; display: block; border-radius: inherit; background: transparent !important; --poster-color: transparent; --progress-bar-color: #6b52b2; }
+    .pet-bubble { position: absolute; left: 78px; top: -7px; z-index: 12; min-width: 62px; padding: 6px 8px; border: 1px solid #e0d5f5; border-radius: 10px 10px 10px 3px; color: #6b52b2; background: #fff; box-shadow: 0 6px 12px rgba(80, 50, 120, .12); font-size: 10px; font-weight: 800; opacity: 0; transform: translateY(5px) scale(.92); transition: opacity .18s ease, transform .18s ease; pointer-events: none; white-space: nowrap; }
+    .pet-bubble.show { opacity: 1; transform: translateY(0) scale(1); }
+    .pet-interaction-row { display: flex; gap: 6px; margin-top: 11px; }
+    .pet-interaction-btn { flex: 1; padding: 8px 6px; border: 1px solid #e0d5f5; border-radius: 9px; background: #fff; color: #6b52b2; font-size: 10px; font-weight: 800; }
+    .outfit-strip { display: flex; gap: 7px; overflow-x: auto; margin-top: 10px; padding: 1px 1px 4px; scrollbar-width: none; }
+    .outfit-strip::-webkit-scrollbar { display: none; }
+    .outfit-card { width: 66px; flex: 0 0 66px; padding: 4px 4px 5px; border: 1px solid #e8e1f5; border-radius: 10px; background: #fff; color: #766a96; font-size: 9px; font-weight: 750; }
+    .outfit-card.active { border-color: #a98ce9; background: #f2edff; color: #6b52b2; box-shadow: 0 3px 8px rgba(122, 99, 199, .14); }
+    .outfit-thumb { width: 56px; height: 56px; display: block; margin-bottom: 4px; border-radius: 8px; object-fit: cover; background: #e7e3df; }
+    .kid-home { animation: fadeIn .2s ease; }
+    .pet-room { padding: 13px; margin-bottom: 12px; overflow: hidden; border: 1px solid #d9caf4; border-radius: 19px; color: #3d315f; background: radial-gradient(circle at 18% 8%, #fff 0 15%, transparent 34%), linear-gradient(145deg, #fbf9ff, #eee8ff); box-shadow: 0 10px 22px rgba(122, 99, 199, .13); }
+    .pet-room-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .pet-room-name { display: flex; align-items: center; gap: 7px; font-size: 18px; font-weight: 800; }
+    .pet-room-name small { padding: 4px 7px; border-radius: 7px; color: #6b52b2; background: #fff; font-size: 10px; font-weight: 800; }
+    .pet-wallet { display: flex; align-items: center; gap: 5px; padding: 6px 8px; border-radius: 8px; color: #6b52b2; background: rgba(255,255,255,.8); font-size: 11px; font-weight: 800; }
+    .pet-room-scene { position: relative; min-height: 218px; margin: 7px -3px 0; display: grid; place-items: center; }
+    .pet-room-scene::before { content: ""; position: absolute; left: 18%; right: 18%; bottom: 5px; height: 26px; border-radius: 50%; background: rgba(122, 99, 199, .13); filter: blur(4px); }
+    .hero-pet-stage { width: 220px; height: 220px; z-index: 1; }
+    .hero-pet-3d { left: 0; top: 0; width: 212px; height: 212px; border-radius: 26px; box-shadow: 0 12px 22px rgba(80, 50, 120, .16); }
+    .hero-pet-stage .pet-bubble { left: 153px; top: 2px; }
+    .pet-status-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-top: 4px; }
+    .pet-status { padding: 8px 8px 9px; border-radius: 11px; background: rgba(255,255,255,.72); }
+    .pet-status-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; color: #766a96; font-size: 10px; font-weight: 750; }
+    .pet-status-head strong { color: #5f4b8e; font-size: 10px; }
+    .pet-status-bar { height: 6px; margin-top: 6px; overflow: hidden; border-radius: 4px; background: #e7e0f4; }
+    .pet-status-bar span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #b99bf0, #7155c6); }
+    .pet-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-top: 9px; }
+    .pet-action { padding: 9px 5px; border: 1px solid #e0d5f5; border-radius: 10px; background: #fff; color: #6b52b2; font-size: 11px; font-weight: 800; }
+    .pet-action:active { transform: scale(.97); }
+    .adventure-card { padding: 13px; margin-bottom: 12px; border: 1px solid #b9dfdb; border-radius: 16px; background: linear-gradient(145deg, #fff, #f0fbf9); box-shadow: 0 7px 16px rgba(13, 115, 109, .08); }
+    .adventure-head { display: flex; align-items: center; justify-content: space-between; gap: 9px; }
+    .adventure-kicker { color: var(--accent); font-size: 10px; font-weight: 850; }
+    .adventure-time { padding: 4px 7px; border-radius: 6px; color: var(--accent); background: var(--accent-soft); font-size: 10px; font-weight: 800; }
+    .adventure-title { margin-top: 7px; font-size: 17px; font-weight: 800; line-height: 1.35; }
+    .adventure-copy { margin-top: 4px; color: var(--text-secondary); font-size: 11px; line-height: 1.45; }
+    .adventure-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 11px; padding-top: 9px; border-top: 1px solid rgba(13,115,109,.12); }
+    .adventure-reward { display: flex; gap: 5px; flex-wrap: wrap; }
+    .adventure-reward span { padding: 4px 6px; border-radius: 6px; color: #6b52b2; background: #f2edff; font-size: 10px; font-weight: 750; }
+    .adventure-empty { padding: 16px; border: 1px dashed #b9dfdb; border-radius: 12px; color: #39746e; background: rgba(255,255,255,.55); font-size: 11px; text-align: center; }
+    .kid-progress-card { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 12px; padding: 12px; margin-bottom: 12px; border: 1px solid var(--border); border-radius: 15px; background: var(--bg-surface); }
+    .kid-progress-card strong { display: block; font-size: 14px; }
+    .kid-progress-card span { display: block; margin-top: 4px; color: var(--text-secondary); font-size: 10px; }
+    .kid-progress-ring { width: 46px; height: 46px; display: grid; place-items: center; border: 6px solid #e9e1f7; border-top-color: #7658c8; border-right-color: #a98ce9; border-radius: 50%; color: #6b52b2; font-size: 10px; font-weight: 850; }
+    @keyframes petImageHappy { 0%, 100% { transform: translateY(0) rotate(0); } 28% { transform: translateY(-7px) rotate(-4deg); } 58% { transform: translateY(-3px) rotate(4deg); } }
+    @keyframes petImageLaugh { 0%, 100% { transform: scale(1); } 35% { transform: scale(1.04, .96); } 65% { transform: scale(.97, 1.03); } }
+    @keyframes petImageEat { 0%, 100% { transform: translateY(0) rotate(0); } 25% { transform: translateY(2px) rotate(-3deg); } 50% { transform: translateY(3px) rotate(3deg); } 75% { transform: translateY(0) rotate(-2deg); } }
+
+    .mission-card { padding: 12px; margin-bottom: 9px; border: 1px solid var(--border); border-radius: 15px; background: var(--bg-surface); box-shadow: 0 2px 6px rgba(20, 23, 31, .025); }
+    .mission-card.review { border-color: #f3d5a4; background: #fffaf2; }
+    .mission-top { display: flex; align-items: flex-start; gap: 9px; }
+    .mission-icon { width: 31px; height: 31px; display: grid; place-items: center; flex-shrink: 0; border-radius: 10px; background: var(--accent-soft); color: var(--accent); font-size: 16px; }
+    .mission-copy { flex: 1; min-width: 0; }
+    .mission-title { font-size: 14px; font-weight: 750; line-height: 1.35; }
+    .mission-subtitle { margin-top: 4px; color: var(--text-secondary); font-size: 11px; line-height: 1.45; }
+    .mission-time { padding: 4px 6px; border-radius: 6px; color: var(--accent); background: var(--accent-soft); font-size: 10px; font-weight: 750; white-space: nowrap; }
+    .mission-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 9px; border-top: 1px solid #f0f2f4; }
+    .reward-chips { display: flex; gap: 5px; flex-wrap: wrap; }
+    .reward-chip { padding: 4px 6px; border-radius: 6px; color: #6b52b2; background: #f2edff; font-size: 10px; font-weight: 750; }
+    .mission-state { color: var(--text-muted); font-size: 10px; font-weight: 700; }
+
+    .pet-showcase { padding: 13px; margin-bottom: 13px; border: 1px solid #e0d5f5; border-radius: 15px; background: linear-gradient(145deg, #fff, #faf8ff); }
+    .showcase-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .showcase-head h2 { margin: 0; font-size: 14px; font-weight: 760; }
+    .showcase-head button { border: 0; background: transparent; color: #6b52b2; font-size: 11px; font-weight: 800; }
+    .showcase-copy { margin-top: 4px; color: var(--text-secondary); font-size: 10px; }
+    .showcase-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-top: 11px; }
+    .showcase-card { min-width: 0; padding: 8px 6px; border: 1px solid #eee9f8; border-radius: 11px; background: #fff; text-align: center; }
+    .showcase-avatar { width: 47px; height: 47px; margin: 0 auto 6px; display: grid; place-items: center; border: 2px solid #fff; border-radius: 16px; font-size: 25px; box-shadow: inset -5px -6px 0 rgba(80, 50, 120, .10), 0 4px 8px rgba(80, 50, 120, .12); }
+    .showcase-name { overflow: hidden; color: var(--text-primary); font-size: 11px; font-weight: 750; text-overflow: ellipsis; white-space: nowrap; }
+    .showcase-level { margin-top: 3px; color: #766a96; font-size: 10px; }
+    .showcase-badge { display: inline-block; max-width: 100%; margin-top: 5px; padding: 3px 5px; overflow: hidden; border-radius: 5px; color: #6b52b2; background: #f2edff; font-size: 9px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+    .plaza-intro { padding: 11px 12px; margin-bottom: 13px; border-radius: 12px; color: #5f4b8e; background: #f5f0ff; font-size: 11px; line-height: 1.55; }
+    .plaza-filter { display: flex; gap: 6px; margin-bottom: 12px; }
+    .plaza-filter button { padding: 7px 9px; border: 1px solid #e5def5; border-radius: 8px; background: #fff; color: #766a96; font-size: 11px; font-weight: 700; }
+    .plaza-filter button.active { border-color: #cfc0f1; color: #6b52b2; background: #f2edff; }
+    .plaza-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid #f0edf6; }
+    .plaza-row:last-child { border-bottom: 0; }
+    .plaza-row .showcase-avatar { width: 49px; height: 49px; margin: 0; flex-shrink: 0; }
+    .plaza-info { flex: 1; min-width: 0; }
+    .plaza-info strong { display: block; font-size: 13px; }
+    .plaza-info span { display: block; margin-top: 3px; color: var(--text-secondary); font-size: 10px; }
+    .plaza-action { padding: 6px 8px; border: 1px solid #e0d5f5; border-radius: 7px; background: #faf8ff; color: #6b52b2; font-size: 10px; font-weight: 800; }
+
+    .quick-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 15px; }
+    .quick-tile {
+      min-height: 58px;
+      padding: 9px 8px;
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      background: var(--bg-surface);
+      text-align: left;
+      color: var(--text-primary);
+      transition: transform .15s ease, border-color .15s ease;
+    }
+    .quick-tile:active { transform: scale(.97); }
+    .quick-tile strong { display: block; font-size: 15px; }
+    .quick-tile span { display: block; margin-top: 3px; color: var(--text-muted); font-size: 11px; }
+    .quick-tile.accent { border-color: #b9dfdb; background: var(--accent-soft); }
+    .quick-tile.accent strong { color: var(--accent); }
+
+    .section-head { display: flex; align-items: center; justify-content: space-between; margin: 16px 2px 8px; }
+    .section-head h2 { margin: 0; font-size: 14px; font-weight: 760; }
+    .section-head button { border: 0; background: transparent; color: var(--accent); font-size: 12px; font-weight: 700; padding: 4px; }
+    .section-label { color: var(--text-muted); font-size: 11px; font-weight: 700; letter-spacing: .2px; }
+
+    .reminder-card {
+      padding: 12px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 15px;
+      margin-bottom: 9px;
+      box-shadow: 0 2px 6px rgba(20, 23, 31, .025);
+      transition: opacity .2s ease, transform .2s ease, border-color .2s ease;
+    }
+
+    .reminder-card.done { opacity: .63; }
+    .reminder-card.overdue { border-color: #f0c8cb; background: #fffafb; }
+    .reminder-main { display: flex; gap: 10px; align-items: flex-start; }
+    .check-btn {
+      width: 24px;
+      height: 24px;
+      margin-top: 1px;
+      flex-shrink: 0;
+      border: 2px solid #cbd3dc;
+      border-radius: 50%;
+      background: #fff;
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-size: 13px;
+      font-weight: 800;
+      transition: all .18s ease;
+    }
+    .check-btn.done { background: var(--accent); border-color: var(--accent); }
+    .reminder-title { font-size: 14px; font-weight: 700; line-height: 1.35; }
+    .reminder-card.done .reminder-title { text-decoration: line-through; color: var(--text-muted); }
+    .reminder-meta { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 5px; color: var(--text-secondary); font-size: 11px; }
+    .time-pill, .repeat-pill, .overdue-pill, .all-pill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px; border-radius: 5px; font-weight: 650; }
+    .time-pill { color: var(--accent); background: var(--accent-soft); }
+    .repeat-pill { color: var(--text-secondary); background: #f1f3f5; }
+    .overdue-pill { color: var(--red); background: var(--red-soft); }
+    .all-pill { color: var(--blue); background: var(--blue-soft); }
+    .unclaimed-pill { color: var(--orange); background: var(--orange-soft); }
+    .reminder-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 9px; border-top: 1px solid #f0f2f4; }
+    .assignee { display: flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 11px; min-width: 0; }
+    .avatar-stack { display: flex; align-items: center; padding-left: 3px; }
+    .avatar { width: 22px; height: 22px; margin-left: -3px; display: grid; place-items: center; border: 2px solid #fff; border-radius: 50%; color: #fff; font-size: 10px; font-weight: 750; box-shadow: 0 1px 3px rgba(20, 23, 31, .1); }
+    .avatar.more { background: #dfe5eb; color: var(--text-secondary); }
+    .card-actions { display: flex; gap: 6px; }
+    .small-btn { padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; background: #fff; color: var(--text-secondary); font-size: 11px; font-weight: 700; }
+    .small-btn.primary { border-color: #b9dfdb; background: var(--accent-soft); color: var(--accent); }
+    .small-btn:active, .btn:active, .fab:active { transform: scale(.97); }
+
+    .empty-state { padding: 34px 16px; border: 1px dashed var(--border-strong); border-radius: 15px; color: var(--text-muted); text-align: center; background: rgba(255,255,255,.5); }
+    .empty-state .empty-icon { font-size: 30px; margin-bottom: 8px; }
+    .empty-state strong { display: block; color: var(--text-secondary); font-size: 13px; }
+    .empty-state p { margin: 5px 0 0; font-size: 12px; }
+
+    .tab-bar {
+      position: absolute;
+      left: 14px;
+      right: 14px;
+      bottom: 9px;
+      z-index: 5;
+      height: 65px;
+      display: grid;
+      grid-template-columns: 1fr 1fr 62px 1fr 1fr;
+      align-items: center;
+      padding: 6px;
+      border: 1px solid rgba(207, 214, 222, .9);
+      border-radius: 23px;
+      background: rgba(255, 255, 255, .85);
+      backdrop-filter: blur(18px) saturate(180%);
+      box-shadow: 0 12px 26px rgba(20, 23, 31, .15);
+    }
+
+    .tab-btn { height: 51px; border: 0; background: transparent; border-radius: 15px; color: var(--text-muted); font-size: 10px; font-weight: 700; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
+    .tab-btn .tab-icon { font-size: 18px; line-height: 1; }
+    .tab-btn.active { color: var(--accent); background: var(--accent-soft); }
+    .fab { width: 49px; height: 49px; justify-self: center; border: 0; border-radius: 50%; color: #fff; background: var(--accent); font-size: 28px; line-height: 1; font-weight: 300; box-shadow: 0 7px 15px rgba(13, 115, 109, .32); }
+
+    .calendar-card, .family-card, .setting-card { background: var(--bg-surface); border: 1px solid var(--border); border-radius: 15px; padding: 14px; margin-bottom: 10px; }
+    .calendar-head { display: flex; justify-content: space-between; align-items: center; }
+    .calendar-head strong { font-size: 15px; }
+    .month-btn { border: 0; background: transparent; color: var(--accent); font-size: 12px; font-weight: 700; }
+    .date-strip { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; margin-top: 13px; }
+    .date-btn { border: 0; background: transparent; border-radius: 10px; padding: 7px 2px; color: var(--text-secondary); font-size: 10px; }
+    .date-btn strong { display: block; margin-top: 4px; font-size: 14px; color: var(--text-primary); }
+    .date-btn.active { background: var(--accent); color: #fff; }
+    .date-btn.active strong { color: #fff; }
+    .date-btn.has-dot strong::after { content: ""; display: block; width: 4px; height: 4px; margin: 3px auto 0; border-radius: 50%; background: var(--accent); }
+    .date-btn.active.has-dot strong::after { background: #fff; }
+    .family-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .family-summary strong { display: block; font-size: 16px; }
+    .family-summary span { display: block; margin-top: 4px; color: var(--text-secondary); font-size: 11px; }
+    .family-avatars { display: flex; padding-left: 7px; }
+    .family-avatars .avatar { width: 30px; height: 30px; margin-left: -7px; font-size: 12px; }
+    .member-row { display: flex; align-items: center; gap: 10px; padding: 11px 0; border-bottom: 1px solid #f0f2f4; }
+    .member-row:last-child { border-bottom: 0; padding-bottom: 0; }
+    .member-info { flex: 1; min-width: 0; }
+    .member-info strong { display: block; font-size: 13px; }
+    .member-info span { display: block; margin-top: 3px; color: var(--text-secondary); font-size: 11px; }
+    .member-state { padding: 4px 7px; border-radius: 6px; background: var(--green-soft); color: var(--green); font-size: 10px; font-weight: 700; }
+    .member-state.waiting { background: var(--orange-soft); color: var(--orange); }
+    .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid #f0f2f4; }
+    .setting-row:last-child { border-bottom: 0; padding-bottom: 0; }
+    .setting-row strong { display: block; font-size: 13px; }
+    .setting-row span { display: block; margin-top: 3px; color: var(--text-secondary); font-size: 11px; }
+    .switch { width: 39px; height: 23px; padding: 2px; border: 0; border-radius: 14px; background: #d5dbe1; }
+    .switch::after { content: ""; display: block; width: 19px; height: 19px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(20, 23, 31, .2); transition: transform .2s ease; }
+    .switch.on { background: var(--accent); }
+    .switch.on::after { transform: translateX(16px); }
+
+    .side-panel { padding-top: 4px; }
+    .side-panel h1 { margin: 0; font-size: 23px; letter-spacing: -.5px; }
+    .side-panel > p { color: var(--text-secondary); font-size: 14px; line-height: 1.7; margin: 9px 0 20px; max-width: 630px; }
+    .demo-card { background: rgba(255, 255, 255, .78); border: 1px solid var(--border); border-radius: 17px; padding: 16px; margin-bottom: 12px; }
+    .demo-card h2 { margin: 0 0 10px; font-size: 14px; }
+    .demo-card ul { margin: 0; padding-left: 18px; color: var(--text-secondary); font-size: 13px; line-height: 1.8; }
+    .demo-card li::marker { color: var(--accent); }
+    .flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+    .flow-step { min-height: 82px; padding: 10px; border: 1px solid var(--border); border-radius: 11px; background: #fff; }
+    .flow-step b { display: block; color: var(--accent); font-size: 12px; }
+    .flow-step span { display: block; margin-top: 5px; color: var(--text-secondary); font-size: 11px; line-height: 1.45; }
+    .note { padding: 11px 12px; border-radius: 11px; background: var(--accent-soft); color: #276d68; font-size: 12px; line-height: 1.6; }
+
+    .toast { position: fixed; left: 50%; bottom: 28px; z-index: 40; transform: translate(-50%, 16px); opacity: 0; pointer-events: none; padding: 10px 14px; border-radius: 11px; color: #fff; background: rgba(20, 23, 31, .92); font-size: 12px; box-shadow: 0 10px 24px rgba(20, 23, 31, .2); transition: opacity .2s ease, transform .2s ease; white-space: nowrap; }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+    .sheet-backdrop { position: fixed; inset: 0; z-index: 20; display: none; background: rgba(20, 23, 31, .28); backdrop-filter: blur(4px); }
+    .sheet-backdrop.show { display: block; }
+    .sheet { position: absolute; left: 50%; bottom: 0; width: min(430px, calc(100% - 24px)); max-height: min(720px, calc(100% - 32px)); overflow: auto; transform: translate(-50%, 102%); border-radius: 25px 25px 0 0; background: var(--bg-surface); box-shadow: 0 -16px 42px rgba(20, 23, 31, .2); transition: transform .28s cubic-bezier(.22, 1, .36, 1); }
+    .sheet-backdrop.show .sheet { transform: translate(-50%, 0); }
+    .sheet-handle { width: 38px; height: 4px; margin: 9px auto 0; border-radius: 3px; background: #d3d8df; }
+    .sheet-inner { padding: 10px 18px 22px; }
+    .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+    .sheet-head h2 { margin: 0; font-size: 18px; }
+    .sheet-close { width: 30px; height: 30px; border: 0; border-radius: 50%; background: #f1f3f5; color: var(--text-secondary); font-size: 17px; }
+    .input-label { display: block; margin: 0 0 7px; color: var(--text-secondary); font-size: 11px; font-weight: 700; }
+    .title-input { width: 100%; padding: 13px 14px; border: 1px solid var(--border-strong); border-radius: 12px; outline: none; color: var(--text-primary); background: #fff; font-size: 16px; }
+    .title-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+    .field { margin-bottom: 16px; }
+    .choice-row { display: flex; gap: 7px; flex-wrap: wrap; }
+    .choice { padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; background: #fff; color: var(--text-secondary); font-size: 12px; font-weight: 650; }
+    .choice.active { border-color: #b9dfdb; background: var(--accent-soft); color: var(--accent); }
+    .audience-box { padding: 11px; border: 1px solid #b9dfdb; border-radius: 13px; background: var(--accent-soft); }
+    .audience-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .audience-title { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 750; }
+    .audience-title .audience-icon { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 9px; background: #fff; color: var(--accent); }
+    .audience-copy { margin: 8px 0 0 36px; color: #39746e; font-size: 11px; line-height: 1.5; }
+    .mini-toggle { border: 0; padding: 6px 9px; border-radius: 7px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; }
+    .sheet-footer { display: flex; gap: 8px; margin-top: 20px; }
+    .btn { flex: 1; min-height: 42px; padding: 9px 13px; border: 1px solid var(--border); border-radius: 11px; background: #fff; color: var(--text-secondary); font-size: 13px; font-weight: 700; }
+    .btn-primary { border-color: var(--accent); background: var(--accent); color: #fff; box-shadow: 0 6px 13px rgba(13, 115, 109, .22); }
+    .btn-danger { border-color: #f1c5c8; color: var(--red); background: var(--red-soft); }
+    .detail-hero { padding: 14px; border-radius: 15px; background: var(--accent-soft); margin-bottom: 14px; }
+    .detail-hero h3 { margin: 0; font-size: 17px; line-height: 1.4; }
+    .detail-hero p { margin: 7px 0 0; color: #39746e; font-size: 12px; }
+    .detail-section { margin-bottom: 16px; }
+    .detail-section-title { color: var(--text-muted); font-size: 11px; font-weight: 700; margin-bottom: 8px; }
+    .detail-member { display: flex; align-items: center; gap: 9px; padding: 8px 0; border-bottom: 1px solid #f0f2f4; }
+    .detail-member:last-child { border-bottom: 0; }
+    .detail-member .member-info { flex: 1; }
+    .detail-member .member-info strong { font-size: 12px; }
+    .detail-member .member-info span { font-size: 10px; }
+    .detail-status { padding: 4px 7px; border-radius: 6px; background: var(--green-soft); color: var(--green); font-size: 10px; font-weight: 700; }
+    .detail-status.waiting { background: #f1f3f5; color: var(--text-muted); }
+
+    @media (max-width: 820px) {
+      .top-strip { padding: 14px 14px 0; }
+      .workspace { grid-template-columns: 1fr; justify-items: center; padding: 14px 14px 28px; }
+      .side-panel { width: min(390px, 100%); }
+      .side-panel { order: 2; }
+    }
+
+    @media (max-width: 430px) {
+      .phone-shell { width: 100vw; height: 100dvh; border-radius: 0; border: 0; box-shadow: none; }
+      .workspace { padding: 0; }
+      .side-panel { padding: 20px 14px; }
+      .top-strip { background: var(--bg-canvas); }
+      .top-actions { width: 100%; justify-content: space-between; }
+      .member-switcher { flex: 1; }
+      .member-switcher button { flex: 1; }
+    }
+  </style>
+  <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/3.5.0/model-viewer.min.js"></script>
+</head>
+<body>
+  <div class="top-strip">
+    <div class="brand-row">
+      <div class="brand-mark">家</div>
+      <div>
+        <div class="brand-name">FamilyRemind</div>
+        <div class="brand-subtitle">让家里的事情更容易一起完成</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <div class="member-switcher" aria-label="切换演示成员">
+        <button class="active" data-member="陈默" onclick="setMember('陈默')">陈默手机</button>
+        <button data-member="林夏" onclick="setMember('林夏')">林夏手机</button>
+        <button data-member="小雨" onclick="setMember('小雨')">小雨手机</button>
+      </div>
+      <div class="sync-pill"><span class="sync-dot"></span><span id="syncText">全家已同步</span></div>
+    </div>
+  </div>
+
+  <main class="workspace">
+    <section class="phone-shell" aria-label="家庭提醒手机原型">
+      <div class="status-bar">
+        <span>9:41</span>
+        <div class="dynamic-island" id="dynamicIsland"></div>
+        <span>▮▮▮ ᯤ 100%</span>
+      </div>
+      <header class="app-header">
+        <div class="header-top">
+          <div class="header-title"><span id="navTitle">家庭提醒</span><span class="member-chip" id="memberChip">陈默</span></div>
+          <div class="status-actions">
+            <button class="icon-btn" title="搜索" onclick="showToast('搜索功能将在下一版加入')">⌕</button>
+            <button class="icon-btn" title="通知" onclick="showToast('你有 2 条家庭提醒')">♧</button>
+          </div>
+        </div>
+        <div class="scope-bar" id="scopeBar">
+          <button class="active" data-scope="all" onclick="setScope('all')">全部</button>
+          <button data-scope="family" onclick="setScope('family')">家庭</button>
+          <button data-scope="mine" onclick="setScope('mine')">我的</button>
+        </div>
+      </header>
+
+      <div class="phone-content" id="phoneContent"></div>
+
+      <nav class="tab-bar" aria-label="主导航">
+        <button class="tab-btn active" data-tab="reminders" onclick="setTab('reminders')"><span class="tab-icon">☑</span><span>提醒</span></button>
+        <button class="tab-btn" data-tab="calendar" onclick="setTab('calendar')"><span class="tab-icon">▦</span><span>日历</span></button>
+        <button class="fab" title="新建家庭提醒" onclick="openAddSheet()">＋</button>
+        <button class="tab-btn" data-tab="family" onclick="setTab('family')"><span class="tab-icon">♧</span><span>家庭</span></button>
+        <button class="tab-btn" data-tab="mine" onclick="setTab('mine')"><span class="tab-icon">●</span><span>我的</span></button>
+      </nav>
+    </section>
+
+    <aside class="side-panel">
+      <h1>先体验最简单的家庭提醒</h1>
+      <p>这个版本把操作压缩成几步。切换到“小雨手机”可以体验孩子接单、完成任务、等待爸妈确认，再帮助小宠物成长的完整流程。</p>
+
+      <div class="demo-card">
+        <h2>建议体验顺序</h2>
+        <div class="flow">
+          <div class="flow-step"><b>01</b><span>点击底部中间的加号</span></div>
+          <div class="flow-step"><b>02</b><span>输入一件家里的事情</span></div>
+          <div class="flow-step"><b>03</b><span>默认提醒全家</span></div>
+          <div class="flow-step"><b>04</b><span>切换成员查看同步</span></div>
+        </div>
+      </div>
+
+      <div class="demo-card">
+        <h2>这版重点</h2>
+        <ul>
+          <li>输入标题后即可创建提醒</li>
+          <li>提醒对象默认是全家</li>
+          <li>可以派给成员，也可以等待认领</li>
+          <li>家庭成员可以直接点“我来做”</li>
+          <li>首页优先展示离现在最近的事项</li>
+          <li>完成状态会同步给全家</li>
+          <li>孩子可以为宠物成长自由选择任务</li>
+          <li>孩子可以在宠物广场看到其他家庭的宠物</li>
+          <li>重复提醒使用常用选项直接选择</li>
+        </ul>
+      </div>
+
+      <div class="note">原型文件位于 <strong>preview/family-reminder.html</strong>。它使用浏览器本地状态演示交互，不会发送真实推送。</div>
+    </aside>
+  </main>
+
+  <div class="toast" id="toast"></div>
+  <div class="sheet-backdrop" id="sheetBackdrop" onclick="closeSheet(event)">
+    <div class="sheet" id="sheet" onclick="event.stopPropagation()"></div>
+  </div>
+
+  <script>
+    const familyMembers = [
+      { name: '陈默', color: '#3972c9', role: '爸爸' },
+      { name: '林夏', color: '#cf6a8b', role: '妈妈' },
+      { name: '小雨', color: '#7a63c7', role: '女儿' }
+    ];
+
+    const defaultReminders = [
+      { id: 1, title: '晚上 8 点倒垃圾', time: '今天 20:00', date: 'today', rank: 1200, repeat: '每周一、三、五', assignee: '陈默', creator: '林夏', audience: 'all', status: 'pending', acknowledged: ['陈默', '林夏'], category: '家务', kidTask: true, reward: { food: 1, exp: 5 } },
+      { id: 2, title: '买牛奶和鸡蛋', time: '今天 18:30', date: 'today', rank: 1110, repeat: '', assignee: '', creator: '陈默', audience: 'all', status: 'pending', acknowledged: ['陈默'], category: '购物' },
+      { id: 3, title: '明天记得带孩子去打疫苗', time: '明天 09:00', date: 'tomorrow', rank: 1980, repeat: '', assignee: '林夏', creator: '小雨', audience: 'all', status: 'pending', acknowledged: ['林夏'], category: '健康' },
+      { id: 4, title: '检查家里的燃气阀门', time: '昨天 19:00', date: 'overdue', rank: -1, repeat: '每月一次', assignee: '小雨', creator: '林夏', audience: 'all', status: 'pending', acknowledged: [], category: '安全' },
+      { id: 5, title: '缴纳本月物业费', time: '今天 10:00', date: 'today', rank: 600, repeat: '每月 10 日', assignee: '陈默', creator: '陈默', audience: 'all', status: 'done', acknowledged: ['陈默', '林夏'], completedBy: '陈默', category: '家庭' },
+      { id: 6, title: '整理自己的玩具', time: '今天 17:30', date: 'today', rank: 1050, repeat: '每天', assignee: '', creator: '陈默', audience: 'all', status: 'pending', acknowledged: ['陈默'], category: '家务', kidTask: true, reward: { food: 2, exp: 8 } },
+      { id: 7, title: '给餐桌摆好餐具', time: '今天 18:00', date: 'today', rank: 1080, repeat: '', assignee: '', creator: '林夏', audience: 'all', status: 'pending', acknowledged: ['林夏'], category: '家务', kidTask: true, reward: { food: 1, exp: 5 } }
+    ];
+
+    const defaultPetState = {
+      name: '豆豆',
+      species: '橘白小狗',
+      level: 3,
+      exp: 28,
+      nextExp: 45,
+      food: 4,
+      happiness: 72,
+      goal: '解锁粉色小屋',
+      goalProgress: 2,
+      goalTarget: 5,
+      outfitIndex: 0
+    };
+
+    const petOutfits = [
+      { name: '园艺日', src: 'assets/pets/doudou-default-cutout.png', reward: '浇水小达人' },
+      { name: '运动日', src: 'assets/pets/doudou-outfit-2-cutout.png', reward: '活力徽章' },
+      { name: '任务日', src: 'assets/pets/doudou-outfit-3-cutout.png', reward: '任务管理员' },
+      { name: '日常装', src: 'assets/pets/doudou-outfit-4-cutout.png', reward: '新衣服' }
+    ];
+
+    const showcasePets = [
+      { name: '阿布', family: '小熊一家', species: '小熊', level: 5, badge: '雨林小屋', emoji: '🐻', color: '#f6d9b5', likes: 18 },
+      { name: '米米', family: '米粒一家', species: '小兔子', level: 4, badge: '星星帽', emoji: '🐰', color: '#f7d9e8', likes: 14 },
+      { name: '皮皮', family: '星星一家', species: '小狗', level: 3, badge: '本周成长王', emoji: '🐶', color: '#cfe4f5', likes: 21 }
+    ];
+
+    let petState = loadPetState();
+    petState.species = '橘白小狗';
+    if (typeof petState.outfitIndex !== 'number') petState.outfitIndex = 0;
+
+    const state = {
+      member: '陈默',
+      tab: 'reminders',
+      scope: 'all',
+      filter: 'today',
+      reminders: loadReminders(),
+      draft: null,
+      detailId: null,
+      toastTimer: null
+    };
+
+    function loadReminders() {
+      try {
+        const saved = localStorage.getItem('family-remind-demo-v3');
+        return saved ? JSON.parse(saved) : structuredClone(defaultReminders);
+      } catch (error) {
+        return structuredClone(defaultReminders);
+      }
+    }
+
+    function loadPetState() {
+      try {
+        const saved = localStorage.getItem('family-remind-pet-v1');
+        return saved ? JSON.parse(saved) : structuredClone(defaultPetState);
+      } catch (error) {
+        return structuredClone(defaultPetState);
+      }
+    }
+
+    function savePetState() {
+      try { localStorage.setItem('family-remind-pet-v1', JSON.stringify(petState)); } catch (error) {}
+    }
+
+    function saveState() {
+      try { localStorage.setItem('family-remind-demo-v3', JSON.stringify(state.reminders)); } catch (error) {}
+    }
+
+    function memberByName(name) {
+      return familyMembers.find(member => member.name === name) || familyMembers[0];
+    }
+
+    function avatar(name, extra = '') {
+      const member = memberByName(name);
+      return `<span class="avatar ${extra}" style="background:${member.color}" title="${name}">${name.slice(-1)}</span>`;
+    }
+
+    function avatarStack(names) {
+      const visible = names.slice(0, 3).map(name => avatar(name)).join('');
+      const more = names.length > 3 ? `<span class="avatar more">+${names.length - 3}</span>` : '';
+      return `<span class="avatar-stack">${visible}${more}</span>`;
+    }
+
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>'"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[char]));
+    }
+
+    function setMember(member) {
+      state.member = member;
+      document.querySelectorAll('[data-member]').forEach(button => button.classList.toggle('active', button.dataset.member === member));
+      document.getElementById('memberChip').textContent = member;
+      showToast(`已切换到 ${member} 的手机`);
+      updateNavTitle();
+      document.getElementById('scopeBar').style.display = state.tab === 'reminders' && member !== '小雨' ? 'grid' : 'none';
+      render();
+    }
+
+    function setScope(scope) {
+      state.scope = scope;
+      document.querySelectorAll('[data-scope]').forEach(button => button.classList.toggle('active', button.dataset.scope === scope));
+      render();
+    }
+
+    function setTab(tab) {
+      state.tab = tab;
+      updateNavTitle();
+      document.getElementById('scopeBar').style.display = tab === 'reminders' && state.member !== '小雨' ? 'grid' : 'none';
+      document.querySelectorAll('[data-tab]').forEach(button => button.classList.toggle('active', button.dataset.tab === tab));
+      render();
+    }
+
+    function updateNavTitle() {
+      const titles = { reminders: state.member === '小雨' ? '我的任务' : '家庭提醒', calendar: '家庭日历', family: '我的家庭', mine: state.member === '小雨' ? '我的宠物' : '我的设置' };
+      document.getElementById('navTitle').textContent = titles[state.tab];
+    }
+
+    function reminderSortValue(item) {
+      if (item.status === 'done') return 1000000;
+      if (typeof item.rank === 'number') return item.rank;
+      if (item.date === 'overdue') return -1;
+      if (item.date === 'today') return 999;
+      if (item.date === 'tomorrow') return 1999;
+      return 9999;
+    }
+
+    function getNearestReminder(source = state.reminders) {
+      const active = source.filter(item => item.status !== 'done');
+      const future = active.filter(item => item.date !== 'overdue');
+      const pool = future.length ? future : active;
+      return pool.slice().sort((a, b) => reminderSortValue(a) - reminderSortValue(b))[0] || null;
+    }
+
+    function filteredReminders() {
+      let list = state.reminders.slice();
+      if (state.scope === 'mine') list = list.filter(item => item.assignee === state.member || !item.assignee || item.acknowledged.includes(state.member));
+      if (state.scope === 'family') list = list.filter(item => item.audience === 'all' || item.audience === 'family');
+      if (state.filter === 'today') list = list.filter(item => item.date === 'today' || item.date === 'overdue');
+      if (state.filter === 'upcoming') list = list.filter(item => item.date === 'tomorrow' || item.date === 'later');
+      if (state.filter === 'unclaimed') list = list.filter(item => item.status !== 'done' && !item.assignee);
+      if (state.filter === 'done') list = list.filter(item => item.status === 'done');
+      return list.sort((a, b) => reminderSortValue(a) - reminderSortValue(b));
+    }
+
+    function render() {
+      const content = document.getElementById('phoneContent');
+      if (state.tab === 'reminders') content.innerHTML = state.member === '小雨' ? renderChildHomePage() : renderRemindersPage();
+      if (state.tab === 'calendar') content.innerHTML = renderCalendarPage();
+      if (state.tab === 'family') content.innerHTML = renderFamilyPage();
+      if (state.tab === 'mine') content.innerHTML = renderMinePage();
+    }
+
+    function renderRemindersPage() {
+      const today = state.reminders.filter(item => item.date === 'today');
+      const done = today.filter(item => item.status === 'done').length;
+      const progress = today.length ? Math.round(done / today.length * 100) : 0;
+      const allVisible = filteredReminders();
+      const nearest = state.filter === 'today' || state.filter === 'upcoming' ? getNearestReminder(allVisible) : null;
+      const list = nearest ? allVisible.filter(item => item.id !== nearest.id) : allVisible;
+      const pendingCount = state.reminders.filter(item => item.status !== 'done').length;
+      const unclaimedCount = state.reminders.filter(item => item.status !== 'done' && !item.assignee).length;
+      const cards = list.length ? list.map(renderReminderCard).join('') : `<div class="empty-state"><div class="empty-icon">✓</div><strong>这里很轻松</strong><p>当前没有需要处理的提醒</p></div>`;
+      return `
+        <div class="page">
+          <section class="today-card">
+            <div class="today-card-top">
+              <div>
+                <div class="today-card-label">今天的家庭安排</div>
+                <div class="today-card-number">${done} / ${today.length}</div>
+                <div class="today-card-copy">${pendingCount ? `还有 ${pendingCount} 件事需要留意` : '今天的事情都完成了'}</div>
+              </div>
+              <div class="progress-ring" aria-label="完成进度 ${progress}%">
+                <svg viewBox="0 0 54 54"><circle class="track" cx="27" cy="27" r="22"></circle><circle class="value" cx="27" cy="27" r="22" stroke-dasharray="138.2" stroke-dashoffset="${138.2 - (138.2 * progress / 100)}"></circle></svg>
+                <span>${progress}%</span>
+              </div>
+            </div>
+          </section>
+
+          <div class="quick-row">
+            <button class="quick-tile ${state.filter === 'today' ? 'accent' : ''}" onclick="setFilter('today')"><strong>离我最近</strong><span>${nearest ? escapeHtml(nearest.time) : '暂无待办'}</span></button>
+            <button class="quick-tile ${state.filter === 'unclaimed' ? 'accent' : ''}" onclick="setFilter('unclaimed')"><strong>待认领</strong><span>${unclaimedCount} 件家庭事项</span></button>
+            <button class="quick-tile ${state.filter === 'done' ? 'accent' : ''}" onclick="setFilter('done')"><strong>已完成</strong><span>${state.reminders.filter(item => item.status === 'done').length} 件提醒</span></button>
+          </div>
+
+          ${nearest ? renderNearestCard(nearest) : ''}
+          ${unclaimedCount && state.filter !== 'done' ? `<div class="dispatch-strip"><div class="dispatch-strip-icon">↗</div><div class="dispatch-strip-copy"><strong>${unclaimedCount} 件事情等待家人认领</strong><span>谁方便谁来做，认领后全家都会看到</span></div><button onclick="setFilter('unclaimed')">查看</button></div>` : ''}
+          <div class="section-head"><h2>${state.filter === 'today' ? '其他家庭事项' : state.filter === 'upcoming' ? '接下来要做什么' : state.filter === 'unclaimed' ? '等待家人认领' : '已经完成'}</h2><button onclick="openAddSheet()">快速添加</button></div>
+          ${state.filter === 'today' && list.some(item => item.date === 'overdue') ? '<div class="section-label">需要优先处理</div>' : ''}
+          ${cards}
+        </div>
+      `;
+    }
+
+    function renderNearestCard(item) {
+      const isUnclaimed = !item.assignee;
+      const audienceNames = item.audience === 'all' ? familyMembers.map(member => member.name) : (item.assignee ? [item.assignee] : familyMembers.map(member => member.name));
+      const canClaim = item.status !== 'done' && item.assignee !== state.member && !(item.kidTask && state.member !== '小雨' && isUnclaimed);
+      const nearestAction = item.kidTask && state.member !== '小雨' && isUnclaimed
+        ? '<span class="mission-state">等孩子接单</span>'
+        : canClaim
+          ? `<button class="small-btn primary" onclick="event.stopPropagation();claimReminder(${item.id})">我来做</button>`
+          : '<span class="member-state">已由我负责</span>';
+      return `
+        <section class="nearest-card" onclick="openDetail(${item.id})">
+          <div class="nearest-top"><span class="nearest-kicker">离现在最近</span><span class="nearest-audience">${item.audience === 'all' ? '全家已收到' : '负责人提醒'}</span></div>
+          <div class="nearest-title">${escapeHtml(item.title)}</div>
+          <div class="nearest-meta"><span class="time-pill">◷ ${escapeHtml(item.time)}</span>${item.repeat ? `<span class="repeat-pill">↻ ${escapeHtml(item.repeat)}</span>` : ''}${isUnclaimed ? '<span class="unclaimed-pill">等待认领</span>' : ''}</div>
+          <div class="nearest-footer"><div class="nearest-owner">${avatarStack(audienceNames)}<span>${isUnclaimed ? (item.kidTask ? '等孩子接单' : '谁方便谁来做') : `负责 <strong>${escapeHtml(item.assignee)}</strong>`}</span></div>${nearestAction}</div>
+        </section>
+      `;
+    }
+
+    function renderPetCharacter(hero = false) {
+      const outfit = petOutfits[petState.outfitIndex] || petOutfits[0];
+      const stageClass = hero ? 'pet-stage real-pet-stage hero-pet-stage' : 'pet-stage real-pet-stage';
+      const modelClass = hero ? 'pet-3d real-pet-3d hero-pet-3d' : 'pet-3d real-pet-3d';
+      return `
+        <div class="${stageClass}" aria-label="豆豆的橘白小狗角色" onclick="petInteract('body')">
+          <div class="${modelClass}"><img class="pet-fallback-image" src="${outfit.src}" alt="豆豆穿着${outfit.name}" /><model-viewer class="pet-model" src="assets/pets/doudou-optimized.glb" poster="${outfit.src}" camera-controls touch-action="pan-y" auto-rotate rotation-per-second="18deg" shadow-intensity="0.7" exposure="0.95" interaction-prompt="none" reveal="auto" loading="eager" alt="豆豆的三维橘白小狗角色"></model-viewer></div>
+          <div class="pet-bubble" id="petBubble">汪！</div>
+        </div>
+      `;
+    }
+
+    function renderPetOutfitStrip() {
+      return `<div class="outfit-strip">${petOutfits.map((outfit, index) => `<button class="outfit-card ${petState.outfitIndex === index ? 'active' : ''}" onclick="selectPetOutfit(${index})"><img class="outfit-thumb" src="${outfit.src}" alt="${escapeHtml(outfit.name)}" /><span>${escapeHtml(outfit.name)}</span></button>`).join('')}</div>`;
+    }
+
+    function selectPetOutfit(index) {
+      if (!petOutfits[index]) return;
+      petState.outfitIndex = index;
+      savePetState();
+      render();
+      showToast(`豆豆换上了${petOutfits[index].name}`);
+    }
+
+    function renderPetShowcase() {
+      return `
+        <section class="pet-showcase">
+          <div class="showcase-head"><div><h2>宠物广场</h2><div class="showcase-copy">看看别人的宠物今天长什么样</div></div><button onclick="openPetPlaza()">查看全部</button></div>
+          <div class="showcase-grid">${showcasePets.map(pet => `<button class="showcase-card" onclick="openPetPlaza('${pet.name}')"><span class="showcase-avatar" style="background:${pet.color}">${pet.emoji}</span><span class="showcase-name">${escapeHtml(pet.name)}</span><span class="showcase-level">Lv.${pet.level} · ${escapeHtml(pet.species)}</span><span class="showcase-badge">${escapeHtml(pet.badge)}</span></button>`).join('')}</div>
+        </section>
+      `;
+    }
+
+    function renderPetPlazaSheet(selectedName = '') {
+      return `
+        <div class="sheet-handle"></div>
+        <div class="sheet-inner">
+          <div class="sheet-head"><h2>宠物广场</h2><button class="sheet-close" onclick="closeSheet()">×</button></div>
+          <div class="plaza-intro">这里展示的是宠物的成长和装扮。孩子使用宠物昵称互相认识，家庭真实信息不会出现在广场里。</div>
+          <div class="plaza-filter"><button class="active" onclick="showToast('当前查看成长榜')">成长榜</button><button onclick="showToast('当前查看装扮榜')">装扮榜</button><button onclick="showToast('当前查看本周活跃')">本周活跃</button></div>
+          ${showcasePets.map((pet, index) => `<div class="plaza-row" ${selectedName === pet.name ? 'style="padding:12px 9px;border:1px solid #d9caf4;border-radius:11px;background:#fbf9ff"' : ''}><span class="showcase-avatar" style="background:${pet.color}">${pet.emoji}</span><div class="plaza-info"><strong>${escapeHtml(pet.name)} · ${escapeHtml(pet.family)}</strong><span>Lv.${pet.level} · ${escapeHtml(pet.badge)} · ${pet.likes} 个赞</span></div><button class="plaza-action" onclick="likeShowcasePet('${pet.name}')">给个赞</button></div>`).join('')}
+          <div class="sheet-footer"><button class="btn btn-primary" onclick="showToast('本周家庭挑战将在下一版开放');closeSheet()">查看本周挑战</button></div>
+        </div>
+      `;
+    }
+
+    function openPetPlaza(selectedName = '') {
+      document.getElementById('sheet').innerHTML = renderPetPlazaSheet(selectedName);
+      document.getElementById('sheetBackdrop').classList.add('show');
+      document.getElementById('dynamicIsland').classList.add('active');
+    }
+
+    function likeShowcasePet(name) {
+      const pet = showcasePets.find(item => item.name === name);
+      if (!pet) return;
+      pet.likes += 1;
+      document.getElementById('sheet').innerHTML = renderPetPlazaSheet(name);
+      showToast(`已给 ${name} 点赞`);
+    }
+
+    let petBubbleTimer = null;
+
+    function petInteract(kind) {
+      const messages = {
+        head: { text: '好舒服！', animation: 'interact-happy', toast: '豆豆喜欢摸摸头' },
+        body: { text: '哈哈哈！', animation: 'interact-laugh', toast: '豆豆被逗笑了' },
+        play: { text: '陪我玩！', animation: 'interact-happy', toast: '豆豆开心了' },
+        feed: { text: petState.food > 0 ? '好吃！' : '还想再吃一口', animation: 'interact-eat', toast: petState.food > 0 ? '豆豆吃到了零食' : '豆豆把零食吃完啦' }
+      };
+      const result = messages[kind] || messages.head;
+      if (kind === 'feed' && petState.food > 0) {
+        petState.food -= 1;
+        petState.happiness = Math.min(100, petState.happiness + 5);
+        savePetState();
+        render();
+      }
+      const pet = document.querySelector('.real-pet-3d');
+      const bubble = document.getElementById('petBubble');
+      if (!pet || !bubble) return;
+      pet.classList.remove('interact-happy', 'interact-laugh', 'interact-eat');
+      void pet.offsetWidth;
+      pet.classList.add(result.animation);
+      bubble.textContent = result.text;
+      bubble.classList.add('show');
+      clearTimeout(petBubbleTimer);
+      petBubbleTimer = setTimeout(() => bubble.classList.remove('show'), 1500);
+      showToast(result.toast);
+    }
+
+    function renderChildHomePage() {
+      const availableTasks = state.reminders.filter(item => item.kidTask && item.status !== 'done' && !item.assignee).sort((a, b) => reminderSortValue(a) - reminderSortValue(b));
+      const activeTasks = state.reminders.filter(item => item.kidTask && item.status !== 'done' && item.assignee === '小雨');
+      const reviewTasks = activeTasks.filter(item => item.needsReview);
+      const completedCount = state.reminders.filter(item => item.kidTask && item.status === 'done' && item.completedBy === '小雨').length;
+      const featured = reviewTasks[0] || activeTasks.find(item => !item.needsReview) || availableTasks[0] || null;
+      const remainingTasks = state.reminders.filter(item => item.kidTask && item.status !== 'done' && (!featured || item.id !== featured.id)).sort((a, b) => reminderSortValue(a) - reminderSortValue(b)).slice(0, 3);
+      const progress = Math.min(100, Math.round((petState.exp / petState.nextExp) * 100));
+      const hunger = Math.min(100, 42 + petState.food * 12);
+      const energy = Math.max(35, 100 - activeTasks.length * 12);
+      return `
+        <div class="kid-home">
+          <section class="pet-room">
+            <div class="pet-room-top"><div class="pet-room-name">${escapeHtml(petState.name)} <small>Lv.${petState.level}</small></div><div class="pet-wallet">🍪 ${petState.food}</div></div>
+            <div class="pet-room-scene">${renderPetCharacter(true)}</div>
+            <div class="pet-status-grid">
+              <div class="pet-status"><div class="pet-status-head"><span>🍪 饱腹</span><strong>${hunger}%</strong></div><div class="pet-status-bar"><span style="width:${hunger}%"></span></div></div>
+              <div class="pet-status"><div class="pet-status-head"><span>♥ 快乐</span><strong>${petState.happiness}%</strong></div><div class="pet-status-bar"><span style="width:${petState.happiness}%"></span></div></div>
+              <div class="pet-status"><div class="pet-status-head"><span>⚡ 精力</span><strong>${energy}%</strong></div><div class="pet-status-bar"><span style="width:${energy}%"></span></div></div>
+            </div>
+            <div class="pet-actions"><button class="pet-action" onclick="petInteract('head')">摸摸头</button><button class="pet-action" onclick="petInteract('feed')">喂零食</button><button class="pet-action" onclick="petInteract('play')">逗它玩</button></div>
+            ${renderPetOutfitStrip()}
+          </section>
+
+          ${renderKidAdventureCard(featured)}
+
+          <section class="kid-progress-card"><div><strong>今日冒险进度</strong><span>完成任务，帮助豆豆成长并解锁 ${escapeHtml(petState.goal)}</span><div class="pet-progress" style="margin-top:8px"><span style="width:${progress}%"></span></div></div><div class="kid-progress-ring">${petState.goalProgress}/${petState.goalTarget}</div></section>
+
+          ${remainingTasks.length ? `<div class="section-head"><h2>其他任务</h2><button onclick="showToast('挑一个你想做的')">自由选择</button></div>${remainingTasks.map(renderMissionCard).join('')}` : ''}
+          ${renderPetShowcase()}
+          ${!featured && !remainingTasks.length ? '<div class="adventure-empty">今天的任务都完成了，豆豆在等你来玩。</div>' : ''}
+        </div>
+      `;
+    }
+
+    function renderKidAdventureCard(item) {
+      if (!item) return '<div class="adventure-empty">今天还没有新任务，等爸爸妈妈发布后就可以来接单。</div>';
+      const reward = item.reward || { food: 1, exp: 5 };
+      const review = Boolean(item.needsReview);
+      const claimed = item.assignee === '小雨';
+      const action = review
+        ? '<span class="mission-state">等待爸妈确认</span>'
+        : claimed
+          ? `<button class="small-btn primary" onclick="completeChildTask(${item.id})">完成任务</button>`
+          : `<button class="small-btn primary" onclick="claimChildTask(${item.id})">接单</button>`;
+      const copy = review ? '你已经完成了，等爸妈确认后奖励就会到账。' : claimed ? '这是你正在做的任务，完成后提交给爸妈确认。' : '接下后就成为你的任务，完成可以帮助豆豆成长。';
+      return `<section class="adventure-card"><div class="adventure-head"><span class="adventure-kicker">${review ? '等待确认' : claimed ? '我正在做' : '最近的任务'}</span><span class="adventure-time">${escapeHtml(item.time)}</span></div><div class="adventure-title">${escapeHtml(item.title)}</div><div class="adventure-copy">${copy}</div><div class="adventure-footer"><div class="adventure-reward"><span>🍪 +${reward.food} 零食</span><span>✨ +${reward.exp} 经验</span></div>${action}</div></section>`;
+    }
+
+    function renderMissionCard(item) {
+      const claimed = item.assignee === '小雨';
+      const review = item.needsReview;
+      const reward = item.reward || { food: 1, exp: 5 };
+      const action = review
+        ? '<span class="mission-state">等待爸妈确认</span>'
+        : claimed
+          ? `<button class="small-btn primary" onclick="completeChildTask(${item.id})">完成任务</button>`
+          : `<button class="small-btn primary" onclick="claimChildTask(${item.id})">接单</button>`;
+      return `
+        <article class="mission-card ${review ? 'review' : ''}">
+          <div class="mission-top"><div class="mission-icon">${item.category === '家务' ? '⌂' : '★'}</div><div class="mission-copy"><div class="mission-title">${escapeHtml(item.title)}</div><div class="mission-subtitle">${review ? '你已经完成了，等爸妈确认后奖励就会到账。' : claimed ? '这是你接下来的任务，完成后提交给爸妈确认。' : '接下后就会成为你的任务，完成可以帮助豆豆成长。'}</div></div><span class="mission-time">${escapeHtml(item.time)}</span></div>
+          <div class="mission-footer"><div class="reward-chips"><span class="reward-chip">🍪 +${reward.food} 零食</span><span class="reward-chip">✨ +${reward.exp} 经验</span></div>${action}</div>
+        </article>
+      `;
+    }
+
+    function renderReminderCard(item) {
+      const isDone = item.status === 'done';
+      const isOverdue = item.date === 'overdue' && !isDone;
+      const assignedTo = item.assignee || '';
+      const isUnclaimed = !assignedTo && !isDone;
+      const waitingReview = Boolean(item.needsReview) && !isDone;
+      const audienceNames = item.audience === 'all' ? familyMembers.map(member => member.name) : (assignedTo ? [assignedTo] : familyMembers.map(member => member.name));
+      const acknowledged = item.acknowledged.includes(state.member);
+      const isParentViewingChildTask = item.kidTask && state.member !== '小雨';
+      const cardAction = waitingReview && isParentViewingChildTask
+        ? `<button class="small-btn primary" onclick="event.stopPropagation();approveChildTask(${item.id})">确认完成</button>`
+        : !isDone && assignedTo !== state.member && !(item.kidTask && isParentViewingChildTask && isUnclaimed)
+          ? `<button class="small-btn primary" onclick="event.stopPropagation();claimReminder(${item.id})">我来做</button>`
+          : '';
+      return `
+        <article class="reminder-card ${isDone ? 'done' : ''} ${isOverdue ? 'overdue' : ''}" onclick="openDetail(${item.id})">
+          <div class="reminder-main">
+            <button class="check-btn ${isDone ? 'done' : ''}" onclick="event.stopPropagation(); toggleComplete(${item.id})">${isDone ? '✓' : ''}</button>
+            <div style="flex:1;min-width:0">
+              <div class="reminder-title">${escapeHtml(item.title)}</div>
+              <div class="reminder-meta">
+                <span class="${isOverdue ? 'overdue-pill' : 'time-pill'}">◷ ${escapeHtml(item.time)}</span>
+                ${item.repeat ? `<span class="repeat-pill">↻ ${escapeHtml(item.repeat)}</span>` : ''}
+                ${item.audience === 'all' ? '<span class="all-pill">全家</span>' : ''}
+                ${isUnclaimed ? '<span class="unclaimed-pill">待认领</span>' : ''}
+                ${waitingReview ? '<span class="unclaimed-pill">待验收</span>' : ''}
+              </div>
+            </div>
+          </div>
+          <div class="reminder-footer">
+            <div class="assignee">${avatarStack(audienceNames)}<span>${isUnclaimed ? '等待家人认领' : `负责 ${escapeHtml(assignedTo)}`}</span></div>
+            <div class="card-actions">
+              ${cardAction}
+              ${!acknowledged && !isDone ? `<button class="small-btn" onclick="event.stopPropagation();acknowledgeReminder(${item.id})">知道了</button>` : ''}
+            </div>
+          </div>
+        </article>
+      `;
+    }
+
+    function renderCalendarPage() {
+      const dates = ['一', '二', '三', '四', '五', '六', '日'];
+      const numbers = [24, 25, 26, 27, 28, 29, 30];
+      const todayItems = state.reminders.filter(item => item.date === 'today');
+      return `
+        <div class="page">
+          <div class="calendar-card">
+            <div class="calendar-head"><strong>2026 年 12 月</strong><button class="month-btn" onclick="showToast('月份切换将在下一版加入')">查看月份</button></div>
+            <div class="date-strip">${dates.map((day, index) => `<button class="date-btn ${index === 1 ? 'active' : ''} ${index < 5 ? 'has-dot' : ''}" onclick="showToast('${index === 1 ? '今天' : '12 月 ' + numbers[index] + ' 日'}')"><span>${day}</span><strong>${numbers[index]}</strong></button>`).join('')}</div>
+          </div>
+          <div class="section-head"><h2>今天的安排</h2><button onclick="openAddSheet()">添加提醒</button></div>
+          ${todayItems.length ? todayItems.map(renderReminderCard).join('') : '<div class="empty-state"><div class="empty-icon">☀</div><strong>今天没有安排</strong><p>点击右上角添加一件家庭事项</p></div>'}
+        </div>
+      `;
+    }
+
+    function renderFamilyPage() {
+      const waiting = state.reminders.filter(item => item.status !== 'done').length;
+      return `
+        <div class="page">
+          <div class="family-card">
+            <div class="family-summary">
+              <div><strong>我们的小家庭</strong><span>3 位成员 · ${waiting} 件待完成</span></div>
+              <div class="family-avatars">${familyMembers.map(member => avatar(member.name)).join('')}</div>
+            </div>
+          </div>
+          <div class="section-head"><h2>成员状态</h2><button onclick="showToast('邀请链接已复制')">邀请成员</button></div>
+          <div class="family-card">
+            ${familyMembers.map(member => {
+              const mine = state.reminders.filter(item => item.assignee === member.name && item.status !== 'done').length;
+              const acknowledged = state.reminders.filter(item => item.status !== 'done' && item.acknowledged.includes(member.name)).length;
+              const waitingState = state.reminders.some(item => item.status !== 'done' && !item.acknowledged.includes(member.name));
+              return `<div class="member-row">${avatar(member.name)}<div class="member-info"><strong>${member.name} · ${member.role}</strong><span>${mine ? `负责 ${mine} 件事情` : '目前没有负责事项'} · 已知晓 ${acknowledged} 件</span></div><span class="member-state ${waitingState ? 'waiting' : ''}">${waitingState ? '有待查看' : '已同步'}</span></div>`;
+            }).join('')}
+          </div>
+          <div class="section-head"><h2>家庭协作</h2></div>
+          <div class="family-card">
+            <div class="setting-row"><div><strong>默认提醒全家</strong><span>新建提醒时自动通知所有成员</span></div><button class="switch on" onclick="showToast('默认提醒全家已开启')"></button></div>
+            <div class="setting-row"><div><strong>家庭安静时间</strong><span>每天 22:00 到 07:00</span></div><button class="switch on" onclick="showToast('安静时间设置已保存')"></button></div>
+            <div class="setting-row"><div><strong>加入宠物广场</strong><span>只展示宠物昵称、等级和装扮</span></div><button class="switch on" onclick="showToast('宠物公开展示已开启')"></button></div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderMinePage() {
+      const mine = state.reminders.filter(item => item.assignee === state.member && item.status !== 'done').length;
+      return `
+        <div class="page">
+          <div class="family-card">
+            <div class="family-summary"><div><strong>${state.member}</strong><span>今天负责 ${mine} 件家庭事项</span></div>${avatar(state.member)}</div>
+          </div>
+          <div class="section-head"><h2>提醒设置</h2></div>
+          <div class="setting-card">
+            <div class="setting-row"><div><strong>提醒通知</strong><span>接收家庭成员发来的提醒</span></div><button class="switch on" onclick="showToast('提醒通知已开启')"></button></div>
+            <div class="setting-row"><div><strong>完成后轻触反馈</strong><span>完成事项时获得触感反馈</span></div><button class="switch on" onclick="showToast('触感反馈已开启')"></button></div>
+            <div class="setting-row"><div><strong>同步状态</strong><span>刚刚已同步到家庭空间</span></div><span class="member-state">在线</span></div>
+          </div>
+          <div class="section-head"><h2>快捷模板</h2><button onclick="openAddSheet()">使用</button></div>
+          <div class="setting-card">
+            <div class="choice-row"><button class="choice" onclick="useTemplate('倒垃圾')">倒垃圾</button><button class="choice" onclick="useTemplate('买菜')">买菜</button><button class="choice" onclick="useTemplate('缴费')">缴费</button><button class="choice" onclick="useTemplate('接孩子')">接孩子</button></div>
+          </div>
+        </div>
+      `;
+    }
+
+    function setFilter(filter) {
+      state.filter = filter;
+      render();
+    }
+
+    function openAddSheet(template = '') {
+      state.draft = { title: template, time: '今天 20:00', repeat: '', audience: 'all', assignee: 'unassigned' };
+      document.getElementById('sheet').innerHTML = renderAddSheet();
+      document.getElementById('sheetBackdrop').classList.add('show');
+      document.getElementById('dynamicIsland').classList.add('active');
+      setTimeout(() => document.getElementById('reminderTitleInput')?.focus(), 150);
+    }
+
+    function renderAddSheet() {
+      const d = state.draft;
+      return `
+        <div class="sheet-handle"></div>
+        <div class="sheet-inner">
+          <div class="sheet-head"><h2>新建家庭提醒</h2><button class="sheet-close" onclick="closeSheet()">×</button></div>
+          <div class="field"><label class="input-label" for="reminderTitleInput">先写一件事</label><input id="reminderTitleInput" class="title-input" placeholder="例如 记得买牛奶" value="${escapeHtml(d.title)}" oninput="state.draft.title=this.value" /></div>
+          <div class="field"><span class="input-label">什么时候提醒</span><div class="choice-row">${['今天 20:00', '明天 09:00', '周六 10:00'].map(time => `<button class="choice ${d.time === time ? 'active' : ''}" onclick="setDraft('time','${time}')">${time}</button>`).join('')}</div></div>
+          <div class="field"><span class="input-label">要不要重复</span><div class="choice-row">${['不重复', '每天', '每周', '每月'].map(repeat => `<button class="choice ${d.repeat === (repeat === '不重复' ? '' : repeat) ? 'active' : ''}" onclick="setDraft('repeat','${repeat === '不重复' ? '' : repeat}')">${repeat}</button>`).join('')}</div></div>
+          <div class="field"><span class="input-label">派给谁</span><div class="choice-row"><button class="choice ${d.assignee === 'unassigned' ? 'active' : ''}" onclick="setDraft('assignee','unassigned')">等待认领</button>${familyMembers.map(member => `<button class="choice ${d.assignee === member.name ? 'active' : ''}" onclick="setDraft('assignee','${member.name}')">${member.name}</button>`).join('')}</div></div>
+          <div class="field"><div class="audience-box"><div class="audience-top"><div class="audience-title"><span class="audience-icon">♧</span><span>提醒对象</span></div><button class="mini-toggle" onclick="toggleAudience()">${d.audience === 'all' ? '全家' : '指定成员'}</button></div><div class="audience-copy">${d.audience === 'all' ? '所有家庭成员都会收到提醒，方便的人可以点击“我来做”。' : '只有负责成员会收到提醒。'}</div></div></div>
+          <div class="sheet-footer"><button class="btn" onclick="closeSheet()">先取消</button><button class="btn btn-primary" onclick="saveReminder()">${d.audience === 'all' ? '提醒全家' : '保存提醒'}</button></div>
+        </div>
+      `;
+    }
+
+    function setDraft(key, value) {
+      state.draft[key] = value;
+      document.getElementById('sheet').innerHTML = renderAddSheet();
+      document.getElementById('reminderTitleInput')?.focus();
+      const input = document.getElementById('reminderTitleInput');
+      if (input) input.setSelectionRange(input.value.length, input.value.length);
+    }
+
+    function toggleAudience() {
+      state.draft.audience = state.draft.audience === 'all' ? 'assigned' : 'all';
+      if (state.draft.audience === 'assigned' && state.draft.assignee === 'unassigned') state.draft.assignee = state.member;
+      document.getElementById('sheet').innerHTML = renderAddSheet();
+      document.getElementById('reminderTitleInput')?.focus();
+    }
+
+    function saveReminder() {
+      const title = state.draft.title.trim();
+      if (!title) {
+        showToast('先写下要提醒的事情');
+        document.getElementById('reminderTitleInput')?.focus();
+        return;
+      }
+      const audience = state.draft.audience;
+      const isTomorrow = state.draft.time.startsWith('明天');
+      const isLater = state.draft.time.startsWith('周六');
+      const assignedTo = state.draft.assignee === 'unassigned'
+        ? (audience === 'assigned' ? state.member : '')
+        : state.draft.assignee;
+      const item = {
+        id: Date.now(),
+        title,
+        time: state.draft.time,
+        date: isTomorrow ? 'tomorrow' : isLater ? 'later' : 'today',
+        rank: timeToRank(state.draft.time),
+        repeat: state.draft.repeat,
+        assignee: assignedTo,
+        creator: state.member,
+        audience,
+        status: 'pending',
+        acknowledged: [state.member],
+        category: '家庭'
+      };
+      state.reminders.unshift(item);
+      saveState();
+      closeSheet();
+      state.filter = isTomorrow || isLater ? 'upcoming' : 'today';
+      setTab('reminders');
+      showToast(assignedTo ? `已派给 ${assignedTo}` : '已提醒全家，等待认领');
+    }
+
+    function timeToRank(time) {
+      const match = time.match(/(今天|明天|周六)\s*(\d{1,2}):(\d{2})/);
+      if (!match) return 9999;
+      const dayOffset = match[1] === '今天' ? 0 : match[1] === '明天' ? 1440 : 2880;
+      return dayOffset + Number(match[2]) * 60 + Number(match[3]);
+    }
+
+    function useTemplate(title) { openAddSheet(title); }
+
+    function openDetail(id) {
+      const item = state.reminders.find(reminder => reminder.id === id);
+      if (!item) return;
+      state.detailId = id;
+      document.getElementById('sheet').innerHTML = renderDetailSheet(item);
+      document.getElementById('sheetBackdrop').classList.add('show');
+      document.getElementById('dynamicIsland').classList.add('active');
+    }
+
+    function renderDetailSheet(item) {
+      const isDone = item.status === 'done';
+      const assignedTo = item.assignee || '';
+      const reward = item.reward || { food: 1, exp: 5 };
+      const waitingChildAssignment = item.kidTask && state.member !== '小雨' && !assignedTo;
+      const assignmentBlock = assignedTo
+        ? `<div class="detail-member">${avatar(assignedTo)}<div class="member-info"><strong>${escapeHtml(assignedTo)}</strong><span>${assignedTo === state.member ? '这是你负责的事项' : `由 ${escapeHtml(item.creator || '家庭成员')} 派出`}</span></div>${assignedTo === state.member ? '<span class="detail-status">负责人</span>' : `<button class="small-btn primary" onclick="claimReminder(${item.id});openDetail(${item.id})">我来做</button>`}</div>`
+        : `<div class="detail-member">${avatarStack(familyMembers.map(member => member.name))}<div class="member-info"><strong>${waitingChildAssignment ? '等待孩子接单' : '等待家庭成员认领'}</strong><span>${waitingChildAssignment ? '小雨可以在她的任务页选择接单' : '谁方便谁来做，认领后全家都会看到'}</span></div>${waitingChildAssignment ? '<span class="mission-state">待接单</span>' : '<button class="small-btn primary" onclick="claimReminder(' + item.id + ');openDetail(' + item.id + ')">我来做</button>'}</div>`;
+      const observingChildTask = item.kidTask && state.member !== '小雨' && !item.needsReview;
+      const primaryAction = item.needsReview && state.member !== '小雨'
+        ? `<button class="btn btn-primary" onclick="approveChildTask(${item.id});closeSheet()">确认完成</button>`
+        : observingChildTask
+          ? '<button class="btn" onclick="closeSheet()">等待孩子完成</button>'
+        : `<button class="btn btn-primary" onclick="toggleComplete(${item.id});closeSheet()">${isDone ? '恢复待办' : '标记完成'}</button>`;
+      return `
+        <div class="sheet-handle"></div>
+        <div class="sheet-inner">
+          <div class="sheet-head"><h2>提醒详情</h2><button class="sheet-close" onclick="closeSheet()">×</button></div>
+          <div class="detail-hero"><h3>${escapeHtml(item.title)}</h3><p>◷ ${escapeHtml(item.time)}${item.repeat ? ` · ↻ ${escapeHtml(item.repeat)}` : ''} · ${item.audience === 'all' ? '提醒全家' : '提醒负责人'}${item.kidTask ? ` · 完成后豆豆获得 ${reward.food} 个零食和 ${reward.exp} 点经验` : ''}</p></div>
+          <div class="detail-section"><div class="detail-section-title">派单状态</div>${assignmentBlock}</div>
+          ${item.audience === 'all' ? `<div class="detail-section"><div class="detail-section-title">家庭成员状态</div>${familyMembers.map(member => `<div class="detail-member">${avatar(member.name)}<div class="member-info"><strong>${member.name}</strong><span>${item.completedBy === member.name ? '已完成' : item.acknowledged.includes(member.name) ? '已知晓' : '等待查看'}</span></div><span class="detail-status ${item.acknowledged.includes(member.name) || item.completedBy === member.name ? '' : 'waiting'}">${item.completedBy === member.name ? '已完成' : item.acknowledged.includes(member.name) ? '已知晓' : '未查看'}</span></div>`).join('')}</div>` : ''}
+          <div class="sheet-footer"><button class="btn" onclick="acknowledgeReminder(${item.id});openDetail(${item.id})">我知道了</button>${primaryAction}</div>
+        </div>
+      `;
+    }
+
+    function toggleComplete(id) {
+      const item = state.reminders.find(reminder => reminder.id === id);
+      if (!item) return;
+      if (item.status === 'done') {
+        item.status = 'pending';
+        item.completedBy = '';
+        showToast('已恢复为待办');
+      } else {
+        item.status = 'done';
+        item.completedBy = state.member;
+        if (!item.acknowledged.includes(state.member)) item.acknowledged.push(state.member);
+        showToast('已完成，全家都会看到');
+      }
+      saveState();
+      render();
+    }
+
+    function claimReminder(id) {
+      const item = state.reminders.find(reminder => reminder.id === id);
+      if (!item) return;
+      const wasUnclaimed = !item.assignee;
+      item.assignee = state.member;
+      if (!item.acknowledged.includes(state.member)) item.acknowledged.push(state.member);
+      saveState();
+      render();
+      showToast(wasUnclaimed ? `你已认领“${item.title}”` : `已由 ${state.member} 接手`);
+    }
+
+    function claimChildTask(id) {
+      const item = state.reminders.find(reminder => reminder.id === id);
+      if (!item || state.member !== '小雨') return;
+      item.assignee = '小雨';
+      item.childStatus = 'claimed';
+      if (!item.acknowledged.includes('小雨')) item.acknowledged.push('小雨');
+      saveState();
+      render();
+      showToast(`已接单“${item.title}”`);
+    }
+
+    function completeChildTask(id) {
+      const item = state.reminders.find(reminder => reminder.id === id);
+      if (!item || state.member !== '小雨') return;
+      item.needsReview = true;
+      item.childStatus = 'pendingReview';
+      item.completedBy = '小雨';
+      saveState();
+      render();
+      showToast('已提交给爸妈确认');
+    }
+
+    function approveChildTask(id) {
+      const item = state.reminders.find(reminder => reminder.id === id);
+      if (!item || !item.needsReview || state.member === '小雨') return;
+      const reward = item.reward || { food: 1, exp: 5 };
+      item.needsReview = false;
+      item.childStatus = 'completed';
+      item.status = 'done';
+      item.completedBy = item.assignee || '小雨';
+      petState.food += reward.food;
+      petState.exp += reward.exp;
+      petState.happiness = Math.min(100, petState.happiness + 4);
+      petState.goalProgress = Math.min(petState.goalTarget, petState.goalProgress + 1);
+      if (petState.exp >= petState.nextExp) {
+        petState.exp -= petState.nextExp;
+        petState.level += 1;
+        petState.nextExp += 10;
+        showToast(`${petState.name} 升到 Lv.${petState.level}`);
+      } else {
+        showToast(`已确认，${petState.name} 获得 ${reward.food} 个零食和 ${reward.exp} 点经验`);
+      }
+      saveState();
+      savePetState();
+      render();
+    }
+
+    function acknowledgeReminder(id) {
+      const item = state.reminders.find(reminder => reminder.id === id);
+      if (!item) return;
+      if (!item.acknowledged.includes(state.member)) item.acknowledged.push(state.member);
+      saveState();
+      render();
+      showToast('已告诉家人你看到了');
+    }
+
+    function closeSheet(event) {
+      if (event && event.target !== document.getElementById('sheetBackdrop')) return;
+      document.getElementById('sheetBackdrop').classList.remove('show');
+      document.getElementById('dynamicIsland').classList.remove('active');
+      state.draft = null;
+      state.detailId = null;
+    }
+
+    function showToast(message) {
+      const toast = document.getElementById('toast');
+      toast.textContent = message;
+      toast.classList.add('show');
+      clearTimeout(state.toastTimer);
+      state.toastTimer = setTimeout(() => toast.classList.remove('show'), 2200);
+    }
+
+    render();
+  </script>
+</body>
+</html>
+

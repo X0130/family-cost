@@ -1,0 +1,25 @@
+name: FamilyRemind
+options:
+  bundleIdPrefix: com.familycost
+  deploymentTarget:
+    iOS: "18.0"
+  xcodeVersion: "15.4"
+
+targets:
+  FamilyRemindVerify:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+        excludes:
+          - Resources/**
+    resources:
+      - path: Sources/Resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.familyremind.verify
+        INFOPLIST_FILE: Sources/Resources/Info.plist
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1"
+        PRODUCT_NAME: FamilyRemind
+        MARKETING_VERSION: "1.0.0"
