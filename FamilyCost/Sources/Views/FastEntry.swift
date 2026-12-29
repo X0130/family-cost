@@ -1,6 +1,30 @@
 import SwiftUI
 
+// The same indigo keypad is used for quick entry and inline amount changes.
+struct CashPadBackdrop: View {
+    @Environment(\.colorScheme) private var scheme
+    var body:some View {
+        let dark = scheme == .dark
+        LinearGradient(colors: dark
+            ? [Color(red:0.10,green:0.13,blue:0.20),Color(red:0.07,green:0.09,blue:0.15)]
+            : [Color(red:0.89,green:0.92,blue:0.98),Color(red:0.83,green:0.87,blue:0.96)],
+            startPoint:.top,endPoint:.bottom)
+        .ignoresSafeArea(edges:.bottom)
+    }
+}
+
 struct CashPad: View {
+    @Environment(\.colorScheme) private var scheme
+    private var dark:Bool { scheme == .dark }
+    private var digit:Color { dark ? Color(red:0.20,green:0.24,blue:0.33) : Color(red:0.98,green:0.99,blue:1) }
+    private var command:Color { dark ? Color(red:0.24,green:0.31,blue:0.48) : Color(red:0.76,green:0.82,blue:0.97) }
+    private var confirm:Color { dark ? Color(red:0.32,green:0.40,blue:0.86) : Color(red:0.23,green:0.32,blue:0.79) }
+    private func ink(_ key:String) -> Color {
+        if key == "完成" { return .white }
+        if Int(key) != nil || key == "." { return dark ? .white : Color(red:0.09,green:0.14,blue:0.26) }
+        return dark ? Color(red:0.85,green:0.90,blue:1) : Color(red:0.13,green:0.22,blue:0.55)
+    }
+
     @Binding var text: String
     let enabled: Bool
     var again: (() -> Void)?
@@ -13,11 +37,14 @@ struct CashPad: View {
             ForEach(keys,id:\.self) { key in
                 let final = key == "完成"
                 let action = final || key == "再记"
+                let fill = final ? confirm : (Int(key) != nil || key == "." ? digit : command)
                 Button { press(key) } label: {
                     Text(key).font(key.count > 1 ? .headline : .title2.weight(.medium))
                         .frame(maxWidth:.infinity,minHeight:gap == 4 ? 44 : 48)
-                        .foregroundStyle(final ? Color.white : key.count > 1 || Int(key) == nil ? Color.accentColor : Color.primary)
-                        .background(final ? Color.accentColor : Color(.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:14))
+                        .foregroundStyle(ink(key))
+                        .background(fill,in:RoundedRectangle(cornerRadius:14,style:.continuous))
+                        .opacity(action && !enabled ? 0.58 : 1)
+                        .contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(action && !enabled)
                 .buttonRepeatBehavior(key == "⌫" ? .enabled : .disabled)
                 .accessibilityLabel(key == "⌫" ? "退格" : key)
@@ -107,7 +134,7 @@ struct BillNumberEditor: View {
                 draft.amountCents = cents
                 if submit(draft) { dismiss() } else { failure = "金额未更新，请核对已关联退款或重新打开账单" }
             }
-        }.padding().background(Color(.systemGroupedBackground)).presentationDetents([.medium,.large])
+        }.padding().background { CashPadBackdrop() }.presentationDetents([.medium,.large])
             .presentationDragIndicator(.visible)
     }
 }

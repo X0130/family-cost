@@ -23,6 +23,7 @@ enum HomeLayout {
 
 struct HomePreferences: View {
     @AppStorage("fc15_localOnly") private var personal = false
+    @AppStorage("fc161_widget_follows") private var follows = false
     @EnvironmentObject private var model: AppViewModel
     @AppStorage("fc_theme_v13") private var theme = 0
     @AppStorage("fc_layout_v13") private var order = HomeLayout.standard
@@ -61,6 +62,15 @@ struct HomePreferences: View {
                 }
                 Toggle("显示商户图标", isOn: $icons)
                 Toggle("根据历史推荐分类和账户", isOn: $suggest)
+            }
+            if WidgetStore.defaults != nil {
+                Section {
+                    Toggle("小组件跟随当前账本",isOn:$follows)
+                        .onChange(of:follows) { WidgetSnapshot.refresh(scope:model.scope) }
+                        .onChange(of:budget) { WidgetSnapshot.refresh(scope:model.scope) }
+                } footer: {
+                    Text("默认只显示家庭账本。跟随后，桌面和锁屏也可能显示个人消费。隐藏金额或启用应用锁可遮住金额。")
+                }
             }
             Section("首页顺序 · 拖动调整") {
                 ForEach(HomeLayout.sections(order), id: \.self) { key in

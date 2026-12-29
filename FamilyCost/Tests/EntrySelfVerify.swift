@@ -7,6 +7,16 @@ struct EntrySelfVerify {
         local.timeZone = TimeZone(secondsFromGMT:28800)!
         let evening = local.date(from:DateComponents(year:2026,month:12,day:28,hour:23,minute:59))!
         let morning = evening.addingTimeInterval(120)
+        var widget = WidgetTotals(now:morning,calendar:local)
+        precondition(widget.spent == 0 && widget.dailyNet == 0)
+        widget.record(at:evening,expense:9900,net:9900)
+        widget.record(at:local.startOfDay(for:morning),expense:4500,net:4500)
+        widget.record(at:morning,expense:0,net:-1000)
+        widget.record(at:morning,expense:0,net:150)
+        widget.record(at:morning,expense:0,net:0)
+        precondition(widget.spent == 4500 && widget.dailyNet == 3650 && widget.monthlyNet == 13550)
+        widget.record(at:local.date(byAdding:.day,value:1,to:local.startOfDay(for:morning))!,expense:500,net:500)
+        precondition(widget.spent == 4500 && widget.dailyNet == 3650)
         var mark = DayMark(price:600,units:10,at:evening)
         precondition(mark.result(on:evening,calendar:local) == nil)
         mark.record(price:610,units:10,at:morning,calendar:local)

@@ -1,6 +1,33 @@
 import AppIntents
 import Foundation
 
+// Only formatted totals reach the widget. Never store unmasked amounts when privacy is on.
+struct WidgetAmounts: Codable, Equatable {
+    let day:Date
+    let ledger:String
+    let spent:String
+    let net:String
+    let monthly:String
+    let hasBudget:Bool
+
+    static let key = "spending_snapshot_v2"
+    static let mask = "••••"
+    static func load(from store:UserDefaults) -> Self? {
+        guard let data = store.data(forKey:key) else { return nil }
+        return try? JSONDecoder().decode(Self.self,from:data)
+    }
+    func forDay(_ date:Date,calendar:Calendar = .current) -> Self? {
+        let start = calendar.startOfDay(for:date)
+        guard start >= day else { return nil }
+        if start == day { return self }
+        // With no ledger writes since midnight the new day's local counters start at zero.
+        let zero = spent == Self.mask ? Self.mask : "¥0.00"
+        let sameMonth = calendar.isDate(start,equalTo:day,toGranularity:.month)
+        let detail = sameMonth || spent == Self.mask ? monthly : "—"
+        return Self(day:start,ledger:ledger,spent:zero,net:zero,monthly:detail,hasBudget:hasBudget)
+    }
+}
+
 enum WidgetStore {
     static var defaults: UserDefaults? {
         let group = "group.com.familycost.i4trial.widgets"

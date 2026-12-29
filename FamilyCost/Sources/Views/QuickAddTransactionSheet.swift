@@ -74,7 +74,8 @@ struct QuickAddTransactionSheet: View {
     @State private var date = Date()
     @State private var refundId = ""
     @State private var originals: [TransactionRecord] = []
-    @State private var showMoreOptions = false
+    @State private var editingMerchant = false
+    @State private var merchantInput = ""
 
     @Environment(\.scenePhase) private var phase
     @StateObject private var voice = VoiceCapture()
@@ -173,11 +174,43 @@ struct QuickAddTransactionSheet: View {
 
     private var microphone: some View {
         Button { toggleVoice() } label: {
-            Image(systemName:voice.active ? "stop.fill" : "mic.fill")
-                .font(.title3).frame(width:44,height:44)
-                .foregroundStyle(voice.active ? Color.white : Color.accentColor)
-                .background(voice.active ? Color.red : Color.accentColor.opacity(0.10),in:Circle())
-        }.buttonStyle(.borderless).accessibilityLabel(voice.active ? "结束语音" : "语音记账")
+            ZStack {
+                if voice.active {
+                    Circle().fill(Color.red)
+                    Image(systemName:"stop.fill").font(.headline)
+                } else {
+                    Circle().fill(LinearGradient(colors:[Color(red:0.16,green:0.64,blue:0.79),
+                        Color(red:0.26,green:0.34,blue:0.84),Color(red:0.48,green:0.28,blue:0.76)],
+                        startPoint:.topLeading,endPoint:.bottomTrailing))
+                    Image(systemName:"waveform").font(.system(size:21,weight:.semibold)).offset(x:-2,y:2)
+                    Image(systemName:"sparkles").font(.system(size:12,weight:.bold)).offset(x:10,y:-10)
+                }
+            }.frame(width:48,height:48).foregroundStyle(.white)
+                .shadow(color:.indigo.opacity(0.17),radius:6,y:3)
+                .contentShape(Circle())
+        }.buttonStyle(.borderless)
+            .accessibilityLabel(voice.active ? "结束语音" : "智能语音记账")
+            .accessibilityHint(voice.active ? "停止收音并识别" : "说出一笔消费或收入")
+    }
+
+    private func openScanner() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
+        scan = true
+    }
+
+    private var noteRow: some View {
+        HStack(spacing:10) {
+            fieldLabel("备注","square.and.pencil").fixedSize()
+            TextField("选填",text:$note).multilineTextAlignment(.trailing)
+            if allowScan {
+                Button { openScanner() } label: {
+                    Image(systemName:attachment == nil ? "camera" : "paperclip.circle.fill")
+                        .font(.title3).foregroundStyle(attachment == nil ? Color.secondary : Color.accentColor)
+                        .frame(width:44,height:44).contentShape(Rectangle())
+                }.buttonStyle(.borderless)
+                 .accessibilityLabel(attachment == nil ? "拍照、扫描小票或添加附件" : "查看或移除附件")
+            }
+        }.listRowInsets(EdgeInsets(top:3,leading:16,bottom:3,trailing:6))
     }
 
     private var recognizedLine:String {
@@ -327,7 +360,6 @@ struct QuickAddTransactionSheet: View {
         preselectRefund = false
         savedTemplate = false
         showTemplates = false
-        showMoreOptions = !merchant.isEmpty
         date = Date()
         padOpen = true
     }
@@ -372,7 +404,6 @@ struct QuickAddTransactionSheet: View {
                     type = .expense
                     if !categoryFixed { categoryId = BillResolver.classifyCategoryNLP(merchant:name,note:"") }
                     suggest(name,for:.expense)
-                    showMoreOptions = true
                     scan = false
                 }
             }.navigationTitle("小票与附件").navigationBarTitleDisplayMode(.inline)
@@ -403,7 +434,8 @@ struct QuickAddTransactionSheet: View {
             if padOpen {
                 CashPad(text:$amountString,enabled:canSave,again:{ commitSave(again:true) },save:{ commitSave(again:false) })
             }
-        }.padding(.horizontal).padding(.bottom,5).background(.regularMaterial)
+        }.padding(.horizontal,12).padding(.top,4).padding(.bottom,5)
+            .background { CashPadBackdrop() }
     }
 
     private var amountHeader: some View {
@@ -431,13 +463,6 @@ struct QuickAddTransactionSheet: View {
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain).contextMenu { Button("清空金额") { amountString = "" } }
                 if !linkingRefund && template == nil { microphone }
-                if allowScan && !voice.active {
-                    Button { scan = true } label: {
-                        Image(systemName:attachment == nil ? "camera" : "paperclip.circle.fill")
-                            .font(.title3).frame(width:44,height:44)
-                            .background(Color.accentColor.opacity(0.10),in:Circle())
-                    }.buttonStyle(.borderless).accessibilityLabel("拍照、扫描小票或添加附件")
-                }
             }
             if showSaved, let receipt = viewModel.entryNotice { SavedEntryBanner(receipt:receipt,allowJump:false) }
             if !amountString.isEmpty {
@@ -484,12 +509,7 @@ struct QuickAddTransactionSheet: View {
             DatePicker(selection:$date,in: ...Date(),displayedComponents:[.date,.hourAndMinute]) {
                 fieldLabel("时间","clock")
             }.datePickerStyle(.compact)
-            if showNote || !note.isEmpty {
-                HStack(spacing:16) {
-                    fieldLabel("备注","square.and.pencil")
-                    TextField("选填",text:$note).multilineTextAlignment(.trailing)
-                }
-            }
+            if showNote || !note.isEmpty || attachment != nil { noteRow }
             if !hidden && !note.isEmpty && !suggestions.isEmpty {
                 ScrollView(.horizontal,showsIndicators:false) {
                     HStack {
@@ -545,7 +565,7 @@ struct QuickAddTransactionSheet: View {
         }
 
     }
-    private var ledgerChip: some View {
+    private var ledgerMenu: some View {
         Menu {
             ForEach([true,false],id:\.self) { value in
                 Button {
@@ -554,32 +574,49 @@ struct QuickAddTransactionSheet: View {
                     else { changeLedger(toFamily:value) }
                 } label: { Label(value ? "家庭" : "我的",systemImage:isFamily == value ? "checkmark" : value ? "house" : "person") }
             }
-        } label: { Label(isFamily ? "家庭" : "我的",systemImage:isFamily ? "house" : "person") }
+        } label: { Label(isFamily ? "账本 · 家庭" : "账本 · 我的",systemImage:isFamily ? "house" : "person") }
         .disabled(viewModel.scope != .all || linkingRefund)
     }
-    @ViewBuilder private var shortcuts: some View {
-        ScrollView(.horizontal,showsIndicators:false) {
-            HStack(spacing:8) {
-                ledgerChip
-                Button { showMoreOptions.toggle(); padOpen = !showMoreOptions } label: {
-                    Label(merchant.isEmpty ? "商户" : merchant,systemImage:"storefront")
+    private var moreMenu: some View {
+        Menu {
+            if viewModel.scope == .all && !linkingRefund { ledgerMenu }
+            Button {
+                merchantInput = merchant
+                editingMerchant = true
+            } label: {
+                Label(merchant.isEmpty ? "商户" : "商户 · " + merchant,systemImage:"storefront")
+            }
+            Menu {
+                Picker("项目",selection:$eventTag) {
+                    Text("无").tag("")
+                    ForEach(BillCategory.presetEventTags,id:\.self) { tag in Text(tag).tag(tag) }
+                }.pickerStyle(.inline)
+            } label: { Label(eventTag.isEmpty ? "项目" : "项目 · " + eventTag,systemImage:"tag") }
+            if !linkingRefund && template == nil {
+                Button {
+                    showSentence.toggle()
+                    padOpen = !showSentence
+                } label: {
+                    Label(showSentence ? "收起文字输入" : "文字 / 多笔记账",systemImage:"text.alignleft")
                 }
-                Menu {
-                    Picker("项目",selection:$eventTag) {
-                        Text("无").tag("")
-                        ForEach(BillCategory.presetEventTags,id:\.self) { tag in Text(tag).tag(tag) }
-                    }
-                } label: { Label(eventTag.isEmpty ? "项目" : eventTag,systemImage:"tag") }
-                if !linkingRefund && template == nil {
-                    Button { showSentence.toggle(); padOpen = !showSentence } label: {
-                        Label("一句话",systemImage:"waveform")
-                    }
+            }
+            if allowScan && !showNote && note.isEmpty && attachment == nil {
+                Button { openScanner() } label: { Label("拍照或添加小票",systemImage:"camera") }
+            }
+            Section("记账偏好") {
+                Toggle("常用分类网格",isOn:$grid)
+                Toggle("显示备注栏",isOn:$showNote)
+                if template == nil && initialScope != .all {
+                    Toggle("说完自动记入" + (initialScope == .family ? "家庭" : "我的") + "账本",
+                           isOn:initialScope == .family ? $familyHandsFree : $personalHandsFree)
                 }
-            }.buttonStyle(.bordered).buttonBorderShape(.capsule).font(.subheadline).lineLimit(1)
-        }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top:2,leading:0,bottom:2,trailing:0))
-        if showMoreOptions {
-            TextField("商户名称",text:$merchant).onSubmit { suggest(merchant,for:type) }
-        }
+                if RemoteAIClassifier.isEnabled {
+                    Toggle("语音遇到未知支出时发送事项给千问",isOn:$askAI)
+                }
+            }
+        } label: {
+            Image(systemName:merchant.isEmpty && eventTag.isEmpty ? "ellipsis.circle" : "ellipsis.circle.fill")
+        }.disabled(voice.active).accessibilityLabel("更多记账选项")
     }
 
     private var entryList: some View {
@@ -588,7 +625,6 @@ struct QuickAddTransactionSheet: View {
                 .listRowInsets(EdgeInsets(top:4,leading:0,bottom:2,trailing:0))
             if showSentence { sentenceForm }
             paymentFields.disabled(voice.active)
-            shortcuts.disabled(voice.active)
         }
         .listStyle(.insetGrouped).listSectionSpacing(8)
         .contentMargins(.top,4,for:.scrollContent)
@@ -606,21 +642,7 @@ struct QuickAddTransactionSheet: View {
                     if !linkingRefund && !hidden && !voice.active {
                         Button { showTemplates = true } label: { Image(systemName:"bookmark") }.accessibilityLabel("记账模板")
                     }
-                    Menu {
-                        Toggle("常用分类网格",isOn:$grid)
-                        Toggle("显示备注栏",isOn:$showNote)
-                        if template == nil && initialScope != .all {
-                            Toggle("说完自动记入" + (initialScope == .family ? "家庭" : "我的") + "账本",
-                                   isOn:initialScope == .family ? $familyHandsFree : $personalHandsFree)
-                        }
-                        if RemoteAIClassifier.isEnabled {
-                            Toggle("语音遇到未知支出时发送事项给千问",isOn:$askAI)
-                        }
-                        if !linkingRefund && template == nil {
-                            Button("一句话 / 多笔记账") { showSentence = true; padOpen = false }
-                        }
-                    } label: { Image(systemName:"slider.horizontal.3") }.accessibilityLabel("自定义记账页")
-
+                    moreMenu
                 }
                 ToolbarItemGroup(placement:.keyboard) {
                     Spacer()
@@ -653,6 +675,14 @@ struct QuickAddTransactionSheet: View {
             }
             .sheet(isPresented: $showCatalog) {
                 CategoryPicker(kind: type, current: categoryId, recent: hidden ? [] : recent) { pickCategory($0) }
+            }
+            .alert("商户",isPresented:$editingMerchant) {
+                TextField("商户名称",text:$merchantInput)
+                Button("取消",role:.cancel) {}
+                Button("确定") {
+                    merchant = merchantInput.trimmingCharacters(in:.whitespacesAndNewlines)
+                    suggest(merchant,for:type)
+                }
             }
             .sheet(isPresented:$scan) { scanner }
             .sheet(isPresented:$showTemplates) { templateList }
@@ -788,7 +818,6 @@ struct QuickAddTransactionSheet: View {
         sentence = saved.sentence
         parsedSentence = saved.processed ?? ""
         refundId = saved.refund
-        showMoreOptions = !merchant.isEmpty
         showSentence = !sentence.isEmpty
         padOpen = !showSentence
         savedDraft = nil
@@ -811,7 +840,6 @@ struct QuickAddTransactionSheet: View {
             categoryId = template.categoryId
             merchant = template.merchant
             eventTag = template.eventTag
-            showMoreOptions = true
             preselectRefund = linkingRefund
             if let id = template.accountId, viewModel.visibleAccounts.contains(where: { $0.id == id }) {
                 selectedAccountId = id
@@ -860,7 +888,6 @@ struct QuickAddTransactionSheet: View {
             type = kind
             merchant = label
             parsedSentence = sentence
-            showMoreOptions = false
             if !categoryFixed {
                 categoryId = income ? (label.contains("工资") ? "salary" : "other_income") :
                     (SpokenLedger.category(label) ?? BillResolver.classifyCategoryNLP(merchant:label,note:""))
@@ -905,7 +932,6 @@ struct QuickAddTransactionSheet: View {
         refundId = ""
         originals = []
         targetId = ""
-        if value && (!merchant.isEmpty || !eventTag.isEmpty) { showMoreOptions = true }
         let previous = selectedAccountId
         selectRecentAccount()
         if accountFixed { selectedAccountId = previous }
@@ -998,7 +1024,6 @@ struct QuickAddTransactionSheet: View {
             if again {
                 amountString = ""
                 showSentence = false
-                showMoreOptions = false
                 scan = false
                 sentence = ""
                 assistantHint = ""

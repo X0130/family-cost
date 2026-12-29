@@ -85,8 +85,11 @@ struct ContentView: View {
         }
         .onChange(of:viewModel.scope) { walletVisit += 1 }
         .onChange(of:viewModel.jumpToBill) { if viewModel.jumpToBill != nil { selectedTab = .bills } }
-        .onChange(of: hidden) { WidgetSnapshot.refresh() }
-        .onChange(of: protected) { WidgetSnapshot.refresh() }
+        .onChange(of: hidden) { WidgetSnapshot.refresh(scope:viewModel.scope) }
+        .onChange(of: protected) { WidgetSnapshot.refresh(scope:viewModel.scope) }
+        .onReceive(NotificationCenter.default.publisher(for:.NSCalendarDayChanged)) { _ in
+            WidgetSnapshot.refresh(scope:viewModel.scope)
+        }
         .onChange(of: router.request?.id, initial: true) { deliverRequest() }
         .onChange(of: lock.isLocked) {
             if lock.isLocked { presenting = nil } else { deliverRequest() }

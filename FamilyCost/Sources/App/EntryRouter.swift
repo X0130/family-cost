@@ -59,21 +59,43 @@ struct AskLedgerIntent: AppIntent {
 }
 
 @MainActor enum WidgetSnapshot {
-    static func refresh() {
+    static func refresh(scope selected:ViewScope? = nil) {
         guard let store = WidgetStore.defaults else { return }
-        let hide = AppLockManager.shared.isLockEnabled || MoneyFormat.isHidden
+        let old = WidgetAmounts.load(from:store)
+        let follows = UserDefaults.standard.bool(forKey:"fc161_widget_follows")
+        let scope:ViewScope = follows ? (selected ?? old.flatMap { ViewScope(rawValue:$0.ledger) } ?? .family) : .family
         let now = Date()
-        let calendar = Calendar.current
-        var daily = "••••"
-        var remaining = "••••"
-        if !hide, let bills = try? DatabaseManager.shared.fetchTransactions(scope: .family, month: now),
-           let ledger = try? DatabaseManager.shared.fetchLedgers().first(where: { $0.id == DatabaseManager.familyLedgerID }) {
-            daily = MoneyFormat.yuan(fromCents: bills.filter { calendar.isDateInToday($0.occurredDate) }.reduce(0) { $0 + $1.netCost })
-            remaining = MoneyFormat.yuan(fromCents: ledger.monthlyBudgetCents - bills.reduce(0) { $0 + $1.netCost })
+        let start = Calendar.current.startOfDay(for:now)
+        let hidden = AppLockManager.shared.isLockEnabled || MoneyFormat.isHidden
+        var snapshot:WidgetAmounts?
+        if hidden {
+            let mask = WidgetAmounts.mask
+            snapshot = WidgetAmounts(day:start,ledger:scope.rawValue,spent:mask,net:mask,monthly:mask,hasBudget:scope != .all)
+        } else if let bills = try? DatabaseManager.shared.fetchTransactions(scope:scope,month:now) {
+            var totals = WidgetTotals(now:now)
+            for bill in bills {
+                totals.record(at:bill.occurredDate,expense:bill.type == .expense ? bill.amountCents : 0,net:bill.netCost)
+            }
+            let limit:Int
+            switch scope {
+            case .family:
+                let family = try? DatabaseManager.shared.fetchLedgers().first { $0.id == DatabaseManager.familyLedgerID }
+                limit = family?.monthlyBudgetCents ?? 0
+            case .personal: limit = UserDefaults.standard.integer(forKey:"fc_personal_limit")
+            case .all: limit = 0
+            }
+            snapshot = WidgetAmounts(day:start,ledger:scope.rawValue,
+                spent:MoneyFormat.yuan(fromCents:totals.spent),net:MoneyFormat.yuan(fromCents:totals.dailyNet),
+                monthly:MoneyFormat.yuan(fromCents:limit > 0 ? limit-totals.monthlyNet : totals.monthlyNet),hasBudget:limit > 0)
         }
-        let result = [daily,remaining,String(Int(calendar.startOfDay(for: now).timeIntervalSince1970))]
-        if store.stringArray(forKey: "snapshot") != result {
-            store.set(result, forKey: "snapshot")
+        let legacy = store.object(forKey:"snapshot") != nil
+        if legacy { store.removeObject(forKey:"snapshot") }
+        if snapshot != old || legacy {
+            if let snapshot, let encoded = try? JSONEncoder().encode(snapshot) {
+                store.set(encoded,forKey:WidgetAmounts.key)
+            } else {
+                store.removeObject(forKey:WidgetAmounts.key)
+            }
             WidgetCenter.shared.reloadTimelines(ofKind: "FamilyCostToday")
         }
     }

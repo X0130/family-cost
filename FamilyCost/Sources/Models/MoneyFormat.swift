@@ -42,6 +42,24 @@ enum MoneyFormat {
 }
 
 
+// Input is already filtered to the selected ledger and calendar month.
+// Only expense records are consumption. Refunds and transfer fees affect net cost.
+struct WidgetTotals {
+    private(set) var spent = 0
+    private(set) var dailyNet = 0
+    private(set) var monthlyNet = 0
+    private let day:DateInterval
+    init(now:Date,calendar:Calendar = .current) {
+        day = calendar.dateInterval(of:.day,for:now) ?? DateInterval(start:calendar.startOfDay(for:now),duration:86400)
+    }
+    mutating func record(at date:Date,expense:Int,net:Int) {
+        monthlyNet += net
+        guard date >= day.start, date < day.end else { return }
+        spent += expense
+        dailyNet += net
+    }
+}
+
 enum ReceiptTotals {
     static func price(_ text: String) -> String? {
         let value = text.replacingOccurrences(of: ",", with: "")

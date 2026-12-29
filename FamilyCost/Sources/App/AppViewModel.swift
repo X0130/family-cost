@@ -37,6 +37,7 @@ final class AppViewModel: ObservableObject {
             undoIDs = []
             UserDefaults.standard.set(scope.rawValue,forKey:"fc15_active_ledger")
             fetchTags()
+            if UserDefaults.standard.bool(forKey:"fc161_widget_follows") { WidgetSnapshot.refresh(scope:scope) }
         }
     }
     var visibleAccounts: [AccountBalanceSummary] {
@@ -305,7 +306,7 @@ final class AppViewModel: ObservableObject {
         }
         pendingUploads = try db.pendingNASCount()
         dataRevision += 1
-        WidgetSnapshot.refresh()
+        WidgetSnapshot.refresh(scope:scope)
         } catch { problem = "读取账本失败：" + error.localizedDescription }
     }
 

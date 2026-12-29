@@ -4,26 +4,26 @@ import AppIntents
 
 struct Snapshot: TimelineEntry {
     let date: Date
-    var amounts: [String] = []
+    var amounts: WidgetAmounts?
+    var sharedContainer = true
 }
 
 struct BudgetProvider: TimelineProvider {
-    func placeholder(in context: Context) -> Snapshot { Snapshot(date: Date()) }
+    func placeholder(in context:Context) -> Snapshot { Snapshot(date:Date()) }
 
-    func getSnapshot(in context: Context, completion: @escaping (Snapshot) -> Void) {
-        completion(read())
+    func getSnapshot(in context:Context,completion:@escaping (Snapshot) -> Void) {
+        completion(read(at:Date()))
     }
 
-    private func read() -> Snapshot {
-        let today = Calendar.current.startOfDay(for: Date())
-        let data = WidgetStore.defaults?.stringArray(forKey: "snapshot") ?? []
-        guard data.count == 3, data.last == String(Int(today.timeIntervalSince1970)) else { return Snapshot(date: Date()) }
-        return Snapshot(date: Date(), amounts: data)
+    private func read(at date:Date) -> Snapshot {
+        guard let store = WidgetStore.defaults else { return Snapshot(date:date,sharedContainer:false) }
+        return Snapshot(date:date,amounts:WidgetAmounts.load(from:store)?.forDay(date))
     }
 
-    func getTimeline(in context: Context, completion: @escaping (Timeline<Snapshot>) -> Void) {
-        let tomorrow = Calendar.current.dateInterval(of: .day, for: Date())?.end ?? Date().addingTimeInterval(86400)
-        completion(Timeline(entries: [read(), Snapshot(date: tomorrow)], policy: .after(tomorrow)))
+    func getTimeline(in context:Context,completion:@escaping (Timeline<Snapshot>) -> Void) {
+        let now = Date()
+        let tomorrow = Calendar.current.dateInterval(of:.day,for:now)?.end ?? now.addingTimeInterval(86400)
+        completion(Timeline(entries:[read(at:now),read(at:tomorrow)],policy:.after(tomorrow)))
     }
 }
 
@@ -34,8 +34,8 @@ struct BudgetWidget: Widget {
                 .widgetURL(URL(string: "familycost-i4://expense"))
                 .containerBackground(.background, for: .widget)
         }
-        .configurationDisplayName("家庭账本")
-        .description("查看今天的家庭净支出和剩余预算，轻点记一笔。")
+        .configurationDisplayName("今日消费")
+        .description("查看今日消费、净支出和月度预算，轻点记一笔。")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular])
     }
 }
@@ -43,28 +43,76 @@ struct BudgetWidget: Widget {
 struct BudgetFace: View {
     @Environment(\.widgetFamily) private var family
     let entry: Snapshot
-    var body: some View {
+    private var title:String {
+        if let value = entry.amounts { return value.ledger + " · 今日消费" }
+        return "今日消费"
+    }
+    private var plus:some View {
+        Image(systemName:"plus.circle.fill").font(.title3).foregroundStyle(.teal)
+            .widgetAccentable().accessibilityLabel("记一笔")
+    }
+    @ViewBuilder private var accessory:some View {
         if family == .accessoryCircular {
-            Image(systemName: "plus.circle.fill").font(.title).accessibilityLabel("记一笔")
-        } else if family == .accessoryRectangular {
-            Label("记一笔", systemImage: "plus.circle.fill").font(.headline)
+            VStack(spacing:1) {
+                Text("今日消费").font(.system(size:10,weight:.medium))
+                Text(entry.amounts?.spent ?? "—").font(.system(size:14,weight:.bold,design:.rounded)).privacySensitive()
+            }.frame(maxWidth:.infinity).accessibilityLabel(title + " " + (entry.amounts?.spent ?? "打开应用更新")).privacySensitive()
         } else {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("家庭 · 今日支出").font(.caption)
-                    Spacer()
-                    Image(systemName: "plus.circle.fill").foregroundStyle(.teal)
+            VStack(alignment:.leading,spacing:2) {
+                HStack(spacing:4) {
+                    Text(title).font(.caption.weight(.medium))
+                    Spacer(minLength:2)
+                    Image(systemName:"plus.circle.fill").accessibilityLabel("记一笔")
                 }
-                if entry.amounts.count == 3 {
-                    Text(entry.amounts[0]).font(.title2.bold()).privacySensitive()
-                    Text("预算剩余").font(.caption).foregroundStyle(.secondary)
-                    Text(entry.amounts[1]).font(.headline).privacySensitive()
-                } else {
-                    Text("记一笔").font(.title2.bold())
-                    Text("打开应用更新").font(.caption)
-                }
-            }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.55)
+                if let value = entry.amounts {
+                    Text(value.spent).font(.headline.bold()).privacySensitive()
+                } else { Text("打开应用更新").font(.caption) }
+            }
         }
+    }
+    private func secondary(_ title:String,_ amount:String) -> some View {
+        HStack(spacing:5) {
+            Text(title).font(.caption2).foregroundStyle(.secondary)
+            Spacer(minLength:1)
+            Text(amount).font(.caption.weight(.semibold)).privacySensitive()
+        }
+    }
+    @ViewBuilder private var home:some View {
+        VStack(alignment:.leading,spacing:5) {
+            HStack(spacing:4) {
+                Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer(minLength:0)
+                plus
+            }
+            if let value = entry.amounts {
+                let label = value.hasBudget ? "预算剩余" : "本月净支出"
+                if family == .systemMedium {
+                    HStack(spacing:16) {
+                        Text(value.spent).font(.system(size:30,weight:.bold,design:.rounded))
+                            .frame(maxWidth:.infinity,alignment:.leading).privacySensitive()
+                        Divider().frame(height:62)
+                        VStack(spacing:10) {
+                            secondary("今日净支出",value.net)
+                            secondary(label,value.monthly)
+                        }.frame(maxWidth:.infinity)
+                    }.frame(maxHeight:.infinity)
+                } else {
+                    Text(value.spent).font(.system(size:26,weight:.bold,design:.rounded)).privacySensitive()
+                    Spacer(minLength:0)
+                    secondary("净支出",value.net)
+                    secondary(label,value.monthly)
+                }
+            } else {
+                Text("—").font(.title.bold())
+                Text(entry.sharedContainer ? "打开应用更新" : "未连接共享数据").font(.caption).foregroundStyle(.secondary)
+            }
+        }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading)
+    }
+    var body: some View {
+        Group {
+            if family == .accessoryCircular || family == .accessoryRectangular { accessory }
+            else { home }
+        }.monospacedDigit().lineLimit(1).minimumScaleFactor(0.5)
     }
 }
 
