@@ -12,7 +12,7 @@ struct WidgetAmounts: Codable, Equatable {
 
     static let key = "spending_snapshot_v2"
     static let mask = "••••"
-    static func load(from store:UserDefaults) -> Self? {
+    static func load(from store:UserDefaults,key:String = WidgetAmounts.key) -> Self? {
         guard let data = store.data(forKey:key) else { return nil }
         return try? JSONDecoder().decode(Self.self,from:data)
     }
@@ -24,7 +24,7 @@ struct WidgetAmounts: Codable, Equatable {
         let zero = spent == Self.mask ? Self.mask : "¥0.00"
         let sameMonth = calendar.isDate(start,equalTo:day,toGranularity:.month)
         let detail = sameMonth || spent == Self.mask ? monthly : "—"
-        return Self(day:start,ledger:ledger,spent:zero,net:zero,monthly:detail,hasBudget:hasBudget)
+        return Self(day:start,ledger:ledger,spent:zero,net:sameMonth ? net : zero,monthly:detail,hasBudget:hasBudget)
     }
 }
 

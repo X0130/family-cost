@@ -54,7 +54,7 @@ struct BalanceSummary: View {
         let debt = accounts.reduce(0) { $0 + max(0,-$1.currentBalanceCents) }
         VStack(alignment: .leading, spacing: 9) {
             Text(title).font(.subheadline).foregroundStyle(.secondary)
-            Text(amount(assets - debt)).font(.largeTitle.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.5)
+            PeekMoney(cents:assets - debt,hidden:hidden).font(.largeTitle.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.5)
                 .contentTransition(.numericText()).animation(.snappy,value:assets - debt)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 18) { Text("资产 " + amount(assets)); Text("负债 " + amount(debt)) }
@@ -188,6 +188,17 @@ struct CardDates: View {
 struct DepositShares: View {
     let goal: SavingsGoal
     let hidden: Bool
+    private var estimate: String? {
+        guard goal.targetCents > goal.currentCents else { return nil }
+        let dated = goal.deposits.filter { $0.recordedAt != nil }.sorted { ($0.recordedAt ?? 0) < ($1.recordedAt ?? 0) }
+        guard let start = dated.first?.recordedAt, dated.count > 1 else { return "有两次带日期的存入且满一周后估算完成时间" }
+        let elapsed = Date().timeIntervalSince1970 - start
+        let amount = dated.dropFirst().reduce(0) { $0 + $1.cents }
+        guard elapsed >= 604800, amount > 0 else { return "至少观察一周后估算完成时间" }
+        let remaining = elapsed * Double(goal.targetCents-goal.currentCents) / Double(amount)
+        guard remaining < 3155760000 else { return nil }
+        return "按已记录的存入速度，预计 " + Date().addingTimeInterval(remaining).formatted(.dateTime.year().month().day()) + " 达成"
+    }
     var body: some View {
         let entries = goal.deposits
         let groups = Dictionary(grouping: entries, by: \.member)
@@ -207,6 +218,7 @@ struct DepositShares: View {
                         }
                     }
                 }
+                if !hidden, let estimate = estimate { Text(estimate).foregroundStyle(.secondary) }
                 if previous > 0 { LabeledContent("此前已存", value: MoneyFormat.display(previous, hidden: hidden)) }
             }.font(.footnote)
         }

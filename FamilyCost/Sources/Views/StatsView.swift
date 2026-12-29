@@ -228,6 +228,7 @@ struct StatsView: View {
                 }
                 if viewModel.scope == .all { members }
                 if period == .month {
+                    MonthlyComparison(scope:viewModel.scope,month:viewModel.selectedMonth)
                     MonthlyReview(rows: displayed, previous: previous, currentMonth: Calendar.current.isDate(viewModel.selectedMonth, equalTo: Date(), toGranularity: .month))
                         .id(rangeID + String(displayed.hashValue))
                 }

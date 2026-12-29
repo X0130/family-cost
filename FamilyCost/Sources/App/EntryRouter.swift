@@ -62,16 +62,28 @@ struct AskLedgerIntent: AppIntent {
 @MainActor enum WidgetSnapshot {
     static func refresh(scope selected:ViewScope? = nil) {
         guard let store = WidgetStore.defaults else { return }
-        let old = WidgetAmounts.load(from:store)
-        let follows = UserDefaults.standard.bool(forKey:"fc161_widget_follows")
-        let scope:ViewScope = UserDefaults.standard.bool(forKey:"fc15_localOnly") ? .personal : follows ? (selected ?? old.flatMap { ViewScope(rawValue:$0.ledger) } ?? .family) : .family
+        for style in ["Today","Mini","Assets"] {
+            update(style,store:store,selected:selected)
+        }
+    }
+    private static func update(_ style:String,store:UserDefaults,selected:ViewScope?) {
+        let key = style == "Today" ? WidgetAmounts.key : "fc18_" + style
+        let old = WidgetAmounts.load(from:store,key:key)
+        let defaults = UserDefaults.standard
+        let choice = defaults.string(forKey:"fc18_book_" + style) ?? "家庭"
+        let follows = style == "Today" ? defaults.bool(forKey:"fc161_widget_follows") : choice == "跟随"
+        let fixed: ViewScope = choice == "我的" ? .personal : .family
+        let scope:ViewScope = defaults.bool(forKey:"fc15_localOnly") ? .personal : follows ? (selected ?? old.flatMap { ViewScope(rawValue:$0.ledger) } ?? .family) : fixed
         let now = Date()
         let start = Calendar.current.startOfDay(for:now)
-        let hidden = AppLockManager.shared.isLockEnabled || MoneyFormat.isHidden
+        let hidden = AppLockManager.shared.isLockEnabled || MoneyFormat.isHidden ||
+            (defaults.object(forKey:"fc18_hide_" + style) as? Bool ?? (style == "Assets"))
         var snapshot:WidgetAmounts?
         if hidden {
             let mask = WidgetAmounts.mask
             snapshot = WidgetAmounts(day:start,ledger:scope.rawValue,spent:mask,net:mask,monthly:mask,hasBudget:scope != .all)
+        } else if style == "Assets" {
+            snapshot = assets(scope,start)
         } else if let bills = try? DatabaseManager.shared.fetchTransactions(scope:scope,month:now) {
             var totals = WidgetTotals(now:now)
             for bill in bills {
@@ -86,18 +98,51 @@ struct AskLedgerIntent: AppIntent {
             case .all: limit = 0
             }
             snapshot = WidgetAmounts(day:start,ledger:scope.rawValue,
-                spent:MoneyFormat.yuan(fromCents:totals.spent),net:MoneyFormat.yuan(fromCents:totals.dailyNet),
+                spent:MoneyFormat.yuan(fromCents:totals.spent),net:MoneyFormat.yuan(fromCents:totals.monthlyNet),
                 monthly:MoneyFormat.yuan(fromCents:limit > 0 ? limit-totals.monthlyNet : totals.monthlyNet),hasBudget:limit > 0)
         }
         let legacy = store.object(forKey:"snapshot") != nil
         if legacy { store.removeObject(forKey:"snapshot") }
         if snapshot != old || legacy {
             if let snapshot, let encoded = try? JSONEncoder().encode(snapshot) {
-                store.set(encoded,forKey:WidgetAmounts.key)
+                store.set(encoded,forKey:key)
             } else {
-                store.removeObject(forKey:WidgetAmounts.key)
+                store.removeObject(forKey:key)
             }
-            WidgetCenter.shared.reloadTimelines(ofKind: "FamilyCostToday")
+            WidgetCenter.shared.reloadTimelines(ofKind:"FamilyCost" + style)
         }
+    }
+
+    private static func assets(_ scope:ViewScope,_ start:Date) -> WidgetAmounts? {
+        let db = DatabaseManager.shared
+        let defaults = UserDefaults.standard
+        guard let accounts = try? db.fetchAccountBalanceSummaries(),
+              let goals = try? db.fetchSavingsGoals() else { return nil }
+        let archive = WalletPrefs.archived
+        let portfolio = PortfolioRows(scope:scope,privateData:defaults.data(forKey:"fc15_holdings") ?? Data(),goals:goals)
+        let quotes = WalletQuotes()
+        guard !portfolio.incomplete else { return nil }
+        var balance = 0
+        for account in accounts where scope.includes(account.account.scope) && !archive.contains(account.id) {
+            let next = balance.addingReportingOverflow(account.currentBalanceCents)
+            guard !next.overflow else { return nil }
+            balance = next.partialValue
+        }
+        if !portfolio.rows.isEmpty {
+            guard let value = quotes.book.total(portfolio.items) else { return nil }
+            let next = balance.addingReportingOverflow(value)
+            guard !next.overflow else { return nil }
+            balance = next.partialValue
+        }
+        guard balance != Int.min else { return nil }
+        let prefix = "fc18_asset_base_" + scope.rawValue
+        if (defaults.object(forKey:prefix+"Date") as? Date) != start {
+            defaults.set(balance,forKey:prefix)
+            defaults.set(start,forKey:prefix+"Date")
+        }
+        let delta = balance.subtractingReportingOverflow(defaults.integer(forKey:prefix))
+        let change = delta.overflow || delta.partialValue == Int.min ? "—" : MoneyFormat.yuan(fromCents:delta.partialValue,signed:true)
+        let gain = quotes.dailyTotal(portfolio).map { MoneyFormat.yuan(fromCents:$0,signed:true) } ?? "—"
+        return WidgetAmounts(day:start,ledger:scope.rawValue,spent:MoneyFormat.yuan(fromCents:balance),net:gain,monthly:change,hasBudget:false)
     }
 }

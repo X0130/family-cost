@@ -101,7 +101,7 @@ struct ContentView: View {
                     initialScope: viewModel.scope,
                     preset: request.mode == "income" ? .income : .expense, spoken: request.text,
                     onSaved: { saveSuccessTick += 1 }
-                ).presentationDetents([.large]).presentationDragIndicator(.visible)
+                ).presentationDetents([.large]).presentationDragIndicator(.visible).presentationCornerRadius(26)
             }
         }
         .sensoryFeedback(.warning, trigger: viewModel.undoIDs) { _, next in !next.isEmpty }

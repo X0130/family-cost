@@ -22,6 +22,8 @@ final class WalletQuotes: ObservableObject {
     @Published private(set) var marks = [String:DayMark]()
     @Published private(set) var feedback = ""
     @Published private(set) var samples = [String:[PricePoint]]()
+    @Published private(set) var yields = [String:YieldHistory]()
+    private let yieldKey = "fc18_yields"
     private let sampleKey = "market_samples_v1"
     private let dayKey = "market_day_marks_v1"
 
@@ -29,8 +31,10 @@ final class WalletQuotes: ObservableObject {
         let now = Date()
         var next = marks
         var history = samples
+        var gains = yields
         if complete {
             let keys = Set(rows.map(\.markKey))
+            gains = gains.filter { key,_ in !scope.matches(family:key.hasPrefix("holding_")) || keys.contains(key) }
             history = history.filter { key,_ in !scope.matches(family:key.hasPrefix("holding_")) || keys.contains(key) }
             next = next.filter { key,_ in !scope.matches(family:key.hasPrefix("holding_")) || keys.contains(key) }
         }
@@ -40,8 +44,13 @@ final class WalletQuotes: ObservableObject {
             var mark = next[sample.key] ?? DayMark(price:sample.price,units:sample.units,at:date)
             mark.record(price:sample.price,units:sample.units,at:date)
             next[sample.key] = mark
+            gains[sample.key,default:YieldHistory()].append(mark)
             let point = PricePoint(date:date,price:sample.price)
             history[sample.key] = PricePoint.merging(point,into:history[sample.key] ?? [])
+        }
+        if gains != yields,let raw = try? JSONEncoder().encode(gains) {
+            UserDefaults.standard.set(raw,forKey:yieldKey)
+            yields = gains
         }
         if history != samples, let encoded = try? JSONEncoder().encode(history) {
             UserDefaults.standard.set(encoded,forKey:sampleKey)
@@ -78,6 +87,9 @@ final class WalletQuotes: ObservableObject {
         if let cache = UserDefaults.standard.data(forKey:sampleKey) {
             samples = (try? JSONDecoder().decode([String:[PricePoint]].self,from:cache)) ?? [:]
         }
+        if let data = UserDefaults.standard.data(forKey:yieldKey) {
+            yields = (try? JSONDecoder().decode([String:YieldHistory].self,from:data)) ?? [:]
+        }
         if let saved = UserDefaults.standard.data(forKey:dayKey) {
             marks = (try? JSONDecoder().decode([String:DayMark].self,from:saved)) ?? [:]
         }
@@ -97,7 +109,7 @@ final class WalletQuotes: ObservableObject {
         if failed.contains("汇率") || book.fx == nil { return clock + " · 汇率不可用或延迟" }
         if let day = book.fx?.day, Date().timeIntervalSince(day) > 4*86400 { return clock + " · 汇率较早" }
         if Date().timeIntervalSince(tick.updatedAt) > 300 { return clock + " · 超过 5 分钟" }
-        return clock + (lastAttempt == .distantPast ? " · 缓存" : " 更新")
+        return clock + (lastAttempt == .distantPast ? " · 缓存" : " · 最新报价")
     }
 
     private var feedbackID = UUID()
@@ -145,6 +157,7 @@ final class WalletQuotes: ObservableObject {
         lastAttempt = Date()
         failed = errors
         if manual { notify(errors.isEmpty ? "行情请求完成" : "未能更新全部行情") }
+        if let message = QuoteLimit.check(self) { notify(message) }
         warning = errors.isEmpty ? "" : errors.sorted().joined(separator:"、") + " 更新失败，请检查网络后下拉重试。"
     }
 }
@@ -240,6 +253,13 @@ struct InvestmentPage: View {
                     Text("国际金价按金衡盎司换算，不含工费与回收差价。Gold API 报价按 Frankfurter 参考汇率折算，汇率非实时。")
                         .font(.caption).foregroundStyle(.secondary)
                 } label: { Label("参考行情",systemImage:"chart.xyaxis.line") }
+                if !hidden {
+                    DisclosureGroup("到价提醒") {
+                        QuoteLimit(kind:.gold)
+                        QuoteLimit(kind:.bitcoin)
+                        Text("仅在应用内成功刷新有效行情时检查。达到阈值后提醒一次，回到阈值另一侧后重新启用。").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 DisclosureGroup("盈亏与估值说明") {
                     Text("按本机记录的人民币单价变化估算，优先与昨天最后一次报价比较。没有昨天报价时，从今天第一次报价开始。调整数量本身不产生收益，之后按新数量计算。仅统计仍持有的项目，不含已卖出收益。盈亏率按今日估算盈亏除以期初持仓市值与日内增持估值之和计算。")
                     if !hidden {
@@ -322,7 +342,14 @@ struct InvestmentPage: View {
                 Text(items.isEmpty ? "暂无持仓" : money(total))
                     .font(.largeTitle.bold().monospacedDigit()).minimumScaleFactor(0.5).lineLimit(1)
                     .contentTransition(.numericText())
-                if !items.isEmpty {
+                if items.isEmpty {
+                    Text("添加黄金、BTC 或其他持仓后，在这里查看市值和盈亏。").font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    if !hidden,let total,total > 0 {
+                        let assets = model.visibleAccounts.reduce(Double(total)) { $0 + max(0,Double($1.currentBalanceCents)) }
+                        Label("占" + model.scope.rawValue + "总资产 " + (Double(total)/assets).formatted(.percent.precision(.fractionLength(1))),systemImage:"chart.pie")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     HStack {
                         Text("今日盈亏 · 估算").font(.subheadline).foregroundStyle(.secondary)
                         Spacer()

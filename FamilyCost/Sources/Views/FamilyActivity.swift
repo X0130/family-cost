@@ -63,7 +63,7 @@ struct FamilyActivity: View {
             }
         }.navigationTitle("家庭动态与周报")
         .task(id:model.dataRevision) { await load() }
-        .sheet(item:$detail) { TransactionDetail(tx:$0) }
+        .sheet(item:$detail) { BillPager($0,in:pending) }
     }
     private func load() async {
         var c = Calendar.current

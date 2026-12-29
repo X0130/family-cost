@@ -58,15 +58,26 @@ struct FrequentEntryCategories: View {
     let kind: TransactionType
     let selected: String
     let member: String
+    let moment: Date
+    let smart: Bool
     let pick: (String) -> Void
     private var items: [BillCategory] {
         let hidden = Set(CategoryPrefs.list("hidden"))
         let valid = Set(BillCategory.all.filter { $0.type == kind && !hidden.contains($0.id) }.map(\.id))
         var counts = [String:Int]()
         var order = [String]()
+        let hour = Calendar.current.component(.hour,from:moment)
+        if smart && kind == .expense {
+            let meal = hour < 5 ? "night" : hour < 10 ? "breakfast" : hour < 15 ? "lunch" : hour < 17 ? "coffee" : hour < 21 ? "dinner" : "night"
+            for key in ["dining." + meal,"transport","groceries","shopping"] where valid.contains(key) {
+                order.append(key)
+                counts[key] = key.hasPrefix("dining.") ? 6 : 0
+            }
+        }
         for row in rows where row.type == kind && row.paidByMemberId == member && !row.needsReview && valid.contains(row.categoryId) {
             if counts[row.categoryId] == nil { order.append(row.categoryId) }
-            counts[row.categoryId,default:0] += 1
+            let delta = abs(Calendar.current.component(.hour,from:row.occurredDate) - hour)
+            counts[row.categoryId,default:0] += smart && min(delta,24-delta) <= 1 ? 5 : 1
         }
         return order.sorted { counts[$0,default:0] > counts[$1,default:0] }.prefix(4).map { BillCategory.find($0) }
     }

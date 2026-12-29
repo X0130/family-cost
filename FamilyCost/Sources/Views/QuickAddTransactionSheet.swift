@@ -152,6 +152,9 @@ struct QuickAddTransactionSheet: View {
     @State private var keyboard = false
     @State private var padOpen = true
     @State private var batch: ParsedBatch?
+    @State private var correction: VoiceCorrection?
+    @State private var switchBook = false
+    @State private var routed = false
     @State private var finishedBatch = false
 
     private var suggestions: [String] {
@@ -770,7 +773,7 @@ struct QuickAddTransactionSheet: View {
             if showSentence { sentenceForm }
             paymentFields.disabled(voice.active)
             if !grid && !hidden && !voice.active && !showSentence && (isFamily ? familyRecents : personalRecents) && (type == .expense || type == .income) {
-                FrequentEntryCategories(rows:recent,kind:type,selected:categoryId,member:DatabaseManager.shared.currentMemberId,pick:pickCategory)
+                FrequentEntryCategories(rows:recent,kind:type,selected:categoryId,member:DatabaseManager.shared.currentMemberId,moment:date,smart:intelligent,pick:pickCategory)
             }
         }
         .listStyle(.insetGrouped).listSectionSpacing(8)
@@ -901,7 +904,7 @@ struct QuickAddTransactionSheet: View {
                 assistantHint = voice.error
             }
             .onChange(of:merchant) { _,new in
-                if !parsedSentence.isEmpty && (try? SpokenLedger.parse(parsedSentence).1) != new {
+                if !parsedSentence.isEmpty && (try? SpokenLedger.parse(SpokenLedger.instruction(parsedSentence).text).1) != new {
                     resetAI()
                     sentence = ""
                     parsedSentence = ""
@@ -912,6 +915,25 @@ struct QuickAddTransactionSheet: View {
 
     var body: some View {
         dictationEntry
+            .sheet(item:$correction) { request in
+                CorrectionReview(request:request) {
+                    closing = true
+                    clearDraft()
+                    onSaved()
+                    correction = nil
+                    dismiss()
+                }
+            }
+            .confirmationDialog("切换到\(isFamily ? "我的" : "家庭")账本继续识别？保存到家庭后家人可见。",isPresented:$switchBook,titleVisibility:.visible) {
+                Button("切换并核对") {
+                    clearDraft()
+                    routed = true
+                    viewModel.scope = isFamily ? .personal : .family
+                    changeLedger(toFamily:!isFamily)
+                    fillSentence()
+                }
+                Button("取消",role:.cancel) {}
+            }
             .confirmationDialog("有一笔尚未完成的记账",isPresented:$draftPrompt,titleVisibility:.visible) {
                 Button("继续填写") { restoreDraft() }
                 Button("放弃草稿",role:.destructive) { savedDraft = nil; clearDraft() }
@@ -927,7 +949,7 @@ struct QuickAddTransactionSheet: View {
                 Button("放弃草稿",role:.destructive) { clearDraft() }
             }
     }
-    private var managesDraft:Bool { template == nil && !linkingRefund && spoken.isEmpty }
+    private var managesDraft:Bool { !routed && template == nil && !linkingRefund && spoken.isEmpty }
     private var draftKey:String {
         [DatabaseManager.shared.currentMemberId, initialScope.rawValue, preset.rawValue].joined(separator:"|")
     }
@@ -1029,7 +1051,32 @@ struct QuickAddTransactionSheet: View {
         automatic = nil
         assistantHint = ""
         do {
-            let input = try SpokenLedger.normalized(sentence)
+            let command = try SpokenLedger.instruction(sentence)
+            let input = command.text
+            let blank = template == nil && attachment == nil && amountString.isEmpty && merchant.isEmpty && eventTag.isEmpty && note.isEmpty && !linkingRefund && !draftPrompt
+            if let (old,new) = command.correction {
+                guard blank && !hidden else { throw LedgerError("请从空白记账页发起纠错，并先显示金额") }
+                let matches = recent.filter { $0.amountCents == old && $0.paidByMemberId == DatabaseManager.shared.currentMemberId &&
+                    !$0.needsReview && ($0.type == .expense || $0.type == .income) }.sorted { $0.updatedAt > $1.updatedAt }
+                guard !matches.isEmpty else { throw LedgerError("当前账本最近 100 笔中没有匹配的本人收支，请在流水中核对") }
+                correction = VoiceCorrection(rows:matches,amount:new)
+                return
+            }
+            if let family = command.family, family != isFamily {
+                guard blank && !routed && !(family && UserDefaults.standard.bool(forKey:"fc15_localOnly")) else {
+                    throw LedgerError("请先切换到账本，再从空白记账页输入")
+                }
+                switchBook = true
+                return
+            }
+            if let name = command.account {
+                let matches = viewModel.visibleAccounts.filter { ($0.account.scope == .shared) == isFamily && $0.account.name.contains(name) }
+                guard matches.count == 1,let match = matches.first else {
+                    throw LedgerError("当前账本无法唯一匹配「\(name)」，请删去账户名，手动选择账户后再识别")
+                }
+                selectedAccountId = match.id
+                accountFixed = true
+            }
             if (try? SpokenLedger.parse(input)) == nil,
                input.components(separatedBy:CharacterSet(charactersIn:"，,；;、。\n")).filter({ !$0.trimmingCharacters(in:.whitespaces).isEmpty }).count > 1 {
                 guard attachment == nil && amountString.isEmpty && note.isEmpty && merchant.isEmpty && eventTag.isEmpty else {
@@ -1051,7 +1098,7 @@ struct QuickAddTransactionSheet: View {
                     (SpokenLedger.category(label) ?? BillResolver.classifyCategoryNLP(merchant:label,note:""))
             }
             suggest(label,for:kind)
-            if fromVoice && beganEmpty && handsFree && !hidden && phase == .active && !showCatalog && !showTemplates &&
+            if command.family == nil && command.account == nil && !routed && fromVoice && beganEmpty && handsFree && !hidden && phase == .active && !showCatalog && !showTemplates &&
                 spoken.isEmpty && managesDraft && canSave && (account == nil || account?.scope == (isFamily ? .shared : .private)) &&
                 SpokenLedger.handsFreeCandidate(input,confidence:voice.confidence) {
                 countdown = 4

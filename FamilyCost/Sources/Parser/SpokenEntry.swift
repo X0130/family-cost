@@ -10,8 +10,45 @@ struct SpokenLedger {
         ("entertainment", ["电影","旅游","娱乐","健身"]), ("telecom", ["会员","话费","流量","订阅","宽带"])
     ]
 
+    struct Instruction {
+        var text: String
+        var family: Bool?
+        var account: String?
+        var correction: (Int,Int)?
+    }
+
+    static func instruction(_ raw:String) throws -> Instruction {
+        var result = Instruction(text:try normalized(raw))
+        if ["改成","改为","修改","更正","刚才那笔","上一笔","删除","撤销"].contains(where:result.text.contains) {
+            let regex = try NSRegularExpression(pattern:#"^(?:请|帮我)?(?:把)?(?:刚才那笔|刚刚那笔|上一笔|上笔)([0-9]+(?:\.[0-9]{1,2})?)(?:元|块)?[,，]?(?:改成|改为)([0-9]+(?:\.[0-9]{1,2})?)(?:元|块)?[。！.]?$"#)
+            let s = result.text
+            guard let m = regex.firstMatch(in:s,range:NSRange(s.startIndex...,in:s)),
+                  let a = Range(m.range(at:1),in:s),let b = Range(m.range(at:2),in:s),
+                  let from = MoneyFormat.parse(String(s[a])),let to = MoneyFormat.parse(String(s[b])),
+                  min(from,to) > 0, from != to else { throw LedgerError("请说「刚才那笔45元改成54元」。删除请在详情中操作。") }
+            result.correction = (from,to)
+            return result
+        }
+        for word in ["家庭账本","个人账本","我的账本","家庭帐本","个人帐本","我的帐本"] where result.text.contains(word) {
+            guard result.family == nil else { throw LedgerError("不同账本请分开记") }
+            result.family = word.hasPrefix("家庭")
+            for prefix in ["记到","记在","计入","记入","算到","存到",""] {
+                result.text = result.text.replacingOccurrences(of:prefix+word,with:"")
+            }
+        }
+        for word in ["支付宝","微信支付","微信","银行卡","信用卡","现金","招商银行"] where result.text.contains(word) {
+            guard result.account == nil else { throw LedgerError("涉及多个账户，请分开记账") }
+            result.account = word == "微信支付" ? "微信" : word
+            for prefix in ["使用","通过","用","从",""] {
+                result.text = result.text.replacingOccurrences(of:prefix+word,with:"")
+            }
+        }
+        result.text = result.text.trimmingCharacters(in:CharacterSet(charactersIn:"，,。；;"))
+        return result
+    }
+
     static func category(_ text: String) -> String? {
-        if ["宠物","猫咪","狗狗","小狗","小猫","给猫","给狗","猫粮","狗粮","猫砂","宠物店"].contains(where:text.contains) {
+        if ["猫洗","狗洗","宠物","猫咪","狗狗","小狗","小猫","给猫","给狗","猫粮","狗粮","猫砂","宠物店"].contains(where:text.contains) {
             if ["洗澡","洗护","洗了澡","洗个澡","美容","剪毛","修毛","洗个热水澡"].contains(where:text.contains) { return "pets.groom" }
             if ["看病","疫苗","绝育","驱虫","医院","看医生"].contains(where:text.contains) { return "pets.clinic" }
             if ["粮","罐头","零食"].contains(where:text.contains) { return "pets.food" }

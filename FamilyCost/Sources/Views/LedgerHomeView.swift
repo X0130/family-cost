@@ -38,6 +38,9 @@ struct LedgerHomeView: View {
     @State private var bulkCategory = false
     @State private var pendingBatch: [TransactionRecord] = []
     @State private var copying: TransactionRecord?
+    @AppStorage("fc18_show_budget") private var showBudget = true
+    @AppStorage("fc18_show_pins") private var showPins = true
+    @AppStorage("fc18_show_change") private var showChange = false
     @AppStorage("fc_layout_v13") private var layout = HomeLayout.standard
     @AppStorage("fc_favorites_v13") private var pins = ""
     @AppStorage("fc_personal_limit") private var personalLimit = 0
@@ -147,7 +150,7 @@ struct LedgerHomeView: View {
                 if selecting { selected.formIntersection(ids) }
             }
             .ledgerMoveDialog($moveCandidate)
-            .sheet(item: $detail) { TransactionDetail(tx: $0) }
+            .sheet(item: $detail) { BillPager($0,in:results) }
             .sheet(item: $editing) { EditTransactionSheet(tx: $0) }
             .sheet(isPresented: $showPendingReview) {
                 PendingReviewSheet()
@@ -302,7 +305,12 @@ struct LedgerHomeView: View {
                                 }
                             })
                     }
-                } else if module == "常用" && !pins.isEmpty && !filtering && !selecting && !hideAmounts && !hideNames {
+                } else if module == "预算" && showBudget && !filtering && viewModel.scope != .all {
+                    let limit = viewModel.scope == .personal ? personalLimit : viewModel.familyBudgetCents
+                    if limit > 0 {
+                        Section { BudgetMeter(limit:limit,spent:rows.reduce(0) { $0 + $1.netCost },month:viewModel.selectedMonth,hidden:hideAmounts) }
+                    }
+                } else if module == "常用" && showPins && !pins.isEmpty && !filtering && !selecting && !hideAmounts && !hideNames {
                     FavoritesBar { copying = $0 }
                 }
             }
@@ -389,7 +397,6 @@ struct LedgerHomeView: View {
     private func summary(_ rows: [TransactionRecord]) -> some View {
         let expense = rows.reduce(0) { $0 + $1.netCost }
         let income = rows.filter { $0.type == .income }.reduce(0) { $0 + $1.amountCents }
-        let budget = viewModel.scope == .personal ? personalLimit : viewModel.familyBudgetCents
         return VStack(alignment: .leading, spacing: 9) {
             if filtering {
                 HStack {
@@ -419,7 +426,7 @@ struct LedgerHomeView: View {
                     .updating($reveal) { state, active, _ in
                         if case .second(true, _) = state { active = true }
                     })
-            if !filtering, !hideAmounts, let previousNet {
+            if showChange, !filtering, !hideAmounts, let previousNet {
                 let difference = expense - previousNet
                 Label("较上月同期" + (difference > 0 ? "多 " : difference < 0 ? "少 " : "") + (difference == 0 ? "持平" : money(abs(difference))),
                       systemImage:difference == 0 ? "minus" : difference > 0 ? "arrow.up.right" : "arrow.down.right")
@@ -436,15 +443,6 @@ struct LedgerHomeView: View {
                 }
             }
             .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-            if !filtering && viewModel.scope != .all && budget > 0 {
-                Text(expense > budget ? "超出预算 \(money(expense - budget))" : "预算剩余 \(money(budget - expense))")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(expense > budget ? Color.red : Color.secondary)
-                if !hideAmounts {
-                    ProgressView(value: min(1, max(0, Double(expense) / Double(budget))))
-                        .tint(expense > budget ? .red : .teal)
-                }
-            }
         }
         .padding(.vertical, 6)
     }

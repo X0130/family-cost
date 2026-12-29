@@ -16,6 +16,10 @@ struct AskLedger: View {
     @State private var consent = false
     @State private var queryHint = ""
     let initial: String
+    private var asksWhy: Bool {
+        ["为什么","怎么","变化","分析","原因","多花","少花"].contains(where:question.contains) &&
+        ["上月","上个月","这个月","本月","月度"].contains(where:question.contains)
+    }
     var body: some View {
         NavigationStack {
             List {
@@ -39,6 +43,11 @@ struct AskLedger: View {
                 } footer: {
                     Text("仅查所选账本。默认本月，可说今天、昨天、本周、上周、上月、今年或去年。按分类、商户和备注等匹配，金额在本机汇总。")
                 }
+                Button("这个月为什么比上个月多花了钱？") {
+                    input = "这个月为什么比上个月多花了钱？"
+                    question = input
+                }.font(.subheadline)
+                if asksWhy { MonthlyComparison(scope:scope,month:Date()) }
                 if loading { ProgressView() }
                 if !failure.isEmpty { Text(failure).foregroundStyle(.secondary) }
                 if let answer {
@@ -117,7 +126,7 @@ struct AskLedger: View {
         .task(id: "\(scope.rawValue)-\(question)-\(model.dataRevision)") {
             let text = question
             let ledger = scope
-            guard !text.isEmpty else { return }
+            guard !text.isEmpty && !asksWhy else { loading = false; answer = nil; failure = ""; return }
             loading = true
             failure = ""
             do {

@@ -62,6 +62,13 @@ struct EntrySelfVerify {
             precondition(bath.0 == 4500 && bath.1 == "宠物洗澡" && bath.2 == now && !bath.3)
             precondition(SpokenLedger.category(bath.1) == "pets.groom")
         }
+        let hint = try SpokenLedger.instruction("昨天用支付宝给猫洗澡花了45元，记到家庭账本")
+        let parsed = try SpokenLedger.parse(hint.text,now:now)
+        precondition(hint.family == true && hint.account == "支付宝" && parsed.0 == 4500 && SpokenLedger.category(parsed.1) == "pets.groom")
+        let fix = try SpokenLedger.instruction("刚才那笔45元改成54元")
+        precondition(fix.correction?.0 == 4500 && fix.correction?.1 == 5400)
+        precondition((try? SpokenLedger.instruction("刚才那笔改成54元")) == nil)
+        precondition((try? SpokenLedger.instruction("家庭账本15，个人账本20")) == nil)
         let fee = try SpokenLedger.parse("今天充手机话费五十元",now:now)
         precondition(fee.0 == 5000 && SpokenLedger.category(fee.1) == "telecom")
         let spokenDecimal = try SpokenLedger.parse("今天打车二十二块五",now:now)

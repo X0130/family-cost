@@ -18,6 +18,7 @@ struct TransactionDetail: View {
     @EnvironmentObject private var model: AppViewModel
     @Environment(\.dismiss) private var dismiss
     @AppStorage("fc_hide_amounts") private var hidden = false
+    @GestureState private var previewAmount = false
     @State private var current: TransactionRecord
     @State private var comment = ""
     @State private var action: Action?
@@ -79,7 +80,10 @@ struct TransactionDetail: View {
                     Text(current.merchant).font(.title3.weight(.medium))
                     Button { action = .amount } label: {
                         HStack {
-                            Text(current.amountLabel(hidden:hidden)).font(.largeTitle.bold().monospacedDigit()).minimumScaleFactor(0.5).lineLimit(1)
+                            Text(current.amountLabel(hidden:hidden && !previewAmount))
+                                .simultaneousGesture(LongPressGesture(minimumDuration:0.35).sequenced(before:DragGesture(minimumDistance:0))
+                                    .updating($previewAmount) { phase,value,_ in if case .second(true,_) = phase { value = true } })
+                                .font(.largeTitle.bold().monospacedDigit()).minimumScaleFactor(0.5).lineLimit(1)
                             Image(systemName:"pencil").font(.footnote).foregroundStyle(.secondary)
                         }
                     }.buttonStyle(.plain)
@@ -375,7 +379,7 @@ struct BillList: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $detail) { TransactionDetail(tx: $0) }
+        .sheet(item: $detail) { BillPager($0,in:records) }
         .sheet(item: $editing) { EditTransactionSheet(tx: $0) }
     }
 }

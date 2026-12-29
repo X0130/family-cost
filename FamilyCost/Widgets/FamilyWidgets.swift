@@ -9,6 +9,7 @@ struct Snapshot: TimelineEntry {
 }
 
 struct BudgetProvider: TimelineProvider {
+    var style = "Today"
     func placeholder(in context:Context) -> Snapshot { Snapshot(date:Date()) }
 
     func getSnapshot(in context:Context,completion:@escaping (Snapshot) -> Void) {
@@ -17,7 +18,12 @@ struct BudgetProvider: TimelineProvider {
 
     private func read(at date:Date) -> Snapshot {
         guard let store = WidgetStore.defaults else { return Snapshot(date:date,sharedContainer:false) }
-        return Snapshot(date:date,amounts:WidgetAmounts.load(from:store)?.forDay(date))
+        let key = style == "Today" ? WidgetAmounts.key : "fc18_" + style
+        let value = WidgetAmounts.load(from:store,key:key)
+        if style == "Assets" && value?.day != Calendar.current.startOfDay(for:date) {
+            return Snapshot(date:date)
+        }
+        return Snapshot(date:date,amounts:value?.forDay(date))
     }
 
     func getTimeline(in context:Context,completion:@escaping (Timeline<Snapshot>) -> Void) {
@@ -28,6 +34,7 @@ struct BudgetProvider: TimelineProvider {
 }
 
 struct BudgetWidget: Widget {
+    var style = "Today"
     private static func destination(_ ledger: String?) -> URL? {
         let base = "familycost-i4://expense"
         switch ledger {
@@ -38,23 +45,24 @@ struct BudgetWidget: Widget {
     }
 
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "FamilyCostToday", provider: BudgetProvider()) { entry in
-            BudgetFace(entry: entry)
+        StaticConfiguration(kind:"FamilyCost" + style,provider:BudgetProvider(style:style)) { entry in
+            BudgetFace(entry:entry,style:style)
                 .widgetURL(Self.destination(entry.amounts?.ledger))
                 .containerBackground(.background, for: .widget)
         }
-        .configurationDisplayName("今日消费")
-        .description("查看今日消费、净支出和月度预算，轻点记一笔。")
-        .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular])
+        .configurationDisplayName(Text(style == "Assets" ? "资产概览" : style == "Mini" ? "极简记账" : "今日消费"))
+        .description(Text(style == "Assets" ? "最近估值、今日理财盈亏与日内变化。在外观与偏好中启用金额。" : style == "Mini" ? "今日消费，轻点记一笔。" : "今日消费、本月净支出和预算剩余。"))
+        .supportedFamilies(style == "Today" ? [.systemSmall,.systemMedium,.accessoryCircular,.accessoryRectangular] : [.systemSmall,.systemMedium])
     }
 }
 
 struct BudgetFace: View {
     @Environment(\.widgetFamily) private var family
     let entry: Snapshot
+    let style: String
     private var title:String {
-        if let value = entry.amounts { return value.ledger + " · 今日消费" }
-        return "今日消费"
+        if let value = entry.amounts { return value.ledger + (style == "Assets" ? " · 净资产估值" : " · 今日消费") }
+        return style == "Assets" ? "净资产估值" : "今日消费"
     }
     private var plus:some View {
         Image(systemName:"plus.circle.fill").font(.title3).foregroundStyle(.teal)
@@ -95,21 +103,31 @@ struct BudgetFace: View {
             }
             if let value = entry.amounts {
                 let label = value.hasBudget ? "预算剩余" : "本月净支出"
-                if family == .systemMedium {
+                if style == "Mini" {
+                    Spacer()
+                    Text(value.spent).font(.system(size:32,weight:.bold,design:.rounded)).privacySensitive()
+                    Spacer()
+                    Label("记一笔",systemImage:"square.and.pencil").font(.subheadline.bold()).foregroundStyle(.teal)
+                } else if style == "Assets" {
+                    Text(value.spent).font(.system(size:25,weight:.bold,design:.rounded)).privacySensitive()
+                    Spacer(minLength:0)
+                    secondary("今日盈亏",value.net)
+                    secondary("日内变化",value.monthly)
+                } else if family == .systemMedium {
                     HStack(spacing:16) {
                         Text(value.spent).font(.system(size:30,weight:.bold,design:.rounded))
                             .frame(maxWidth:.infinity,alignment:.leading).privacySensitive()
                         Divider().frame(height:62)
                         VStack(spacing:10) {
-                            secondary("今日净支出",value.net)
-                            secondary(label,value.monthly)
+                            secondary("月净支出",value.net)
+                            secondary(value.hasBudget ? label : "预算",value.hasBudget ? value.monthly : "未设置")
                         }.frame(maxWidth:.infinity)
                     }.frame(maxHeight:.infinity)
                 } else {
                     Text(value.spent).font(.system(size:26,weight:.bold,design:.rounded)).privacySensitive()
                     Spacer(minLength:0)
-                    secondary("净支出",value.net)
-                    secondary(label,value.monthly)
+                    secondary("月净支出",value.net)
+                    secondary(value.hasBudget ? label : "预算",value.hasBudget ? value.monthly : "未设置")
                 }
             } else {
                 Text("—").font(.title.bold())
@@ -139,6 +157,8 @@ struct EntryControl: ControlWidget {
 @main struct FamilyWidgets: WidgetBundle {
     var body: some Widget {
         BudgetWidget()
+        BudgetWidget(style:"Mini")
+        BudgetWidget(style:"Assets")
         EntryControl()
     }
 }

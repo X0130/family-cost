@@ -55,11 +55,15 @@ struct PositionPanel: View {
                 } footer: {
                     Text((row.shared ? "家庭成员可见。" : "仅保存在本机。") + "只调整估值，不自动扣款或记入收支。")
                 }
-                Section("人民币单价 · 本机采样") { trend }
+                Section("收益走势 · 估算") { ReturnChart(history:quotes.yields[row.markKey] ?? YieldHistory()) }
+                Section { DisclosureGroup("人民币单价 · 本机采样") { trend } }
                 Section {
                     ForEach(Array((item.movements ?? []).enumerated()),id:\.offset) { _,event in
                         VStack(alignment:.leading,spacing:4) {
-                            Text((event.before.isEmpty ? "初始持仓 " : event.before + " → ") + event.after + " " + event.kind.unit)
+                            let buying = (Decimal(string:event.after) ?? 0) > (Decimal(string:event.before) ?? 0)
+                            let action = buying ? "增持 " : "减持 "
+                            let prefix = event.before.isEmpty ? "初始持仓 " : action + event.before + " → "
+                            Text(prefix + event.after + " " + event.kind.unit)
                                 .font(.body.monospacedDigit())
                             Text(Date(timeIntervalSince1970:TimeInterval(event.time)).formatted(date:.abbreviated,time:.shortened))
                                 .font(.caption).foregroundStyle(.secondary)

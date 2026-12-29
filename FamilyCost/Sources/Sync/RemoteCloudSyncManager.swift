@@ -118,6 +118,20 @@ actor RemoteCloudSyncManager {
     private let session: URLSession
     private var isSyncing = false
     private var syncRequested = false
+    private var retryTask: Task<Void,Never>?
+    private var failures = 0
+    private var retryAfter = Date.distantPast
+
+    private func retryDelay(_ error: Error) -> Int? {
+        let e = error as NSError
+        let temporary = (e.domain == NSURLErrorDomain && [-1001,-1003,-1004,-1005,-1006,-1009].contains(e.code)) ||
+            (e.domain == "FamilyCost.RemoteSync" && [408,429,500,502,503,504].contains(e.code))
+        guard temporary else { return nil }
+        let delay = [5,15,45,90][min(failures,3)]
+        failures = min(failures + 1,3)
+        retryAfter = Date().addingTimeInterval(TimeInterval(delay))
+        return delay
+    }
 
     private(set) var lastStatusText: String = "未配置云同步地址（配置后支持双方 4G/5G 实时同步）"
     private(set) var isConnected: Bool = false
@@ -241,7 +255,10 @@ actor RemoteCloudSyncManager {
             }
             return
         }
+        if reason == "定时拉取" && Date() < retryAfter { return }
         guard !isSyncing else { syncRequested = true; return }
+        retryTask?.cancel()
+        retryTask = nil
         isSyncing = true
         defer {
             isSyncing = false
@@ -261,7 +278,18 @@ actor RemoteCloudSyncManager {
                 try await syncViaCustomHTTP(config: config, roomHash: roomHash, reason: reason)
             }
         } catch {
-            await publishStatus(connected: false, text: "同步失败：\(error.localizedDescription)")
+            if let delay = retryDelay(error) {
+                retryTask = Task {
+                    do { try await Task.sleep(for:.seconds(delay)) } catch { return }
+                    let live = loadConfig()
+                    guard !Task.isCancelled,live.syncMode.usesNAS,live.provider == config.provider,
+                          live.endpointURL == config.endpointURL,live.familyCode == config.familyCode else { return }
+                    await syncNow(reason:"断线重试")
+                }
+                await publishStatus(connected:false,text:"网络暂不可用，\(delay) 秒后重试 · 本地记录已保留")
+            } else {
+                await publishStatus(connected:false,text:"同步失败：\(error.localizedDescription)")
+            }
         }
     }
 
@@ -353,6 +381,8 @@ actor RemoteCloudSyncManager {
     }
 
     private func finishSync(incomingMerged: Int, reason: String) async {
+        failures = 0
+        retryAfter = .distantPast
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "fc_last_nas_success")
         let timeStr = Self.shortTimeString()
         let msg = incomingMerged > 0

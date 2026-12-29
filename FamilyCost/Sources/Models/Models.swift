@@ -479,6 +479,7 @@ struct GoalDeposit: Codable, Hashable, Identifiable {
     let member: String
     let name: String
     let cents: Int
+    var recordedAt: Double? = nil
 }
 
 extension SavingsGoal {
@@ -493,7 +494,7 @@ extension SavingsGoal {
     }
 
     mutating func addDeposit(_ cents: Int, member: String, name: String) throws {
-        try storeDeposits(deposits + [GoalDeposit(id: UUID().uuidString, member: member, name: name, cents: cents)])
+        try storeDeposits(deposits + [GoalDeposit(id: UUID().uuidString, member: member, name: name, cents: cents, recordedAt: Date().timeIntervalSince1970)])
         currentCents += cents
     }
 

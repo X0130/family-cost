@@ -91,6 +91,9 @@ struct AccountsView: View {
                                 .frame(maxWidth:.infinity,minHeight:46,alignment:.leading)
                                 .contentShape(Rectangle())
                         }.buttonStyle(.borderless)
+                        if goals.isEmpty {
+                            Text("为旅行或应急金定个目标，每次存入都能看到进度。").font(.footnote).foregroundStyle(.secondary)
+                        }
                         ForEach(goals) { goal in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
@@ -176,6 +179,7 @@ struct AccountsView: View {
             }
             .animation(reduced ? nil : .snappy, value: stacked)
             .sensoryFeedback(.selection, trigger: stacked)
+            .sensoryFeedback(.selection, trigger: expanded)
             .sheet(isPresented:$addInvestment,onDismiss:{
                 if savedInvestment { savedInvestment = false; showingMarkets = true }
             }) {
@@ -203,6 +207,7 @@ struct AccountsView: View {
         .onChange(of:QuoteSample.capture(portfolio.rows,book:quotes.book,active:active && phase == .active),initial:true) {
             guard active && phase == .active else { return }
             quotes.observe(portfolio.rows,scope:viewModel.scope,complete:!portfolio.incomplete)
+            WidgetSnapshot.refresh(scope:viewModel.scope)
         }
         .task(id:trackQuotes) {
             guard trackQuotes else { return }
@@ -217,7 +222,7 @@ struct AccountsView: View {
         let canFold = stacked && !compact && summaries.count > 1
         let folded = canFold && !expanded.contains(title)
         return Section {
-            if summaries.isEmpty { Text("还没有账户").foregroundStyle(.secondary) }
+            if summaries.isEmpty { Text("点右上角 ＋ 添加第一张账户卡片").foregroundStyle(.secondary) }
             ForEach(summaries) { item in
                 Button { showingAccount = item.account } label: {
                     if folded {
@@ -252,7 +257,7 @@ struct AccountsView: View {
                 }.buttonStyle(.borderless)
                 .simultaneousGesture(DragGesture(minimumDistance:18).onEnded { gesture in
                     let d = gesture.translation
-                    if abs(d.height) > abs(d.width), abs(d.height) > 28 { setExpanded(d.height > 0,title:title) }
+                    if abs(d.height) > abs(d.width), abs(d.height) > 28 { setExpanded(d.height < 0,title:title) }
                 })
             } else { Text(title) }
         }
@@ -271,7 +276,7 @@ struct AccountsView: View {
             HStack {
                 Label(account.name,systemImage:account.brand.symbol).font(.headline)
                 Spacer(minLength:4)
-                Text(MoneyFormat.display(item.currentBalanceCents,hidden:hideAmounts))
+                PeekMoney(cents:item.currentBalanceCents,hidden:hideAmounts)
                     .font(.headline.monospacedDigit()).contentTransition(.numericText())
             }.lineLimit(1).minimumScaleFactor(0.6)
             if last { Text(account.type.displayName).font(.footnote).opacity(0.85) }
@@ -408,10 +413,19 @@ private struct AccountDetails: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) { Button("编辑") { edit = true } }
         }
+        .safeAreaInset(edge:.top,spacing:0) {
+            Button { dismiss() } label: {
+                Capsule().fill(.secondary.opacity(0.4)).frame(width:42,height:5)
+                    .frame(maxWidth:.infinity,minHeight:30).contentShape(Rectangle())
+            }.accessibilityLabel("收起卡片")
+            .simultaneousGesture(DragGesture(minimumDistance:12).onEnded { gesture in
+                if gesture.translation.height > max(28,abs(gesture.translation.width)) { dismiss() }
+            })
+        }
         .sheet(isPresented: $edit, onDismiss: { if summary == nil { dismiss() } }) {
             if let summary { EditAccountSheet(account: summary.account) }
         }
-        .sheet(item: $detail) { TransactionDetail(tx: $0) }
+        .sheet(item: $detail) { BillPager($0,in:transactions) }
         .sheet(item: $editingBill) { EditTransactionSheet(tx: $0) }
         .task(id: model.dataRevision) {
             do {

@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum HomeLayout {
-    static let standard = "摘要,常用"
+    static let standard = "摘要,预算,常用"
     static func sections(_ value: String) -> [String] {
         let defaults = standard.components(separatedBy: ",")
         var result = [String]()
@@ -23,8 +23,10 @@ enum HomeLayout {
 
 struct HomePreferences: View {
     @AppStorage("fc15_localOnly") private var personal = false
-    @AppStorage("fc161_widget_follows") private var follows = false
     @EnvironmentObject private var model: AppViewModel
+    @AppStorage("fc18_show_budget") private var showBudget = true
+    @AppStorage("fc18_show_pins") private var showPins = true
+    @AppStorage("fc18_show_change") private var showChange = false
     @AppStorage("fc_theme_v13") private var theme = 0
     @AppStorage("fc_layout_v13") private var order = HomeLayout.standard
     @AppStorage("fc_defaults_v13") private var suggest = true
@@ -64,17 +66,21 @@ struct HomePreferences: View {
                 Toggle("根据历史推荐分类和账户", isOn: $suggest)
             }
             if WidgetStore.defaults != nil {
-                Section {
-                    Toggle("小组件跟随当前账本",isOn:$follows)
-                        .onChange(of:follows) { WidgetSnapshot.refresh(scope:model.scope) }
-                        .onChange(of:budget) { WidgetSnapshot.refresh(scope:model.scope) }
-                } footer: {
-                    Text("默认只显示家庭账本。跟随后，桌面和锁屏也可能显示个人消费。隐藏金额或启用应用锁可遮住金额。")
-                }
+                Section("桌面小组件") {
+                    WidgetOptions(style:"Mini",title:"极简版")
+                    WidgetOptions(style:"Today",title:"实用版")
+                    WidgetOptions(style:"Assets",title:"资产版")
+                    Text("各款分别设置。应用锁或全局隐藏金额优先。资产版使用最近估值，日内变化相对当天首次显示金额时的快照。").font(.caption).foregroundStyle(.secondary)
+                }.onChange(of:budget) { WidgetSnapshot.refresh(scope:model.scope) }
+            }
+            Section("首页显示") {
+                Toggle("预算进度",isOn:$showBudget)
+                Toggle("常用账单",isOn:$showPins)
+                Toggle("与上月同期对比",isOn:$showChange)
             }
             Section("首页顺序 · 拖动调整") {
                 ForEach(HomeLayout.sections(order), id: \.self) { key in
-                    Text(key == "常用" ? "常用账单" : key == "日历" ? "账单日历" : "收支摘要")
+                    Text(key == "常用" ? "常用账单" : key == "预算" ? "预算进度" : "收支摘要")
                 }.onMove { source, destination in
                     var modules = HomeLayout.sections(order)
                     modules.move(fromOffsets: source, toOffset: destination)
@@ -118,10 +124,15 @@ struct CalendarPanel: View {
                     else if let day = cal.date(byAdding: .day, value: index - pad, to: first) {
                         let group = days[day] ?? []
                         let total = group.reduce(0) { $0 + $1.netCost }
+                        let income = group.reduce(0) { $0 + ($1.type == .income ? $1.amountCents : 0) }
                         Button { chosen = chosen == day ? nil : day } label: {
                             VStack(spacing: 3) {
                                 Text("\(index - pad + 1)").font(.subheadline.weight(cal.isDateInToday(day) ? .bold : .regular))
-                                Text(group.isEmpty ? " " : hidden ? "•" : total == 0 ? "\(group.count)笔" : String(format: "%.2f", Double(total)/100))
+                                Text(total == 0 ? " " : hidden ? "•" : String(format:"%.2f",Double(-total)/100))
+                                    .foregroundStyle(chosen == day ? Color.white : Color.primary)
+                                    .font(.caption2.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.45)
+                                Text(income == 0 ? " " : hidden ? "•" : String(format:"+%.2f",Double(income)/100))
+                                    .foregroundStyle(chosen == day ? Color.white : Color.teal)
                                     .font(.caption2.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.45)
                             }
                             .frame(maxWidth: .infinity, minHeight: 44)

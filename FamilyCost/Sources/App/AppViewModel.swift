@@ -37,7 +37,7 @@ final class AppViewModel: ObservableObject {
             undoIDs = []
             UserDefaults.standard.set(scope.rawValue,forKey:"fc15_active_ledger")
             fetchTags()
-            if UserDefaults.standard.bool(forKey:"fc161_widget_follows") { WidgetSnapshot.refresh(scope:scope) }
+            WidgetSnapshot.refresh(scope:scope)
         }
     }
     var visibleAccounts: [AccountBalanceSummary] {
