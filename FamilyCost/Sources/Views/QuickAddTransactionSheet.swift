@@ -61,6 +61,7 @@ struct QuickAddTransactionSheet: View {
     @State private var confirmSharing = false
 
     @State private var showCatalog = false
+    @State private var entryPicker: EntryPicker?
     @State private var amountString = ""
     @State private var type: TransactionType = .expense
     @State private var categoryId = "groceries"
@@ -177,17 +178,17 @@ struct QuickAddTransactionSheet: View {
             ZStack {
                 if voice.active {
                     Circle().fill(Color.red)
-                    Image(systemName:"stop.fill").font(.headline)
+                    Image(systemName:"stop.fill").font(.system(size:13,weight:.semibold))
                 } else {
                     Circle().fill(LinearGradient(colors:[Color(red:0.16,green:0.64,blue:0.79),
                         Color(red:0.26,green:0.34,blue:0.84),Color(red:0.48,green:0.28,blue:0.76)],
                         startPoint:.topLeading,endPoint:.bottomTrailing))
-                    Image(systemName:"waveform").font(.system(size:21,weight:.semibold)).offset(x:-2,y:2)
-                    Image(systemName:"sparkles").font(.system(size:12,weight:.bold)).offset(x:10,y:-10)
+                    Image(systemName:"waveform").font(.system(size:16,weight:.semibold)).offset(x:-1.5,y:1.5)
+                    Image(systemName:"sparkles").font(.system(size:9,weight:.bold)).offset(x:7,y:-7)
                 }
-            }.frame(width:48,height:48).foregroundStyle(.white)
-                .shadow(color:.indigo.opacity(0.17),radius:6,y:3)
-                .contentShape(Circle())
+            }.frame(width:34,height:34).foregroundStyle(.white)
+                .shadow(color:.indigo.opacity(0.13),radius:3,y:2)
+                .frame(width:44,height:44).contentShape(Rectangle())
         }.buttonStyle(.borderless)
             .accessibilityLabel(voice.active ? "结束语音" : "智能语音记账")
             .accessibilityHint(voice.active ? "停止收音并识别" : "说出一笔消费或收入")
@@ -248,7 +249,7 @@ struct QuickAddTransactionSheet: View {
         guard !Task.isCancelled, automatic?.id == pending.id else { return }
         automatic = nil
         guard canSave, currentDraft == pending.draft, handsFree, phase == .active, !hidden,
-              viewModel.scope == initialScope, !showCatalog, !showTemplates, !scan, !discardPrompt, !keyboard else { return }
+              viewModel.scope == initialScope, entryPicker == nil, !showCatalog, !showTemplates, !scan, !discardPrompt, !keyboard else { return }
         commitSave(again:false)
     }
 
@@ -438,16 +439,38 @@ struct QuickAddTransactionSheet: View {
             .background { CashPadBackdrop() }
     }
 
+    private func switchType(_ next: TransactionType) {
+        guard next != type, !voice.active else { return }
+        // Keep the segmented control's horizontal motion local to the control.
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            categoryFixed = false
+            resetAI()
+            suggestionSource = ""
+            type = next
+        }
+    }
+
+    private var typeSwipe: some Gesture {
+        DragGesture(minimumDistance: 22).onEnded { gesture in
+            let delta = gesture.translation
+            let kinds = TransactionType.allCases
+            guard abs(delta.width) > 36, abs(delta.width) > 1.6 * abs(delta.height),
+                  let index = kinds.firstIndex(of: type) else { return }
+            let next = index + (delta.width < 0 ? 1 : -1)
+            if kinds.indices.contains(next) { switchType(kinds[next]) }
+        }
+    }
+
     private var amountHeader: some View {
         VStack(alignment:.leading,spacing:12) {
-            Picker("类型",selection:Binding(get:{ type },set:{ next in
-                if next != type { categoryFixed = false; resetAI(); suggestionSource = ""; type = next }
-            })) {
+            Picker("类型",selection:Binding(get:{ type },set:switchType)) {
                 Text("支出").tag(TransactionType.expense)
                 Text("收入").tag(TransactionType.income)
                 Text("转账").tag(TransactionType.transfer)
                 Text("退款").tag(TransactionType.refund)
-            }.pickerStyle(.segmented)
+            }.pickerStyle(.segmented).disabled(voice.active)
             HStack(spacing:10) {
                 Button {
                     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
@@ -464,6 +487,7 @@ struct QuickAddTransactionSheet: View {
                 }.buttonStyle(.plain).contextMenu { Button("清空金额") { amountString = "" } }
                 if !linkingRefund && template == nil { microphone }
             }
+            .contentShape(Rectangle()).simultaneousGesture(typeSwipe)
             if showSaved, let receipt = viewModel.entryNotice { SavedEntryBanner(receipt:receipt,allowJump:false) }
             if !amountString.isEmpty {
                 if let cents = MoneyFormat.expressionCents(amountString), cents > 0 {
@@ -496,19 +520,62 @@ struct QuickAddTransactionSheet: View {
         }.buttonStyle(.plain)
     }
 
+    private func pickerRow(_ picker: EntryPicker) -> some View {
+        let destination = picker == .destination
+        let selected = destination ? viewModel.visibleAccounts.first { $0.id == targetId }?.account : account
+        let caption = destination ? "转入" : (type == .transfer ? "转出" : "账户")
+        let placeholder = type == .transfer ? "请选择" : "不关联账户"
+        return Button {
+            automatic = nil
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
+            entryPicker = picker
+        } label: {
+            HStack(spacing: 9) {
+                fieldLabel(picker == .time ? "时间" : caption,
+                           picker == .time ? "clock" : (destination ? "arrow.right.circle" : "creditcard"))
+                    .fixedSize()
+                Spacer(minLength: 0)
+                if picker == .time {
+                    Text(EntryDateLabel.string(date)).monospacedDigit()
+                } else if let selected {
+                    Image(systemName: selected.brand.symbol).font(.caption2.weight(.medium))
+                        .foregroundStyle(.white).frame(width: 22, height: 22)
+                        .background(selected.brand.color.gradient, in: Circle()).accessibilityHidden(true)
+                    Text(selected.name)
+                } else {
+                    Text(placeholder).foregroundStyle(.secondary)
+                }
+                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+            }
+            .lineLimit(1).minimumScaleFactor(0.74).frame(minHeight: 34).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    @ViewBuilder private func selectionSheet(_ picker: EntryPicker) -> some View {
+        if picker == .time {
+            EntryTimePicker(date: date) { date = $0 }
+        } else {
+            let destination = picker == .destination
+            let title = destination ? "转入账户" : (type == .transfer ? "转出账户" : "选择账户")
+            EntryAccountPicker(title: title, selected: destination ? targetId : selectedAccountId,
+                               excluding: destination ? selectedAccountId : "", required: type == .transfer) { id in
+                if destination {
+                    targetId = id
+                } else {
+                    selectedAccountId = id
+                    accountFixed = true
+                }
+            }
+        }
+    }
+
     private var paymentFields: some View {
         Section {
             if type != .transfer && (type != .refund || refundId.isEmpty) { categoryRow }
             if grid && (type == .expense || type == .income) { categoryShortcuts }
-            Picker(selection:Binding(get:{ selectedAccountId },set:{ selectedAccountId = $0; accountFixed = true })) {
-                Text(type == .transfer ? "请选择" : "不关联账户").tag("")
-                ForEach(viewModel.visibleAccounts) { item in Text(item.account.name).tag(item.account.id) }
-            } label: { fieldLabel(type == .transfer ? "转出" : "账户","creditcard") }
-                .pickerStyle(.menu)
+            pickerRow(.account)
             specialFields
-            DatePicker(selection:$date,in: ...Date(),displayedComponents:[.date,.hourAndMinute]) {
-                fieldLabel("时间","clock")
-            }.datePickerStyle(.compact)
+            pickerRow(.time)
             if showNote || !note.isEmpty || attachment != nil { noteRow }
             if !hidden && !note.isEmpty && !suggestions.isEmpty {
                 ScrollView(.horizontal,showsIndicators:false) {
@@ -531,12 +598,7 @@ struct QuickAddTransactionSheet: View {
         }
 
         if type == .transfer {
-            Picker("转入账户", selection: $targetId) {
-                Text("请选择").tag("")
-                ForEach(viewModel.visibleAccounts.filter { $0.account.id != selectedAccountId }) { item in
-                    Text(item.account.name).tag(item.account.id)
-                }
-            }
+            pickerRow(.destination)
             HStack {
                 Text("手续费")
                     .foregroundStyle(Color.secondary)
@@ -627,6 +689,10 @@ struct QuickAddTransactionSheet: View {
             paymentFields.disabled(voice.active)
         }
         .listStyle(.insetGrouped).listSectionSpacing(8)
+        .transaction(value: type) { transaction in
+            transaction.animation = nil
+            transaction.disablesAnimations = true
+        }
         .contentMargins(.top,4,for:.scrollContent)
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(linkingRefund && type == .refund ? "关联退款" : "记一笔")
@@ -686,6 +752,7 @@ struct QuickAddTransactionSheet: View {
             }
             .sheet(isPresented:$scan) { scanner }
             .sheet(isPresented:$showTemplates) { templateList }
+            .sheet(item: $entryPicker) { picker in selectionSheet(picker) }
             .onChange(of:selectedAccountId) { if selectedAccountId == targetId { targetId = "" } }
             .onAppear { prepare() }
             .onChange(of: type) { _, newType in
