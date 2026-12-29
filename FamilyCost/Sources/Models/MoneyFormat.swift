@@ -8,6 +8,19 @@ struct LedgerError: LocalizedError {
 enum MoneyFormat {
     static var isHidden: Bool { UserDefaults.standard.bool(forKey: "fc_hide_amounts") }
 
+    static func groupedExpression(_ input: String) -> String {
+        var text = ""
+        var digits = 0
+        for c in input.reversed() {
+            if c.isNumber {
+                if digits > 0 && digits % 3 == 0 { text.append(",") }
+                digits += 1
+            } else { digits = 0 }
+            text.append(c)
+        }
+        return String(text.reversed())
+    }
+
     static func expressionCents(_ text: String) -> Int? {
         let input = text.replacingOccurrences(of: ",", with: ".")
         let terms = input.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "+" || $0 == "-" })

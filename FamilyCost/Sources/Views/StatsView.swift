@@ -28,6 +28,39 @@ struct StatsView: View {
     @State private var records: [TransactionRecord] = []
     @State private var trend: [MonthlyValue] = []
     @State private var previous: Int?
+    @State private var comparisonRows: [TransactionRecord] = []
+    @State private var chartDetail: String?
+    private var biggestIncrease: SpendingGroup? {
+        guard !comparisonRows.isEmpty, !hideAmounts, period == .month, renderedRange == rangeID else { return nil }
+        var changes = [String:Int]()
+        for tx in displayed where tx.netCost != 0 { changes[tx.costCategory,default:0] += tx.netCost }
+        for tx in comparisonRows where tx.netCost != 0 && changes[tx.costCategory] != nil {
+            changes[tx.costCategory,default:0] -= tx.netCost
+        }
+        guard let best = changes.max(by:{ $0.value < $1.value }), best.value > 0 else { return nil }
+        return SpendingGroup(id:best.key,net:best.value)
+    }
+    private var periodSwipe: some Gesture {
+        DragGesture(minimumDistance:26).onEnded { drag in
+            let d = drag.translation
+            guard abs(d.width) > 60 && abs(d.width) > abs(d.height)*2 else { return }
+            let step = d.width < 0 ? 1 : -1
+            let cal = Calendar.current
+            switch period {
+            case .month: viewModel.shiftMonth(by:step)
+            case .year: viewModel.shiftMonth(by:12*step)
+            case .quarter: viewModel.shiftMonth(by:3*step)
+            case .week: weekAnchor = cal.date(byAdding:.day,value:7*step,to:weekAnchor) ?? weekAnchor
+            case .custom:
+                let days = cal.dateComponents([.day],from:interval.start,to:interval.end).day ?? 1
+                if let a = cal.date(byAdding:.day,value:days*step,to:customStart),
+                   let b = cal.date(byAdding:.day,value:days*step,to:customEnd) {
+                    customStart = a
+                    customEnd = b
+                }
+            }
+        }
+    }
     @State private var ask = false
     @State private var selected: String?
 
@@ -75,9 +108,9 @@ struct StatsView: View {
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 3, trailing: 0))
 
-                overview.modifier(TabSwipeArea())
+                overview.simultaneousGesture(periodSwipe)
                 if period == .month && !hideAmounts {
-                    SpendingDashboard(rows:displayed,date:viewModel.selectedMonth,scope:viewModel.scope,familyLimit:viewModel.familyBudgetCents).id(rangeID)
+                    SpendingDashboard(rows:displayed,date:viewModel.selectedMonth,scope:viewModel.scope,familyLimit:viewModel.familyBudgetCents,openCategory:{ chartDetail = $0 }).id(rangeID)
                 }
                 if period != .month || hideAmounts { categories }
                 Section {
@@ -104,6 +137,9 @@ struct StatsView: View {
             .contentMargins(.top, 6, for: .scrollContent)
             .navigationTitle(viewModel.scope == .personal ? "我的统计" : viewModel.scope.rawValue + "统计")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(item:$chartDetail) { id in
+                BillList(title:BillCategory.find(id).name,records:displayed.filter { $0.costCategory == id && $0.netCost != 0 })
+            }
             .navigationDestination(for: BillBreakdown.self) { breakdown in
                 switch breakdown {
                 case .net:
@@ -256,6 +292,12 @@ struct StatsView: View {
             }
             .padding(.vertical, 6)
             }
+            if let rise = biggestIncrease {
+                NavigationLink(value:BillBreakdown.category(rise.id)) {
+                    LabeledContent("增长最多 · " + BillCategory.find(rise.id).name,
+                        value:MoneyFormat.yuan(fromCents:rise.net,signed:true)).font(.subheadline)
+                }
+            }
             NavigationLink(value:BillBreakdown.income) { LabeledContent("收入", value:money(income)) }
             NavigationLink(value:BillBreakdown.balance) { LabeledContent("结余", value: money(income - net)) }
             DisclosureGroup("收支明细") {
@@ -348,28 +390,30 @@ struct StatsView: View {
             records = []
             trend = []
             previous = nil
+            comparisonRows = []
         }
         do {
-            let result = try await Task.detached(priority: .userInitiated) { () -> ([TransactionRecord], [MonthlyValue], Int?) in
+            let result = try await Task.detached(priority: .userInitiated) { () -> ([TransactionRecord], [MonthlyValue], [TransactionRecord]) in
                 let cal = Calendar.current
                 let db = DatabaseManager.shared
                 guard monthly, let start = cal.date(byAdding: .month, value: -5, to: dates.start) else {
-                    return (try db.fetchTransactions(scope: scope, interval: dates), [], nil)
+                    return (try db.fetchTransactions(scope: scope, interval: dates), [], [])
                 }
                 let range = DateInterval(start: start, end: dates.end)
                 let rows = try db.fetchTransactions(scope: scope, interval: range)
                 let months = MonthlyValue.series(ending: dates.start, rows: rows) { $0.netCost }
-                guard let last = cal.date(byAdding: .month, value: -1, to: dates.start) else { return ([], months, nil) }
+                guard let last = cal.date(byAdding: .month, value: -1, to: dates.start) else { return ([], months, []) }
                 var cutoff = dates.start
                 if cal.isDate(dates.start, equalTo: Date(), toGranularity: .month) {
                     let days = cal.component(.day, from: Date())
                     cutoff = min(cutoff, cal.date(byAdding: .day, value: days, to: last) ?? cutoff)
                 }
                 let comparison = rows.filter { $0.occurredDate >= last && $0.occurredDate < cutoff }
-                return ([], months, comparison.isEmpty ? nil : comparison.reduce(0) { $0 + $1.netCost })
+                return ([], months, comparison)
             }.value
             guard !Task.isCancelled else { return }
-            (records, trend, previous) = result
+            (records, trend, comparisonRows) = result
+            previous = comparisonRows.isEmpty ? nil : comparisonRows.reduce(0) { $0 + $1.netCost }
         } catch {
             if !Task.isCancelled { viewModel.problem = error.localizedDescription }
         }

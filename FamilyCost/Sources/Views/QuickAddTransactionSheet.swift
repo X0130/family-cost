@@ -46,8 +46,20 @@ struct QuickAddTransactionSheet: View {
     @State private var savedTemplate = false
     @State private var showTemplates = false
     @AppStorage("fc15_entry_presets") private var presetData = Data()
-    @AppStorage("fc15_entry_grid") private var grid = false
-    @AppStorage("fc15_entry_note") private var showNote = true
+    @AppStorage("fc15_entry_grid") private var legacyGrid = false
+    @AppStorage("fc15_entry_note") private var legacyNote = true
+    @AppStorage("fc17_family_grid") private var familyGrid: Bool?
+    @AppStorage("fc17_personal_grid") private var personalGrid: Bool?
+    @AppStorage("fc17_family_note") private var familyNote: Bool?
+    @AppStorage("fc17_personal_note") private var personalNote: Bool?
+    private var grid: Bool { (isFamily ? familyGrid : personalGrid) ?? legacyGrid }
+    private var showNote: Bool { (isFamily ? familyNote : personalNote) ?? legacyNote }
+    private var gridPreference: Binding<Bool> {
+        Binding(get:{grid},set:{ if isFamily { familyGrid = $0 } else { personalGrid = $0 } })
+    }
+    private var notePreference: Binding<Bool> {
+        Binding(get:{showNote},set:{ if isFamily { familyNote = $0 } else { personalNote = $0 } })
+    }
     private var presets: [EntryPreset] {
         (try? JSONDecoder().decode([EntryPreset].self,from:presetData)) ?? []
     }
@@ -90,6 +102,13 @@ struct QuickAddTransactionSheet: View {
     @State private var draftPrompt = false
     @State private var draftError = false
     @State private var discardPrompt = false
+    @State private var refundSearch = false
+    @State private var remaining = [String:Int]()
+    @State private var beforeVoice: EntryDraft?
+    @State private var previousPad = true
+    @State private var previousSentence = false
+    @AppStorage("fc17_family_recents") private var familyRecents = true
+    @AppStorage("fc17_personal_recents") private var personalRecents = true
     @State private var savedDraft: EntryDraft?
     @State private var baseline: EntryDraft?
     @State private var parsedSentence = ""
@@ -123,6 +142,7 @@ struct QuickAddTransactionSheet: View {
 
     private var canSave: Bool {
         (!showSentence || sentence.isEmpty || parsedSentence == sentence) &&
+        (type != .refund || (!preselectRefund && (refundId.isEmpty || (MoneyFormat.expressionCents(amountString) ?? 0) <= (remaining[refundId] ?? 0)))) &&
         !voice.active && !writing && !closing && !draftPrompt && !draftError &&
         (type == .transfer || availableCategories.contains { $0.id == categoryId }) &&
         parsedYuan > 0 && (selectedAccountId.isEmpty || account != nil)
@@ -149,6 +169,16 @@ struct QuickAddTransactionSheet: View {
     private func pickCategory(_ value:String) {
         categoryId = value
         categoryFixed = true
+        if intelligent && !accountFixed && (type == .expense || type == .income) {
+            let past = recent.filter { $0.categoryId == value && $0.type == type && !$0.needsReview && $0.paidByMemberId == DatabaseManager.shared.currentMemberId }
+            let groups = Dictionary(grouping:past.compactMap(\.accountId),by:{ $0 })
+            if let best = groups.max(by:{ $0.value.count < $1.value.count }),
+               best.value.count >= 2, best.value.count * 2 > past.count,
+               viewModel.visibleAccounts.contains(where:{ $0.id == best.key && ($0.account.scope == .shared) == isFamily }),
+               UserDefaults.standard.string(forKey:"fc_recent_account_" + ledger) != "" {
+                selectedAccountId = best.key
+            }
+        }
         assistantHint = ""
         resetAI()
         suggestionSource = "已手动选择"
@@ -160,9 +190,25 @@ struct QuickAddTransactionSheet: View {
         classifying = false
     }
 
+    private func cancelVoice() {
+        voice.cancel()
+        automatic = nil
+        assistantHint = ""
+        if let draft = beforeVoice {
+            resetAI()
+            if currentDraft != draft { applyDraft(draft) }
+            showSentence = previousSentence
+            padOpen = previousPad
+            beforeVoice = nil
+        }
+    }
+
     private func toggleVoice() {
         if voice.phase == .listening { voice.finish(); return }
-        if voice.active { voice.cancel(); return }
+        if voice.active { cancelVoice(); return }
+        beforeVoice = currentDraft
+        previousPad = padOpen
+        previousSentence = showSentence
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
         resetAI()
         showSentence = true
@@ -251,7 +297,7 @@ struct QuickAddTransactionSheet: View {
                     Text(voice.phase == .requesting ? "正在请求权限…" : voice.phase == .finishing ? "正在识别…" :
                          voice.partial.isEmpty ? "请说，例如给宠物洗澡花了45元" : voice.partial)
                     Spacer()
-                    Button("取消") { voice.cancel(); assistantHint = "" }.buttonStyle(.borderless)
+                    Button("取消") { cancelVoice() }.buttonStyle(.borderless)
                 }.font(.subheadline)
             } else {
                 HStack {
@@ -261,6 +307,9 @@ struct QuickAddTransactionSheet: View {
                 if !parsedSentence.isEmpty && parsedSentence == sentence {
                     Label(recognizedLine,systemImage:"checkmark.circle.fill")
                         .font(.subheadline.weight(.medium)).foregroundStyle(.tint)
+                }
+                if let old = beforeVoice, old != currentDraft, old != baseline {
+                    Button("恢复语音输入前的内容") { cancelVoice() }.font(.subheadline).buttonStyle(.borderless)
                 }
                 if !assistantHint.isEmpty {
                     Text(assistantHint).font(.footnote).foregroundStyle(.secondary)
@@ -338,6 +387,7 @@ struct QuickAddTransactionSheet: View {
         assistantHint = ""
         parsedSentence = ""
         showSentence = false
+        beforeVoice = nil
         type = entry.type
         categoryId = entry.category
         amountString = entry.amount
@@ -389,6 +439,7 @@ struct QuickAddTransactionSheet: View {
         NavigationStack {
             List {
                 ScanPanel(photo:$attachment) { name,amount in
+                    beforeVoice = nil
                     merchant = name
                     amountString = amount
                     if type != .expense { categoryFixed = false }
@@ -413,11 +464,7 @@ struct QuickAddTransactionSheet: View {
                     Button("再记一笔") { commitSave(again:true) }.disabled(!canSave)
                 }
                 Spacer(minLength:0)
-                if allowTemplate {
-                    Button { remember() } label: {
-                        Label(savedTemplate ? "已存模板" : "存为模板",systemImage:savedTemplate ? "checkmark" : "bookmark")
-                    }.disabled(!canSave || savedTemplate)
-                }
+                if savedTemplate { Label("已存模板", systemImage:"checkmark").foregroundStyle(.secondary) }
                 if !padOpen {
                     Button("完成") { commitSave(again:false) }.buttonStyle(.borderedProminent).disabled(!canSave)
                 }
@@ -435,6 +482,15 @@ struct QuickAddTransactionSheet: View {
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
         withTransaction(transaction) {
+            if !parsedSentence.isEmpty || beforeVoice != nil {
+                if !parsedSentence.isEmpty { merchant = "" }
+                sentence = ""
+                parsedSentence = ""
+                assistantHint = ""
+                showSentence = false
+                automatic = nil
+                beforeVoice = nil
+            }
             categoryFixed = false
             resetAI()
             suggestionSource = ""
@@ -468,7 +524,7 @@ struct QuickAddTransactionSheet: View {
                 } label: {
                     HStack(alignment:.firstTextBaseline,spacing:5) {
                         Text("¥").font(.title2.weight(.semibold))
-                        Text(amountString.isEmpty ? "0.00" : amountString)
+                        Text(amountString.isEmpty ? "0.00" : MoneyFormat.groupedExpression(amountString))
                             .contentTransition(.numericText()).animation(.snappy(duration:0.16),value:amountString)
                             .font(.system(size:40,weight:.semibold,design:.rounded)).monospacedDigit()
                             .lineLimit(1).minimumScaleFactor(0.36)
@@ -551,6 +607,7 @@ struct QuickAddTransactionSheet: View {
                 if destination {
                     targetId = id
                 } else {
+                    if type == .transfer && id == targetId { targetId = selectedAccountId }
                     selectedAccountId = id
                     accountFixed = true
                 }
@@ -577,6 +634,25 @@ struct QuickAddTransactionSheet: View {
             }
         }
     }
+    private var refundField:some View {
+        let original = originals.first { $0.id == refundId }
+        let left = remaining[refundId] ?? 0
+        return Button { refundSearch = true } label: {
+            HStack {
+                fieldLabel("原消费","arrow.uturn.backward")
+                Spacer()
+                VStack(alignment:.trailing) {
+                    Text(original?.merchant ?? "不关联原单").lineLimit(1)
+                    if original != nil {
+                        Text("可退 " + MoneyFormat.display(max(0,left),hidden:hidden))
+                            .font(.caption).foregroundStyle((MoneyFormat.expressionCents(amountString) ?? 0) > left ? Color.red : Color.secondary)
+                    }
+                }
+                Image(systemName:"chevron.right").font(.footnote).foregroundStyle(.tertiary)
+            }.frame(minHeight:34).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
     @ViewBuilder private var specialFields: some View {
         if isFamily && account?.scope == .private {
             Label("家庭成员可见这笔账单和备注，私密卡信息仅自己可见。", systemImage: "lock")
@@ -588,6 +664,13 @@ struct QuickAddTransactionSheet: View {
 
         if type == .transfer {
             pickerRow(.destination)
+            if !selectedAccountId.isEmpty && !targetId.isEmpty {
+                Button { let old = selectedAccountId; selectedAccountId = targetId; targetId = old; accountFixed = true }
+                    label: { Label("交换转入与转出",systemImage:"arrow.up.arrow.down").font(.subheadline) }
+                    .buttonStyle(.borderless)
+            } else {
+                Text("请选择两个不同的转账账户").font(.footnote).foregroundStyle(.secondary)
+            }
             HStack {
                 Text("手续费")
                     .foregroundStyle(Color.secondary)
@@ -596,15 +679,19 @@ struct QuickAddTransactionSheet: View {
                     .multilineTextAlignment(.trailing)
             }
         } else if type == .refund {
-            Picker("关联原消费", selection: $refundId) {
-                Text("不关联原单").tag("")
-                ForEach(originals) { item in
-                    Text("\(item.occurredDate.formatted(date: .numeric, time: .omitted)) · \(item.merchant) · \(MoneyFormat.display(item.amountCents, hidden: hidden))").tag(item.id)
+            refundField
+                .sheet(isPresented:$refundSearch) {
+                    RefundOptions(originals:originals,remaining:remaining,hidden:hidden,selection:$refundId)
                 }
-            }
-            .task(id: ledger) {
+                .task(id: ledger) {
                 do {
-                    originals = try DatabaseManager.shared.expenses(ledger: ledger)
+                    let bills = try DatabaseManager.shared.fetchTransactions(scope:isFamily ? .family : .personal)
+                    originals = bills.filter { $0.type == .expense }
+                    var left = Dictionary(uniqueKeysWithValues:originals.map { ($0.id,$0.amountCents) })
+                    for row in bills where row.type == .refund {
+                        if let id = row.refundOf { left[id,default:0] -= row.amountCents }
+                    }
+                    remaining = left
                     if preselectRefund, let template, originals.contains(where: { $0.id == template.id }) {
                         refundId = template.id
                     } else if !originals.contains(where: { $0.id == refundId }) {
@@ -633,6 +720,10 @@ struct QuickAddTransactionSheet: View {
             if !linkingRefund && !hidden {
                 Button { showTemplates = true } label: { Label("记账模板", systemImage: "bookmark") }
             }
+            if allowTemplate {
+                Button { remember() } label: { Label("存为模板",systemImage:"bookmark.badge.plus") }
+                    .disabled(!canSave || savedTemplate)
+            }
             if viewModel.scope == .all && !linkingRefund { ledgerMenu }
             Button {
                 merchantInput = merchant
@@ -658,8 +749,9 @@ struct QuickAddTransactionSheet: View {
                 Button { openScanner() } label: { Label("拍照或添加小票",systemImage:"camera") }
             }
             Section("记账偏好") {
-                Toggle("常用分类网格",isOn:$grid)
-                Toggle("显示备注栏",isOn:$showNote)
+                Toggle("显示最近常用分类",isOn:isFamily ? $familyRecents : $personalRecents).disabled(grid)
+                Toggle("常用分类网格",isOn:gridPreference)
+                Toggle("显示备注栏",isOn:notePreference)
                 if template == nil && initialScope != .all {
                     Toggle("说完自动记入" + (initialScope == .family ? "家庭" : "我的") + "账本",
                            isOn:initialScope == .family ? $familyHandsFree : $personalHandsFree)
@@ -677,6 +769,9 @@ struct QuickAddTransactionSheet: View {
                 .listRowInsets(EdgeInsets(top:4,leading:0,bottom:2,trailing:0))
             if showSentence { sentenceForm }
             paymentFields.disabled(voice.active)
+            if !grid && !hidden && !voice.active && !showSentence && (isFamily ? familyRecents : personalRecents) && (type == .expense || type == .income) {
+                FrequentEntryCategories(rows:recent,kind:type,selected:categoryId,member:DatabaseManager.shared.currentMemberId,pick:pickCategory)
+            }
         }
         .listStyle(.insetGrouped).listSectionSpacing(8)
         .transaction(value: type) { transaction in
@@ -783,7 +878,7 @@ struct QuickAddTransactionSheet: View {
             .onChange(of:phase) {
                 if phase != .active { automatic = nil }
                 if phase == .background {
-                    voice.cancel()
+                    if voice.active { cancelVoice() }
                     if managesDraft && hasChanges && !closing && !draftPrompt && !draftError { persist(currentDraft) }
                 }
             }
@@ -793,7 +888,7 @@ struct QuickAddTransactionSheet: View {
         draftEntry
             .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)) { _ in
                 automatic = nil
-                if voice.active { voice.cancel(); assistantHint = "录音中断，请重试。" }
+                if voice.active { cancelVoice(); viewModel.problem = "录音中断，请重试。" }
             }
             .onDisappear { automatic = nil; voice.cancel(); resetAI() }
             .onChange(of:voice.completion) {
@@ -859,6 +954,9 @@ struct QuickAddTransactionSheet: View {
     }
     private func restoreDraft() {
         guard let saved = savedDraft, initialScope.matches(family:saved.family) else { return }
+        applyDraft(saved)
+    }
+    private func applyDraft(_ saved:EntryDraft) {
         changeLedger(toFamily:saved.family)
         type = saved.type
         amountString = saved.amount
@@ -988,13 +1086,17 @@ struct QuickAddTransactionSheet: View {
         resetAI()
         assistantHint = ""
         isFamily = value
+        beforeVoice = nil
         preselectRefund = false
         refundId = ""
         originals = []
         targetId = ""
-        let previous = selectedAccountId
+        accountFixed = false
         selectRecentAccount()
-        if accountFixed { selectedAccountId = previous }
+        if !categoryFixed && (type == .expense || type == .income) {
+            categoryId = CategoryPrefs.ordered(availableCategories,family:isFamily).first?.id ?? categoryId
+            suggest(merchant,for:type)
+        }
     }
 
     private func selectRecentAccount() {
@@ -1037,7 +1139,7 @@ struct QuickAddTransactionSheet: View {
             categoryId = first.categoryId
             suggestionSource = "历史习惯"
         }
-        if !accountFixed, let id = first.accountId, viewModel.visibleAccounts.contains(where: { $0.id == id }),
+        if !accountFixed, let id = first.accountId, viewModel.visibleAccounts.contains(where: { $0.id == id && ($0.account.scope == .shared) == isFamily }),
            UserDefaults.standard.string(forKey: "fc_recent_account_" + ledger) != "" { selectedAccountId = id }
     }
 
@@ -1051,7 +1153,9 @@ struct QuickAddTransactionSheet: View {
                 if rows.contains(where: { tx in
                     tx.type == type && tx.paidByMemberId == DatabaseManager.shared.currentMemberId &&
                     tx.amountCents == MoneyFormat.expressionCents(amountString) &&
-                    (key.isEmpty || tx.categoryId == categoryId || BillResolver.normalizeMerchantKey(tx.merchant) == key)
+                    tx.accountId == (selectedAccountId.isEmpty ? nil : selectedAccountId) &&
+                    tx.categoryId == categoryId &&
+                    BillResolver.normalizeMerchantKey(tx.merchant) == (key.isEmpty ? BillResolver.normalizeMerchantKey(BillCategory.find(categoryId).name) : key)
                 }) {
                     saveAnother = again; duplicate = true; return
                 }
@@ -1080,8 +1184,11 @@ struct QuickAddTransactionSheet: View {
             clearDraft()
             viewModel.announceEntries([recordID])
             attachment = nil
+            beforeVoice = nil
             UserDefaults.standard.set(selectedAccountId, forKey: "fc_recent_account_" + ledger)
             if again {
+                if !refundId.isEmpty { remaining[refundId,default:0] -= MoneyFormat.expressionCents(amountString) ?? 0 }
+                let sameAccount = selectedAccountId
                 amountString = ""
                 showSentence = false
                 scan = false
@@ -1097,9 +1204,10 @@ struct QuickAddTransactionSheet: View {
                 savedCount += 1
                 showSaved = true
                 selectRecentAccount()
+                selectedAccountId = sameAccount
                 padOpen = true
                 categoryFixed = false
-                accountFixed = false
+                accountFixed = true
                 parsedSentence = ""
                 suggestionSource = ""
                 baseline = currentDraft

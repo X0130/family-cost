@@ -12,6 +12,7 @@ struct SpendingDashboard: View {
     let date: Date
     let scope: ViewScope
     let familyLimit: Int
+    let openCategory: (String) -> Void
     @AppStorage("fc_personal_limit") private var personal = 0
     @AppStorage("fc15_revision") private var revision = 0
     @State private var angle: Int?
@@ -110,6 +111,11 @@ struct SpendingDashboard: View {
                     .opacity(selected?.id == item.id ? 1 : 0.62)
             }
             .chartLegend(.hidden).chartAngleSelection(value:$angle)
+            .onChange(of:angle) { _,value in
+                guard let value, let item = category(at:value,in:list) else { return }
+                angle = nil
+                openCategory(item.id)
+            }
             .chartBackground { _ in
                 if let selected {
                     VStack { Text(selected.title).font(.subheadline); Text(money(selected.amount)).font(.headline.monospacedDigit()) }

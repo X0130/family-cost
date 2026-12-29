@@ -1,13 +1,13 @@
 import SwiftUI
 
-// The same indigo keypad is used for quick entry and inline amount changes.
+// The same neutral keypad is used for quick entry and inline amount changes.
 struct CashPadBackdrop: View {
     @Environment(\.colorScheme) private var scheme
     var body:some View {
         let dark = scheme == .dark
         LinearGradient(colors: dark
-            ? [Color(red:0.10,green:0.13,blue:0.20),Color(red:0.07,green:0.09,blue:0.15)]
-            : [Color(red:0.89,green:0.92,blue:0.98),Color(red:0.83,green:0.87,blue:0.96)],
+            ? [Color(red:0.12,green:0.13,blue:0.16),Color(red:0.075,green:0.085,blue:0.10)]
+            : [Color(red:0.91,green:0.925,blue:0.95),Color(red:0.855,green:0.875,blue:0.91)],
             startPoint:.top,endPoint:.bottom)
         .ignoresSafeArea(edges:.bottom)
     }
@@ -16,13 +16,14 @@ struct CashPadBackdrop: View {
 struct CashPad: View {
     @Environment(\.colorScheme) private var scheme
     private var dark:Bool { scheme == .dark }
-    private var digit:Color { dark ? Color(red:0.20,green:0.24,blue:0.33) : Color(red:0.98,green:0.99,blue:1) }
-    private var command:Color { dark ? Color(red:0.24,green:0.31,blue:0.48) : Color(red:0.76,green:0.82,blue:0.97) }
-    private var confirm:Color { dark ? Color(red:0.32,green:0.40,blue:0.86) : Color(red:0.23,green:0.32,blue:0.79) }
+    private var digit:Color { dark ? Color(red:0.24,green:0.26,blue:0.30) : Color(red:0.98,green:0.99,blue:1) }
+    private var command:Color { dark ? Color(red:0.29,green:0.33,blue:0.40) : Color(red:0.81,green:0.85,blue:0.91) }
+    @AppStorage("fc_theme_v13") private var theme = 0
+    private var confirm: Color { HomeLayout.tint(theme,dark:dark) }
     private func ink(_ key:String) -> Color {
-        if key == "完成" { return .white }
+        if key == "完成" { return dark ? .black : .white }
         if Int(key) != nil || key == "." { return dark ? .white : Color(red:0.09,green:0.14,blue:0.26) }
-        return dark ? Color(red:0.85,green:0.90,blue:1) : Color(red:0.13,green:0.22,blue:0.55)
+        return dark ? Color(red:0.85,green:0.90,blue:1) : Color(red:0.18,green:0.26,blue:0.39)
     }
 
     @Binding var text: String
@@ -31,15 +32,15 @@ struct CashPad: View {
     let save: () -> Void
     @State private var tick = 0
     private var gap:CGFloat { UIScreen.main.bounds.height <= 700 ? 4 : 7 }
-    private var keys: [String] { ["7","8","9","⌫","4","5","6","+","1","2","3","−",".","0",again == nil ? "清空" : "再记","完成"] }
+    private var keys: [String] { ["7","8","9","⌫","4","5","6","+","1","2","3","−",".","0",again == nil ? "清空" : "再记一笔","完成"] }
     var body: some View {
         LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:gap),count:4),spacing:gap) {
             ForEach(keys,id:\.self) { key in
                 let final = key == "完成"
-                let action = final || key == "再记"
+                let action = final || key == "再记一笔"
                 let fill = final ? confirm : (Int(key) != nil || key == "." ? digit : command)
                 Button { press(key) } label: {
-                    Text(key).font(key.count > 1 ? .headline : .title2.weight(.medium))
+                    Text(key).font(key.count > 2 ? .subheadline.weight(.semibold) : key.count > 1 ? .headline : .title2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.72)
                         .frame(maxWidth:.infinity,minHeight:gap == 4 ? 44 : 48)
                         .foregroundStyle(ink(key))
                         .background(fill,in:RoundedRectangle(cornerRadius:14,style:.continuous))
@@ -53,7 +54,7 @@ struct CashPad: View {
     }
     private func press(_ key: String) {
         if key == "完成" { save(); return }
-        if key == "再记" { again?(); return }
+        if key == "再记一笔" { again?(); return }
         tick += 1
         if key == "清空" { text = ""; return }
         if key == "⌫" { if !text.isEmpty { text.removeLast() }; return }

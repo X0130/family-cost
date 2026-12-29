@@ -3,6 +3,8 @@ import Foundation
 @main
 struct EntrySelfVerify {
     static func main() throws {
+        precondition(MoneyFormat.groupedExpression("1234567.00+1200-0.5") == "1,234,567.00+1,200-0.5")
+        precondition(MoneyFormat.groupedExpression("1234.") == "1,234.")
         var local = Calendar(identifier:.gregorian)
         local.timeZone = TimeZone(secondsFromGMT:28800)!
         let evening = local.date(from:DateComponents(year:2026,month:12,day:28,hour:23,minute:59))!

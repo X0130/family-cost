@@ -47,6 +47,13 @@ struct LedgerHomeView: View {
     @GestureState private var reveal = false
     @AppStorage("fc15_mask_names") private var hideNames = false
     @State private var collapsed = false
+    @State private var dayDetail: Date?
+    private var pinnedTotal: String {
+        let rows = results
+        let income = rows.filter { $0.type == .income }.reduce(0) { $0 + $1.amountCents }
+        let cost = rows.reduce(0) { $0 + $1.netCost }
+        return "收 " + money(income) + "  支 " + money(cost)
+    }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var filtering: Bool {
@@ -78,6 +85,11 @@ struct LedgerHomeView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 ledger
+                    .navigationDestination(item:$dayDetail) { date in
+                        BillList(title:date.formatted(.dateTime.month().day()),records:results.filter {
+                            Calendar.current.isDate($0.occurredDate,inSameDayAs:date)
+                        })
+                    }
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("账单")
@@ -94,7 +106,7 @@ struct LedgerHomeView: View {
                         Button { withAnimation { collapsed = false } } label: {
                             VStack(spacing: 0) {
                                 Text(range == .month ? viewModel.selectedMonthTitle : range.rawValue).font(.caption)
-                                Text(money(results.reduce(0) { $0 + $1.netCost })).font(.headline.monospacedDigit())
+                                Text(pinnedTotal).font(.caption2.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.62)
                             }
                         }.accessibilityHint("显示月份选择")
                     } else if range == .month { LedgerMonthPicker(compact: true, chosen:$chosen) }
@@ -321,13 +333,22 @@ struct LedgerHomeView: View {
             ForEach(days.keys.sorted(by: >), id: \.self) { day in
                 let items = days[day] ?? []
                 Section {
-                    ForEach(items) { tx in row(tx).transition(reduceMotion ? .identity : .move(edge:.top).combined(with:.opacity)) }
+                    ForEach(items) { tx in
+                        row(tx)
+                            .listRowBackground(billBackground(tx))
+                            .transition(reduceMotion ? .identity : .opacity)
+                    }
                 } header: {
                     HStack {
                         Text(Calendar.current.isDateInToday(day) ? "今天" : Calendar.current.isDateInYesterday(day) ? "昨天" : day.formatted(.dateTime.month().day().weekday()))
                         Spacer()
                         let net = items.reduce(0) { $0 + $1.netCost }
-                        if net != 0 { Text("净支出 \(money(net))").monospacedDigit() }
+                        Button { dayDetail = day } label: {
+                            HStack(spacing:4) {
+                                Text(net == 0 ? "\(items.count) 笔" : "净支出 " + money(net)).monospacedDigit()
+                                Image(systemName:"chevron.right").font(.caption2)
+                            }.frame(minHeight:36).contentShape(Rectangle())
+                        }.buttonStyle(.plain).disabled(selecting).accessibilityHint("查看当天明细")
                     }
                     .textCase(nil)
                 }
@@ -338,6 +359,13 @@ struct LedgerHomeView: View {
         .listSectionSpacing(12)
         .contentMargins(.top, 8, for: .scrollContent)
         .refreshable { await viewModel.refreshFromCloud() }
+    }
+
+    private func billBackground(_ tx:TransactionRecord) -> some View {
+        let highlighted = viewModel.entryNotice?.rows.contains { $0.id == tx.id } == true
+        return Color(uiColor:.secondarySystemGroupedBackground)
+            .overlay(Color.accentColor.opacity(highlighted ? 0.11 : 0))
+            .animation(reduceMotion ? nil : .easeOut(duration:0.2),value:highlighted)
     }
 
     private func loadComparison() async {

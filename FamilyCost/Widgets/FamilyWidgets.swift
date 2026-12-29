@@ -28,10 +28,19 @@ struct BudgetProvider: TimelineProvider {
 }
 
 struct BudgetWidget: Widget {
+    private static func destination(_ ledger: String?) -> URL? {
+        let base = "familycost-i4://expense"
+        switch ledger {
+        case "家庭": return URL(string: base + "?book=family")
+        case "我的": return URL(string: base + "?book=personal")
+        default: return URL(string: base)
+        }
+    }
+
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "FamilyCostToday", provider: BudgetProvider()) { entry in
             BudgetFace(entry: entry)
-                .widgetURL(URL(string: "familycost-i4://expense"))
+                .widgetURL(Self.destination(entry.amounts?.ledger))
                 .containerBackground(.background, for: .widget)
         }
         .configurationDisplayName("今日消费")

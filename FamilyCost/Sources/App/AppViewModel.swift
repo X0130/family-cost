@@ -572,6 +572,7 @@ final class AppViewModel: ObservableObject {
         return report
     }
 
+    var editingNotice: EntryNotice.ID?
     @Published var entryNotice: EntryNotice?
     @Published var jumpToBill: String?
     func announceEntries(_ keys:[String]) {
@@ -583,6 +584,9 @@ final class AppViewModel: ObservableObject {
         entryNotice = notice
         Task {
             try? await Task.sleep(for:.seconds(8))
+            while editingNotice == notice.id && entryNotice?.id == notice.id {
+                do { try await Task.sleep(for:.milliseconds(300)) } catch { return }
+            }
             if entryNotice?.id == notice.id { entryNotice = nil }
         }
     }

@@ -21,8 +21,10 @@ final class VoiceCapture: ObservableObject {
     private var sessionActive = false
     var active: Bool { phase != .idle }
 
-    func begin() {
+    private var manualEnd = false
+    func begin(hold:Bool = false) {
         guard !active else { return }
+        manualEnd = hold
         error = ""
         denied = false
         confidence = 0
@@ -85,7 +87,7 @@ final class VoiceCapture: ObservableObject {
                 if !words.isEmpty && words != self.partial {
                     self.partial = words
                     self.silence?.cancel()
-                    if self.phase == .listening {
+                    if self.phase == .listening && !self.manualEnd {
                         self.silence = Task { [weak self] in
                             do { try await Task.sleep(for:.seconds(1.8)) } catch { return }
                             self?.finish()

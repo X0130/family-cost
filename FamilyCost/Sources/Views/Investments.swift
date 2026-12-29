@@ -51,6 +51,18 @@ final class WalletQuotes: ObservableObject {
         UserDefaults.standard.set(data,forKey:dayKey)
         marks = next
     }
+    func dailyTotal(_ portfolio:PortfolioRows) -> Int? {
+        guard !portfolio.incomplete, !portfolio.rows.isEmpty else { return nil }
+        var sum = 0
+        for row in portfolio.rows {
+            guard let value = today(row) else { return nil }
+            let result = sum.addingReportingOverflow(value)
+            guard !result.overflow && result.partialValue != Int.min else { return nil }
+            sum = result.partialValue
+        }
+        return sum
+    }
+
     func today(_ row:LedgerHolding) -> Int? {
         guard row.item.value(book) != nil, let mark = marks[row.markKey] else { return nil }
         return mark.result(on:Date())
@@ -139,6 +151,13 @@ final class WalletQuotes: ObservableObject {
 
 struct InvestmentLink: View {
     let portfolio: PortfolioRows
+    private var delayedHolding: LedgerHolding? {
+        portfolio.rows.filter { quotes.stale($0.item.kind) }.min {
+            let a = quotes.book.ticks[$0.item.kind.rawValue]?.updatedAt ?? .distantPast
+            let b = quotes.book.ticks[$1.item.kind.rawValue]?.updatedAt ?? .distantPast
+            return a < b
+        }
+    }
     @Binding var showing: Bool
     @ObservedObject var quotes: WalletQuotes
     @AppStorage("fc_hide_amounts") private var hidden = false
@@ -148,13 +167,24 @@ struct InvestmentLink: View {
                 Image(systemName:"chart.line.uptrend.xyaxis").font(.title3).foregroundStyle(.teal)
                 VStack(alignment:.leading,spacing:3) {
                     Text("理财账户").font(.headline)
-                    if hidden || portfolio.rows.isEmpty { Text("黄金 · BTC · 其他持仓").font(.caption).foregroundStyle(.secondary) }
+                    if hidden || portfolio.rows.isEmpty {
+                        Text("黄金 · BTC · 其他持仓").font(.caption).foregroundStyle(.secondary)
+                    } else if let row = delayedHolding {
+                        Text(quotes.timestamp(row)).font(.caption2).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 if !hidden, !portfolio.rows.isEmpty {
+                    VStack(alignment:.trailing,spacing:3) {
                     if let amount = quotes.book.total(portfolio.items) {
                         Text(MoneyFormat.yuan(fromCents:amount)).monospacedDigit()
                     } else { Text("待估值").foregroundStyle(.secondary) }
+                    if let change = quotes.dailyTotal(portfolio) {
+                        Text("今日 " + MoneyFormat.yuan(fromCents:change,signed:true))
+                            .font(.caption.monospacedDigit()).foregroundStyle(change > 0 ? Color.red : change < 0 ? Color.green : Color.secondary)
+                    } else { Text("今日盈亏 —").font(.caption).foregroundStyle(.secondary) }
+                    }.lineLimit(1).minimumScaleFactor(0.7)
+
                 }
                 Image(systemName:"chevron.right").font(.footnote).foregroundStyle(.secondary)
             }.padding(.vertical,4).contentShape(Rectangle())
@@ -255,17 +285,7 @@ struct InvestmentPage: View {
             }
         }
     }
-    private var todayTotal: Int? {
-        guard !portfolio.incomplete, !items.isEmpty else { return nil }
-        var sum = 0
-        for row in portfolio.rows {
-            guard let value = quotes.today(row) else { return nil }
-            let result = sum.addingReportingOverflow(value)
-            guard !result.overflow && result.partialValue != Int.min else { return nil }
-            sum = result.partialValue
-        }
-        return sum
-    }
+    private var todayTotal: Int? { quotes.dailyTotal(portfolio) }
 
     private func rate(_ rows:[LedgerHolding],change:Int?) -> String {
         guard !hidden, let change, !rows.isEmpty else { return "" }

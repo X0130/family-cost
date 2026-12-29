@@ -44,7 +44,10 @@ struct FamilyCostApp: App {
                     }
                 }
                 .onOpenURL { url in
-                    if url.scheme == "familycost-i4", let mode = url.host { EntryRouter.shared.open(mode) }
+                    if url.scheme == "familycost-i4", let mode = url.host {
+                        let book = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first { $0.name == "book" }?.value
+                        EntryRouter.shared.open(mode, book: book)
+                    }
                 }
                 .animation(.easeInOut(duration: 0.2), value: lockManager.isLocked)
                 .task {

@@ -112,6 +112,15 @@ struct ContentView: View {
 
     private func deliverRequest() {
         guard !lock.isLocked, let next = router.request else { return }
+        if next.mode == "expense", let book = next.book {
+            if book == "family" && UserDefaults.standard.bool(forKey:"fc15_localOnly") {
+                router.request = nil
+                viewModel.problem = "仅本机模式下无法打开家庭账本"
+                return
+            }
+            if book == "family" { viewModel.scope = .family }
+            if book == "personal" { viewModel.scope = .personal }
+        }
         presenting = next
         router.request = nil
     }
@@ -128,22 +137,9 @@ struct ContentView: View {
             .modifier(TabSwipeArea())
             .animation(.snappy(duration: 0.25), value: selectedTab)
 
-            Button {
+            PressToSpeak(tint:accentColor, ink:scheme == .dark ? .black : .white) {
                 addTapTick += 1
                 router.open("expense")
-            } label: {
-                Image(systemName: "plus")
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(scheme == .dark ? Color.black : Color.white)
-                    .frame(width: 56, height: 56)
-                    .background(accentColor, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("记一笔")
-            .contextMenu {
-                Button("记支出") { router.open("expense") }
-                Button("记收入") { router.open("income") }
-                Button("问账本") { router.open("ask") }
             }
         }
     }
@@ -201,6 +197,7 @@ struct SavedEntryBanner: View {
     @AppStorage("fc_hide_amounts") private var hidden = false
     let receipt:EntryNotice
     var allowJump = true
+    @State private var editing: TransactionRecord?
     var body:some View {
         let first = receipt.first
         let count = receipt.rows.count
@@ -222,8 +219,17 @@ struct SavedEntryBanner: View {
                     model.jumpToBill = first.id
                 }.frame(minHeight:44)
             }
+            if count == 1 {
+                Button("编辑") { editing = first }.frame(minHeight:44)
+            }
             Button("撤销") { model.undoEntry(receipt) }.frame(minHeight:44)
         }.buttonStyle(.borderless).font(.subheadline.weight(.semibold))
+        .sheet(item:$editing) { row in EditTransactionSheet(tx:row) }
+        .onChange(of:editing?.id) { _, id in
+            model.editingNotice = id == nil ? nil : receipt.id
+            if id == nil && model.entryNotice?.id == receipt.id { model.entryNotice = nil }
+        }
+        .onDisappear { if model.editingNotice == receipt.id { model.editingNotice = nil } }
         .padding(.horizontal,14).padding(.vertical,3)
         .background(.regularMaterial,in:RoundedRectangle(cornerRadius:18))
     }

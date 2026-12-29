@@ -125,6 +125,10 @@ struct AccountsView: View {
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(Color.secondary)
                                 }
+                                if !hideAmounts && goal.targetCents > goal.currentCents {
+                                    Text("还差 " + MoneyFormat.yuan(fromCents:goal.targetCents - goal.currentCents))
+                                        .font(.subheadline.weight(.medium).monospacedDigit()).foregroundStyle(.tint)
+                                }
                                 if goal.progress >= 1 && !hideAmounts {
                                     Label("目标达成",systemImage:"checkmark.seal.fill").foregroundStyle(.green)
                                         .transition(.scale.combined(with:.opacity))
@@ -223,7 +227,10 @@ struct AccountsView: View {
                             .frame(maxWidth:.infinity).contentShape(Rectangle())
                     }
                 }
-                .buttonStyle(.plain).matchedTransitionSource(id:item.id,in:cards)
+                .buttonStyle(.plain)
+                .animation(reduced ? nil : .spring(duration:0.35,bounce:0.12)
+                    .delay(Double(min(summaries.firstIndex(where:{ $0.id == item.id }) ?? 0,5)) * 0.022),value:folded)
+                .matchedTransitionSource(id:item.id,in:cards)
                 .listRowBackground(compact ? Color(.secondarySystemGroupedBackground) : Color.clear)
                 .listRowInsets(compact ? EdgeInsets(top:14,leading:16,bottom:14,trailing:16)
                     : folded ? EdgeInsets() : EdgeInsets(top:4,leading:0,bottom:4,trailing:0))
@@ -251,7 +258,7 @@ struct AccountsView: View {
         }
     }
     private func setExpanded(_ value:Bool,title:String) {
-        withAnimation(reduced ? nil : .snappy) {
+        withAnimation(reduced ? nil : .spring(duration:0.36,bounce:0.12)) {
             if value { expanded.insert(title) } else { expanded.remove(title) }
         }
     }

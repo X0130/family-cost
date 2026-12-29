@@ -8,11 +8,12 @@ import WidgetKit
         let id = UUID()
         var mode: String
         var text: String
+        var book: String?
     }
     @Published var request: Request?
-    func open(_ mode: String, text: String = "") {
+    func open(_ mode: String, text: String = "", book: String? = nil) {
         guard ["expense","income","ask","voice"].contains(mode) else { return }
-        request = Request(mode: mode, text: text)
+        request = Request(mode: mode, text: text, book: book)
     }
 }
 
@@ -63,7 +64,7 @@ struct AskLedgerIntent: AppIntent {
         guard let store = WidgetStore.defaults else { return }
         let old = WidgetAmounts.load(from:store)
         let follows = UserDefaults.standard.bool(forKey:"fc161_widget_follows")
-        let scope:ViewScope = follows ? (selected ?? old.flatMap { ViewScope(rawValue:$0.ledger) } ?? .family) : .family
+        let scope:ViewScope = UserDefaults.standard.bool(forKey:"fc15_localOnly") ? .personal : follows ? (selected ?? old.flatMap { ViewScope(rawValue:$0.ledger) } ?? .family) : .family
         let now = Date()
         let start = Calendar.current.startOfDay(for:now)
         let hidden = AppLockManager.shared.isLockEnabled || MoneyFormat.isHidden
