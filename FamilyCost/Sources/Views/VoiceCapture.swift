@@ -10,6 +10,7 @@ final class VoiceCapture: ObservableObject {
     @Published private(set) var error = ""
     @Published private(set) var denied = false
     @Published private(set) var completion = 0
+    private(set) var confidence:Float = 0
     private var token = UUID()
     private var engine: AVAudioEngine?
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -24,6 +25,7 @@ final class VoiceCapture: ObservableObject {
         guard !active else { return }
         error = ""
         denied = false
+        confidence = 0
         partial = ""
         phase = .requesting
         let current = UUID()
@@ -77,6 +79,7 @@ final class VoiceCapture: ObservableObject {
         recognition = recognizer.recognitionTask(with:stream) { [weak self] result, failure in
             let words = result?.bestTranscription.formattedString ?? ""
             let final = result?.isFinal == true
+            let certainty = result?.bestTranscription.segments.map(\.confidence).min() ?? 0
             Task { @MainActor in
                 guard let self, current == self.token else { return }
                 if !words.isEmpty && words != self.partial {
@@ -89,7 +92,7 @@ final class VoiceCapture: ObservableObject {
                         }
                     }
                 }
-                if final { self.accept() }
+                if final && !words.isEmpty { self.confidence = certainty; self.accept() }
                 else if failure != nil { self.fail("没听清，请重说或编辑文字后识别。") }
             }
         }

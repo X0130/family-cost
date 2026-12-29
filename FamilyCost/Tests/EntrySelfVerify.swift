@@ -52,9 +52,18 @@ struct EntrySelfVerify {
         }
         let fee = try SpokenLedger.parse("今天充手机话费五十元",now:now)
         precondition(fee.0 == 5000 && SpokenLedger.category(fee.1) == "telecom")
+        let spokenDecimal = try SpokenLedger.parse("今天打车二十二块五",now:now)
+        precondition(spokenDecimal.0 == 2250)
+        let cents = try SpokenLedger.parse("宠物四十五元五角",now:now)
+        precondition(cents.0 == 4550 && cents.1 == "宠物")
+        precondition(SpokenLedger.handsFreeCandidate("我今天给宠物洗澡话费了45元",confidence:0.92))
+        precondition(!SpokenLedger.handsFreeCandidate("我今天给宠物洗澡话费了45元",confidence:0.30))
+        for phrase in ["宠物洗澡45","我没花45元","早餐15元，打车25元","明天早餐20元","打车大概20元","退了咖啡18元","咖啡19元？"] {
+            precondition(!SpokenLedger.handsFreeCandidate(phrase,confidence:1))
+        }
         let coffee = try SpokenLedger.parse("咖啡十八点五元",now:now)
         precondition(coffee.0 == 1850)
-        for bad in ["打车一百五元","宠物四十五元五角","明天早餐30元","不要记45元","给猫洗澡2次","拿铁1,200元"] {
+        for bad in ["打车一百五元","宠物四十五元半","明天早餐30元","不要记45元","给猫洗澡2次","拿铁1,200元"] {
             precondition((try? SpokenLedger.parse(bad)) == nil)
         }
         let meal = try SpokenLedger.parse("今天中午和老婆吃火锅花了168", now: now)

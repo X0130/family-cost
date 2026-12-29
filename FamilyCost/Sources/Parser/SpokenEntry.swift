@@ -49,6 +49,8 @@ struct SpokenLedger {
         var text = raw.precomposedStringWithCompatibilityMapping
         text = text.replacingOccurrences(of:" ",with:"")
             .replacingOccurrences(of:#"话费了(?=[0-9零〇一二两三四五六七八九十百千￥¥])"#,with:"花费了",options:.regularExpression)
+        text = text.replacingOccurrences(of:#"([0-9零〇一二两三四五六七八九十百千])(?:块|元)([零〇一二两三四五六七八九0-9])(?:毛|角)?(?=$|[。！,，；;])"#,with:"$1点$2元",options:.regularExpression)
+        text = text.replacingOccurrences(of:#"([0-9])点([0-9]{1,2})元"#,with:"$1.$2元",options:.regularExpression)
         let re = try NSRegularExpression(pattern:#"([零〇一二两三四五六七八九十百千]+)(?:点([零〇一二两三四五六七八九]+))?(?=元|块)"#)
         for m in re.matches(in:text,range:NSRange(text.startIndex...,in:text)).reversed() {
             guard let all = Range(m.range,in:text), let integer = Range(m.range(at:1),in:text),
@@ -60,10 +62,20 @@ struct SpokenLedger {
             }
             text.replaceSubrange(all,with:amount)
         }
-        guard text.range(of:#"[0-9](?:元|块)[零〇一二两三四五六七八九半]|[0-9]万|[零〇一二两三四五六七八九十百千万][毛角万]|[0-9][,，][0-9]"#,options:.regularExpression) == nil else {
+        guard text.range(of:#"[0-9]点[零〇一二两三四五六七八九]|[零〇一二两三四五六七八九十百千]点[0-9]|[0-9](?:元|块)[零〇一二两三四五六七八九半]|[0-9]万|[零〇一二两三四五六七八九十百千万][毛角万]|[0-9][,，][0-9]"#,options:.regularExpression) == nil else {
             throw LedgerError("金额有歧义，请用数字和小数点填写，如 45.50 元")
         }
         return text
+    }
+
+    // The timer is only available for a single, affirmative utterance with an
+    // explicit currency unit. Other phrases can still be reviewed by hand.
+    static func handsFreeCandidate(_ input:String,confidence:Float) -> Bool {
+        guard confidence >= 0.75, let text = try? normalized(input),
+              text.range(of:#"^[^0-9,，、。!！？?;；\n]{1,28}[0-9]{1,10}(?:\.[0-9]{1,2})?(?:元|块)钱?[。.!！]?$"#,options:.regularExpression) != nil,
+              !["没","不","别","退","转账","取消","大概","可能","如果","预算","预计","打算","准备","计划","要花","还没","大约","应该","差不多","明天","下次","借","欠","上次","减去","共计","总共","合计","负","一共","还有","或者","刚才说错","更正","每月","每周","每年","去年","上周","个月","星期","上个","点钟","明年","多花","上月","上年","上旬","上季度","每次","每个月","负数","前几天","前日","之后","怎么","还要","想买","打算","能否","以为","不要","省下","少了","抵扣","优惠","满减","想花","试一试","测试"].contains(where:text.contains),
+              let row = try? parse(text), !row.1.isEmpty else { return false }
+        return row.3 ? row.1.contains("工资") || row.1.contains("奖金") : category(row.1) != nil
     }
 
     static func parse(_ input: String, now: Date = Date()) throws -> (Int, String, Date, Bool) {
@@ -85,7 +97,7 @@ struct SpokenLedger {
         let offset = text.contains("前天") ? -2 : text.contains("昨天") ? -1 : 0
         let when = Calendar.current.date(byAdding: .day, value: offset, to: now) ?? now
         var label = text.replacingCharacters(in: range, with: "")
-        for word in ["花费了","消费了","支出了","支付了","付了","给我记一笔","帮我记一笔","帮我记","前天","昨天","今天","上午","下午","晚上","中午","我和老婆","和老婆","和老公","我们","花了","花费","支付了","支付","用了","收入","收到","支出","块钱","元钱"] {
+        for word in ["花费了","消费了","支出了","支付了","付了","给我记一笔","帮我记一笔","帮我记","前天","昨天","今天","上午","下午","晚上","中午","我和老婆","和老婆","和老公","我们","花了","花费","支付","用了","收入","收到","支出","块钱","元钱"] {
             label = label.replacingOccurrences(of: word, with: "")
         }
         label = label.trimmingCharacters(in: CharacterSet(charactersIn: " 元块￥¥，。了吃在,.!?！？、｡"))

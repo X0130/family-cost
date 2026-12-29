@@ -91,6 +91,18 @@ struct QuickAddTransactionSheet: View {
     @State private var savedDraft: EntryDraft?
     @State private var baseline: EntryDraft?
     @State private var parsedSentence = ""
+    @AppStorage("fc16_voice_family") private var familyHandsFree = false
+    @AppStorage("fc16_voice_personal") private var personalHandsFree = false
+    @State private var automatic:VoiceConfirmation?
+    @State private var countdown = 0
+    @State private var beganEmpty = false
+    private struct VoiceConfirmation:Identifiable {
+        let id = UUID()
+        let draft:EntryDraft
+    }
+    private var handsFree:Bool {
+        initialScope == .family ? familyHandsFree : initialScope == .personal && personalHandsFree
+    }
     @AppStorage("fc16_voice_suggest") private var askAI = false
 
     private var ledger: String { isFamily ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID }
@@ -154,6 +166,8 @@ struct QuickAddTransactionSheet: View {
         showSentence = true
         padOpen = false
         assistantHint = ""
+        automatic = nil
+        beganEmpty = !hasChanges && amountString.isEmpty && note.isEmpty && merchant.isEmpty && attachment == nil && sentence.isEmpty
         voice.begin()
     }
 
@@ -164,6 +178,45 @@ struct QuickAddTransactionSheet: View {
                 .foregroundStyle(voice.active ? Color.white : Color.accentColor)
                 .background(voice.active ? Color.red : Color.accentColor.opacity(0.10),in:Circle())
         }.buttonStyle(.borderless).accessibilityLabel(voice.active ? "结束语音" : "语音记账")
+    }
+
+    private var recognizedLine:String {
+        let name = BillCategory.find(categoryId)
+        let category = (name.parentID.map { BillCategory.find($0).name + " › " } ?? "") + name.name
+        let value = MoneyFormat.display(MoneyFormat.expressionCents(amountString) ?? 0,hidden:hidden)
+        return [isFamily ? "家庭" : "我的",type.displayName,type == .transfer ? "" : category,value,suggestionSource]
+            .filter { !$0.isEmpty }.joined(separator:" · ")
+    }
+
+    private var phraseText:Binding<String> {
+        Binding(get:{ sentence },set:{ text in
+            automatic = nil
+            sentence = text
+            resetAI()
+            assistantHint = ""
+        })
+    }
+
+    private var autoBar:some View {
+        HStack {
+            Image(systemName:"timer")
+            Text("\(countdown) 秒后记入" + (isFamily ? "家庭" : "我的") + "账本")
+            Spacer()
+            Button("暂停核对") { automatic = nil }.buttonStyle(.bordered)
+        }.font(.subheadline).padding(.horizontal).padding(.vertical,5)
+            .background(.regularMaterial)
+    }
+    private func awaitConfirmation() async {
+        guard let pending = automatic else { return }
+        for n in (1...4).reversed() {
+            countdown = n
+            do { try await Task.sleep(for:.seconds(1)) } catch { return }
+        }
+        guard !Task.isCancelled, automatic?.id == pending.id else { return }
+        automatic = nil
+        guard canSave, currentDraft == pending.draft, handsFree, phase == .active, !hidden,
+              viewModel.scope == initialScope, !showCatalog, !showTemplates, !scan, !discardPrompt, !keyboard else { return }
+        commitSave(again:false)
     }
 
     @ViewBuilder private var sentenceForm: some View {
@@ -178,8 +231,12 @@ struct QuickAddTransactionSheet: View {
                 }.font(.subheadline)
             } else {
                 HStack {
-                    TextField("早餐15，午饭35，下午咖啡18",text:$sentence,axis:.vertical).lineLimit(1...4)
+                    TextField("早餐15，午饭35，下午咖啡18",text:phraseText,axis:.vertical).lineLimit(1...4)
                     Button("识别") { fillSentence() }.buttonStyle(.borderless).disabled(sentence.isEmpty)
+                }
+                if !parsedSentence.isEmpty && parsedSentence == sentence {
+                    Label(recognizedLine,systemImage:"checkmark.circle.fill")
+                        .font(.subheadline.weight(.medium)).foregroundStyle(.tint)
                 }
                 if !assistantHint.isEmpty {
                     Text(assistantHint).font(.footnote).foregroundStyle(.secondary)
@@ -189,7 +246,7 @@ struct QuickAddTransactionSheet: View {
                         if let url = URL(string:UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                     }
                 }
-                if type == .expense && !merchant.isEmpty && RemoteAIClassifier.isEnabled {
+                if automatic == nil && type == .expense && !merchant.isEmpty && RemoteAIClassifier.isEnabled && parsedSentence == sentence {
                     if let aiCategory {
                         Button("采用千问建议 · " + BillCategory.find(aiCategory).name) {
                             pickCategory(aiCategory)
@@ -202,7 +259,9 @@ struct QuickAddTransactionSheet: View {
                 }
             }
         } footer: {
-            if RemoteAIClassifier.isEnabled && !voice.active {
+            if handsFree && voice.active {
+                Text("单笔收支识别清楚后将倒数 4 秒入账。")
+            } else if RemoteAIClassifier.isEnabled && !voice.active {
                 Text("语音在本机转写。千问仅接收去掉金额后的商户或事项，可能消耗百炼额度。")
             }
         }
@@ -547,6 +606,10 @@ struct QuickAddTransactionSheet: View {
                     Menu {
                         Toggle("常用分类网格",isOn:$grid)
                         Toggle("显示备注栏",isOn:$showNote)
+                        if template == nil && initialScope != .all {
+                            Toggle("说完自动记入" + (initialScope == .family ? "家庭" : "我的") + "账本",
+                                   isOn:initialScope == .family ? $familyHandsFree : $personalHandsFree)
+                        }
                         if RemoteAIClassifier.isEnabled {
                             Toggle("语音遇到未知支出时发送事项给千问",isOn:$askAI)
                         }
@@ -562,7 +625,11 @@ struct QuickAddTransactionSheet: View {
                     Button("收起") { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil) }
                 }
             }
-            .safeAreaInset(edge:.bottom,spacing:0) { if !keyboard { bottomPad } }
+            .disabled(automatic != nil)
+            .safeAreaInset(edge:.bottom,spacing:0) {
+                if automatic != nil { autoBar }
+                else if !keyboard && !voice.active { bottomPad }
+            }
             .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardWillShowNotification)) { _ in keyboard = true }
             .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardWillHideNotification)) { _ in keyboard = false }
             .sheet(item:$batch,onDismiss:{ if finishedBatch { closing = true; clearDraft(); onSaved(); dismiss() } }) { list in
@@ -602,20 +669,27 @@ struct QuickAddTransactionSheet: View {
     var body: some View {
         entryPage
             .interactiveDismissDisabled(voice.active || hasChanges || draftPrompt || draftError)
+            .task(id:automatic?.id) { await awaitConfirmation() }
+            .onChange(of:keyboard) { if keyboard { automatic = nil } }
+            .onChange(of:hidden) { automatic = nil }
+            .onChange(of:handsFree) { automatic = nil }
             .onChange(of:currentDraft) { _, value in
+                if let pending = automatic, pending.draft != value { automatic = nil }
                 guard baseline != nil && !closing && !draftPrompt && !draftError && managesDraft else { return }
                 if hasChanges { persist(value) } else { clearDraft() }
             }
             .onChange(of:phase) {
+                if phase != .active { automatic = nil }
                 if phase == .background {
                     voice.cancel()
                     if managesDraft && hasChanges && !closing && !draftPrompt && !draftError { persist(currentDraft) }
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)) { _ in
+                automatic = nil
                 if voice.active { voice.cancel(); assistantHint = "录音中断，请重试。" }
             }
-            .onDisappear { voice.cancel(); resetAI() }
+            .onDisappear { automatic = nil; voice.cancel(); resetAI() }
             .onChange(of:voice.completion) {
                 sentence = voice.partial
                 fillSentence(fromVoice:true)
@@ -624,9 +698,6 @@ struct QuickAddTransactionSheet: View {
                 guard !voice.error.isEmpty else { return }
                 if !voice.partial.isEmpty { sentence = voice.partial }
                 assistantHint = voice.error
-            }
-            .onChange(of:sentence) {
-                if sentence != parsedSentence { assistantHint = voice.error; resetAI() }
             }
             .onChange(of:merchant) { old,new in
                 if !parsedSentence.isEmpty && (try? SpokenLedger.parse(parsedSentence).1) != new {
@@ -672,6 +743,7 @@ struct QuickAddTransactionSheet: View {
         catch { viewModel.problem = "无法清理旧草稿，请勿重复记账。" }
     }
     private func requestClose() {
+        automatic = nil
         voice.cancel()
         if hasChanges { discardPrompt = true } else { closing = true; dismiss() }
     }
@@ -748,6 +820,8 @@ struct QuickAddTransactionSheet: View {
 
     private func fillSentence(fromVoice:Bool = false) {
         resetAI()
+        automatic = nil
+        assistantHint = ""
         do {
             let input = try SpokenLedger.normalized(sentence)
             if (try? SpokenLedger.parse(input)) == nil,
@@ -772,10 +846,12 @@ struct QuickAddTransactionSheet: View {
                     (SpokenLedger.category(label) ?? BillResolver.classifyCategoryNLP(merchant:label,note:""))
             }
             suggest(label,for:kind)
-            let name = BillCategory.find(categoryId)
-            let category = (name.parentID.map { BillCategory.find($0).name + " › " } ?? "") + name.name
-            assistantHint = [isFamily ? "家庭" : "我的",kind.displayName,category,MoneyFormat.display(cents,hidden:hidden),suggestionSource]
-                .filter { !$0.isEmpty }.joined(separator:" · ")
+            if fromVoice && beganEmpty && handsFree && !hidden && phase == .active && !showCatalog && !showTemplates &&
+                spoken.isEmpty && managesDraft && canSave && (account == nil || account?.scope == (isFamily ? .shared : .private)) &&
+                SpokenLedger.handsFreeCandidate(input,confidence:voice.confidence) {
+                countdown = 4
+                automatic = VoiceConfirmation(draft:currentDraft)
+            }
             if fromVoice && askAI && !hidden && !income && RemoteAIClassifier.isEnabled && !categoryFixed &&
                 suggestionSource.isEmpty && SpokenLedger.category(label) == nil && safeLabel {
                 refine()
@@ -860,7 +936,7 @@ struct QuickAddTransactionSheet: View {
     }
 
     private func commitSave(again: Bool, checked: Bool = false) {
-        guard canSave && !duplicate || (checked && canSave) else { return }
+        guard canSave && (!duplicate || checked) else { return }
         if !checked && (type == .expense || type == .income) {
             do {
                 let interval = DateInterval(start: date.addingTimeInterval(-600), end: date.addingTimeInterval(601))

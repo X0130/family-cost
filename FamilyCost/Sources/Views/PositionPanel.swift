@@ -12,7 +12,6 @@ struct PositionPanel: View {
     @State private var days = 7
     @State private var saving = false
     @State private var error = ""
-    @FocusState private var focused: Bool
     private var item:Holding { row.item }
     private var next:String? { MarketMath.adjusted(item.units,delta:delta,adding:adding) }
     private var revised:Holding? {
@@ -40,7 +39,7 @@ struct PositionPanel: View {
                     }.pickerStyle(.segmented)
                     HStack {
                         Text(adding ? "增加数量" : "减少数量")
-                        TextField("0",text:$delta).multilineTextAlignment(.trailing).keyboardType(.decimalPad).focused($focused)
+                        TextField("0",text:$delta).multilineTextAlignment(.trailing).keyboardType(.decimalPad)
                         Text(item.kind.unit).foregroundStyle(.secondary)
                     }
                     if item.kind == .other {
