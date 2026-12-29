@@ -13,8 +13,12 @@ targets:
       - path: Sources
         excludes:
           - Resources/**
-    resources:
-      - path: Sources/Resources
+      - path: Sources/Resources/child.html
+        buildPhase: resources
+      - path: Sources/Resources/pets/doudou-optimized.glb
+        buildPhase: resources
+      - path: Sources/Resources/pets/doudou-default-cutout.png
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.familyremind.verify
