@@ -582,21 +582,24 @@ struct QuickAddTransactionSheet: View {
         }
     }
 
-    private var entryPage: some View {
-        NavigationStack {
-            List {
-                amountHeader.listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top:4,leading:0,bottom:2,trailing:0))
-                if showSentence { sentenceForm }
-                paymentFields.disabled(voice.active)
-                shortcuts.disabled(voice.active)
-            }
-            .listStyle(.insetGrouped).listSectionSpacing(8)
-            .contentMargins(.top,4,for:.scrollContent)
-            .scrollDismissesKeyboard(.interactively)
-            .navigationTitle(linkingRefund && type == .refund ? "关联退款" : "记一笔")
-            .navigationBarTitleDisplayMode(.inline)
-            .ledgerAlert(viewModel)
+    private var entryList: some View {
+        List {
+            amountHeader.listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top:4,leading:0,bottom:2,trailing:0))
+            if showSentence { sentenceForm }
+            paymentFields.disabled(voice.active)
+            shortcuts.disabled(voice.active)
+        }
+        .listStyle(.insetGrouped).listSectionSpacing(8)
+        .contentMargins(.top,4,for:.scrollContent)
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle(linkingRefund && type == .refund ? "关联退款" : "记一笔")
+        .navigationBarTitleDisplayMode(.inline)
+        .ledgerAlert(viewModel)
+    }
+
+    private var entryControls: some View {
+        entryList
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("取消") { requestClose() } }
                 ToolbarItemGroup(placement:.topBarTrailing) {
@@ -630,6 +633,11 @@ struct QuickAddTransactionSheet: View {
                 if automatic != nil { autoBar }
                 else if !keyboard && !voice.active { bottomPad }
             }
+    }
+
+    private var entryPage: some View {
+        NavigationStack {
+            entryControls
             .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardWillShowNotification)) { _ in keyboard = true }
             .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardWillHideNotification)) { _ in keyboard = false }
             .sheet(item:$batch,onDismiss:{ if finishedBatch { closing = true; clearDraft(); onSaved(); dismiss() } }) { list in
@@ -666,13 +674,17 @@ struct QuickAddTransactionSheet: View {
         }
     }
 
-    var body: some View {
+    private var timedEntry: some View {
         entryPage
             .interactiveDismissDisabled(voice.active || hasChanges || draftPrompt || draftError)
-            .task(id:automatic?.id) { await awaitConfirmation() }
-            .onChange(of:keyboard) { if keyboard { automatic = nil } }
-            .onChange(of:hidden) { automatic = nil }
-            .onChange(of:handsFree) { automatic = nil }
+            .task(id:automatic?.id) { await self.awaitConfirmation() }
+            .onChange(of:keyboard) { _,visible in if visible { automatic = nil } }
+            .onChange(of:hidden) { _,_ in automatic = nil }
+            .onChange(of:handsFree) { _,_ in automatic = nil }
+    }
+
+    private var draftEntry: some View {
+        timedEntry
             .onChange(of:currentDraft) { _, value in
                 if let pending = automatic, pending.draft != value { automatic = nil }
                 guard baseline != nil && !closing && !draftPrompt && !draftError && managesDraft else { return }
@@ -685,6 +697,10 @@ struct QuickAddTransactionSheet: View {
                     if managesDraft && hasChanges && !closing && !draftPrompt && !draftError { persist(currentDraft) }
                 }
             }
+    }
+
+    private var dictationEntry: some View {
+        draftEntry
             .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)) { _ in
                 automatic = nil
                 if voice.active { voice.cancel(); assistantHint = "录音中断，请重试。" }
@@ -699,7 +715,7 @@ struct QuickAddTransactionSheet: View {
                 if !voice.partial.isEmpty { sentence = voice.partial }
                 assistantHint = voice.error
             }
-            .onChange(of:merchant) { old,new in
+            .onChange(of:merchant) { _,new in
                 if !parsedSentence.isEmpty && (try? SpokenLedger.parse(parsedSentence).1) != new {
                     resetAI()
                     sentence = ""
@@ -707,6 +723,10 @@ struct QuickAddTransactionSheet: View {
                     assistantHint = ""
                 }
             }
+    }
+
+    var body: some View {
+        dictationEntry
             .confirmationDialog("有一笔尚未完成的记账",isPresented:$draftPrompt,titleVisibility:.visible) {
                 Button("继续填写") { restoreDraft() }
                 Button("放弃草稿",role:.destructive) { savedDraft = nil; clearDraft() }
