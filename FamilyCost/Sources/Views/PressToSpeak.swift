@@ -88,13 +88,23 @@ struct PressToSpeak: View {
         return "松开识别 · 上滑取消"
     }
 
-    var body: some View {
-        Image(systemName: holding || waiting ? "waveform" : "plus")
+    private var touchSurface: some View {
+        EntryTouch(tap:{ if !waiting { tap() } },handle:{ state, height in
+            self.handle(state,height)
+        })
+    }
+    private var symbol: some View {
+        let name: String = (holding || waiting) ? "waveform" : "plus"
+        let fill: Color = cancelZone ? Color.red : tint
+        return Image(systemName:name)
             .font(.title2.weight(.semibold))
             .foregroundStyle(ink)
             .frame(width:56,height:56)
-            .background(cancelZone ? Color.red : tint,in:Circle())
-            .overlay { EntryTouch(tap:{ if !waiting { tap() } },handle:handle) }
+            .background(fill,in:Circle())
+            .overlay { touchSurface }
+    }
+    private var control: some View {
+        symbol
             .overlay(alignment:.bottomTrailing) {
                 if holding || waiting {
                     Text(prompt).font(.subheadline.weight(.medium)).fixedSize()
@@ -106,8 +116,11 @@ struct PressToSpeak: View {
             .accessibilityLabel("记一笔").accessibilityAddTraits(.isButton)
             .accessibilityHint("长按说话，松开识别，上滑取消")
             .accessibilityAction { tap() }
-            .accessibilityAction(named:"记收入") { EntryRouter.shared.open("income") }
-            .accessibilityAction(named:"问账本") { EntryRouter.shared.open("ask") }
+            .accessibilityAction(named:Text("记收入")) { EntryRouter.shared.open("income") }
+            .accessibilityAction(named:Text("问账本")) { EntryRouter.shared.open("ask") }
+    }
+    private var observed: some View {
+        control
             .sensoryFeedback(.impact(weight:.medium),trigger:tick)
             .sensoryFeedback(.selection,trigger:cancelZone)
             .onChange(of:voice.completion) { if waiting { send() } }
@@ -119,6 +132,9 @@ struct PressToSpeak: View {
                     if !cancelled { model.problem = reason + " 可点＋后使用右上角语音。" }
                 }
             }
+    }
+    var body: some View {
+        observed
             .onChange(of:scene) { if scene == .background || (scene != .active && voice.phase == .listening) { reset() } }
             .onChange(of:model.scope) { reset() }
             .onReceive(NotificationCenter.default.publisher(for:AVAudioSession.interruptionNotification)) { _ in reset() }
