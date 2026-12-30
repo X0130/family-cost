@@ -21,7 +21,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
       startsWith(github.event.head_commit.message, '[tf-check]') ||
       startsWith(github.event.head_commit.message, '[testflight]'))
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 35
     outputs:
       publish: ${{ steps.check.outputs.publish }}
@@ -50,7 +50,7 @@ jobs:
     needs: archive
     if: needs.archive.outputs.publish == 'true' && github.ref == 'refs/heads/codex/i4-trial-experience'
     environment: familycost-testflight
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 35
     concurrency:
       group: familycost-testflight-upload
