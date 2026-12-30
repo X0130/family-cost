@@ -89,8 +89,8 @@ struct RecordBankSMSIntent: AppIntent {
 
 /// Zero-touch background intent for iOS Shortcuts "Transaction" (Apple Pay) automation.
 struct RecordApplePayIntent: AppIntent {
-    static var title: LocalizedStringResource = "Apple Pay 无感记账"
-    static var description = IntentDescription("配合快捷指令「交易」自动化（立即运行），刷 Apple Pay 后自动静默入账并同步家庭账本。")
+    static var title: LocalizedStringResource = "交易自动记账"
+    static var description = IntentDescription("配合快捷指令的「交易」自动化，付款后在后台记录金额、商户和卡片名称。")
     static var openAppWhenRun: Bool = false
     static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 

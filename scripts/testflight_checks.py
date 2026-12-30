@@ -3,6 +3,7 @@ import datetime as dt
 import hashlib
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import tempfile
 import unittest
@@ -27,6 +28,17 @@ def fixture(suffix=""):
 
 class Checks(unittest.TestCase):
     identity = hashlib.sha1(b"fixture").hexdigest().upper()
+
+    def test_shortcut_metadata(self):
+        # App Store Connect 90626: check Siri-facing copy, not payment data.
+        root = Path(__file__).resolve().parents[1] / "FamilyCost" / "Sources" / "Intents"
+        pattern = r'(?:static\s+(?:let|var)\s+title(?:\s*:\s*LocalizedStringResource)?\s*=|IntentDescription\s*\()\s*"([^"]*)"'
+        values = [value for path in root.glob("*.swift")
+                  for value in re.findall(pattern, path.read_text(encoding="utf-8"))]
+        self.assertIn("交易自动记账", values)
+        self.assertTrue(any("「交易」" in value for value in values))
+        for value in values:
+            self.assertNotIn("apple", value.casefold())
 
     def test_generation(self):
         team, profiles, group = tf.settings(fixture(), fixture(".widgets"), self.identity)
