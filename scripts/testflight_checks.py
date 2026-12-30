@@ -31,10 +31,12 @@ class Checks(unittest.TestCase):
     identity = hashlib.sha1(b"fixture").hexdigest().upper()
 
     def test_retry_only_for_unassigned_cancelled_job(self):
-        job = dict(name="publish", head_sha="abc", conclusion="cancelled", steps=[], runner_id=0)
+        job = dict(name="publish", head_sha="abc", conclusion="cancelled", steps=[], runner_id=0, runner_name=None)
         self.assertTrue(allowed([job], "abc"))
         self.assertFalse(allowed([job], "other"))
         self.assertFalse(allowed([], "abc"))
+        for field in job:
+            self.assertFalse(allowed([{k:v for k,v in job.items() if k != field}], "abc"))
         for changes in [dict(conclusion="success"), dict(conclusion="failure"), dict(runner_id=1),
                         dict(runner_name="Mac"), dict(steps=[dict(name="upload")])]:
             self.assertFalse(allowed([{**job, **changes}], "abc"))

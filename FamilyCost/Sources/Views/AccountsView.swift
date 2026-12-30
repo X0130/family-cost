@@ -78,8 +78,16 @@ struct AccountsView: View {
                     accountHeader
                     if !quotes.feedback.isEmpty { Text(quotes.feedback).font(.caption).foregroundStyle(.secondary) }
                 }
-                if family { accountSection(shared:true,summaries:viewModel.sharedAccounts) }
-                if personal { accountSection(shared:false,summaries:viewModel.privateAccounts) }
+                if viewModel.scope == .all && viewModel.sharedAccounts.isEmpty && viewModel.privateAccounts.isEmpty {
+                    Section { addAccountButton(shared:true) }
+                } else {
+                    if family && (!personal || !viewModel.sharedAccounts.isEmpty) {
+                        accountSection(shared:true,summaries:viewModel.sharedAccounts)
+                    }
+                    if personal && (!family || !viewModel.privateAccounts.isEmpty) {
+                        accountSection(shared:false,summaries:viewModel.privateAccounts)
+                    }
+                }
                 if !hideAmounts && family && !viewModel.sharedAccounts.isEmpty {
                     SharedHistory()
                 }
@@ -145,7 +153,12 @@ struct AccountsView: View {
                             Button("堆叠") { expanded.removeAll(); compact = false; stacked = true }
                             Button("列表") { compact = true; stacked = false }
                         }
-                    } label: { Image(systemName:"plus").foregroundStyle(.primary) }
+                    } label: {
+                        HStack(spacing:4) {
+                            Image(systemName:"plus").font(.subheadline.weight(.medium))
+                            if !dynamicType.isAccessibilitySize { Text("新建").font(.subheadline.weight(.medium)) }
+                        }.foregroundStyle(.primary)
+                    }
                         .tint(.primary).accessibilityLabel("新建账户、持仓或目标")
                 }
                 ToolbarItem(placement:.topBarTrailing) { ProfileButton() }
@@ -241,16 +254,20 @@ struct AccountsView: View {
         .animation(reduced ? nil : .snappy,value:goal.progress >= 1)
     }
 
+    private func addAccountButton(shared: Bool) -> some View {
+        Button { newAccount = shared ? .blank : .personal } label: {
+            Label("添加账户",systemImage:"plus.circle").foregroundStyle(.primary)
+                .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
     private func accountSection(shared:Bool,summaries:[AccountBalanceSummary]) -> some View {
         let title = shared ? (viewModel.scope == .all ? "家庭共享账户" : "共享账户") : "个人账户"
         let canFold = stacked && !compact && summaries.count > 1
         let folded = canFold && !expanded.contains(title)
         return Section {
             if summaries.isEmpty {
-                Button { newAccount = shared ? .blank : .personal } label: {
-                    Label("添加账户",systemImage:"plus.circle").foregroundStyle(.primary)
-                        .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                addAccountButton(shared:shared)
             }
             ForEach(summaries) { item in
                 Button { showingAccount = item.account } label: {
@@ -285,7 +302,7 @@ struct AccountsView: View {
                         Text(title).font(.subheadline.weight(.medium))
                         Spacer()
                         Image(systemName:folded ? "chevron.down" : "chevron.up").font(.footnote.weight(.semibold))
-                    }.foregroundStyle(.secondary).frame(minHeight:44).contentShape(Rectangle())
+                    }.foregroundStyle(Color(uiColor:.secondaryLabel)).frame(minHeight:44).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                 .accessibilityLabel((folded ? "展开" : "收起") + title)
                 .simultaneousGesture(DragGesture(minimumDistance:18).onEnded { gesture in

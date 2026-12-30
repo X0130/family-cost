@@ -26,7 +26,7 @@ struct SpendingDashboard: View {
     private var parts: [CostPart] {
         Dictionary(grouping:rows,by:\.costCategory).compactMap { key, records -> CostPart? in
             let value = records.reduce(0) { $0 + $1.netCost }
-            return value > 0 ? CostPart(id:key,amount:value) : nil
+            return value != 0 ? CostPart(id:key,amount:value) : nil
         }.sorted { $0.amount == $1.amount ? $0.id < $1.id : $0.amount > $1.amount }
     }
     private var yearMonth: DateInterval { calendar.dateInterval(of:.month,for:date) ?? DateInterval(start:date,duration:86400) }
@@ -38,7 +38,20 @@ struct SpendingDashboard: View {
     var body: some View {
         let _ = revision
         let list = parts
-        if !list.isEmpty { breakdown(list) }
+        let spending = list.filter { $0.amount > 0 }
+        let refunds = list.filter { $0.amount < 0 }
+        if !spending.isEmpty { breakdown(spending) }
+        if !refunds.isEmpty {
+            Section {
+                ForEach(refunds) { item in
+                    NavigationLink(value:BillBreakdown.category(item.id)) {
+                        LabeledContent(item.title, value:money(-item.amount)).monospacedDigit()
+                    }
+                }
+            } header: { Text("分类净退款") } footer: {
+                Text("净退款已从总支出扣除，不计入支出占比。")
+            }
+        }
         if limit > 0 || !rows.isEmpty || scope != .all {
             Section {
                 if limit > 0 {
@@ -216,7 +229,7 @@ private struct Ranking: View {
         let bills = Dictionary(grouping:rows.filter { $0.netCost != 0 },by:\.merchant)
         let sums = bills.mapValues { $0.reduce(0) { $0 + $1.netCost } }
         let keys = sums.keys.filter { sums[$0,default:0] > 0 }.sorted { sums[$0,default:0] > sums[$1,default:0] }
-        DisclosureGroup("按商户查看") {
+        DisclosureGroup("商户净支出前十") {
             ForEach(Array(keys.prefix(10)),id:\.self) { name in
                 NavigationLink(value:BillBreakdown.merchant(name)) {
                     LabeledContent(name,value:MoneyFormat.yuan(fromCents:sums[name] ?? 0))

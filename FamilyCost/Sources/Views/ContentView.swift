@@ -41,7 +41,18 @@ struct LedgerWidth: ViewModifier {
     }
 }
 
+private struct EntrySizing: PresentationSizing {
+    let wide: Bool
+
+    func proposedSize(for root: PresentationSizingRoot, context: PresentationSizingContext) -> ProposedViewSize {
+        if wide { return ProposedViewSize(width:840, height:610) }
+        return PagePresentationSizing.page.proposedSize(for:root,context:context)
+    }
+}
+
 struct ContentView: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSize
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var viewModel: AppViewModel
     @Namespace private var tabNS
@@ -86,10 +97,15 @@ struct ContentView: View {
                 }
                 floatingTabBar
             }
-            .animation(.snappy,value:viewModel.entryNotice?.id)
+            .animation(reduceMotion ? nil : .snappy,value:viewModel.entryNotice?.id)
             .frame(maxWidth:570)
             .padding(.horizontal, 14)
+            .padding(.top, 8)
             .padding(.bottom, 4)
+            .frame(maxWidth:.infinity)
+            .background {
+                Color(.systemGroupedBackground).ignoresSafeArea(edges:.bottom)
+            }
         }
         .environment(\.appTabSelection, $selectedTab)
 #if targetEnvironment(simulator) && FAMILY_TESTFLIGHT
@@ -125,7 +141,9 @@ struct ContentView: View {
                     initialScope: viewModel.scope,
                     preset: request.mode == "income" ? .income : .expense, spoken: request.text,
                     onSaved: { saveSuccessTick += 1 }
-                ).presentationSizing(.page).presentationDetents([.large]).presentationDragIndicator(.visible).presentationCornerRadius(26)
+                )
+                .presentationSizing(EntrySizing(wide:horizontalSize == .regular && !typeSize.isAccessibilitySize))
+                .presentationDragIndicator(.visible).presentationCornerRadius(26)
             }
         }
         .environment(\.ledgerAccent,accentColor)

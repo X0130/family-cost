@@ -356,7 +356,7 @@ struct LedgerHomeView: View {
                             HStack(spacing:4) {
                                 Text(net == 0 ? "\(items.count) 笔" : "净支出 " + money(net)).monospacedDigit()
                                 Image(systemName:"chevron.right").font(.caption2)
-                            }.foregroundStyle(.secondary)
+                            }.foregroundStyle(Color(uiColor:.secondaryLabel))
                         }.frame(minHeight:44).contentShape(Rectangle())
                     }.buttonStyle(.plain).disabled(selecting).accessibilityHint("查看当天明细").textCase(nil)
                 }

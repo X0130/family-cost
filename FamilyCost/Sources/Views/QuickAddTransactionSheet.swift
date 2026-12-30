@@ -466,7 +466,7 @@ struct QuickAddTransactionSheet: View {
                 Label("已存模板", systemImage: "checkmark").font(.subheadline).foregroundStyle(.secondary)
             }
             if padOpen {
-                CashPad(text:$amountString,enabled:canSave,again:{ commitSave(again:true) },save:{ commitSave(again:false) })
+                CashPad(text:$amountString,enabled:canSave,again:{ commitSave(again:true) },roomy:sidePad,save:{ commitSave(again:false) })
             } else {
                 HStack(spacing: 8) {
                     Button { withAnimation(.snappy) { padOpen = true } } label: {
@@ -846,10 +846,10 @@ struct QuickAddTransactionSheet: View {
                 }
             }
             .disabled(automatic != nil)
-            .safeAreaInset(edge:.trailing,spacing:0) {
+            .safeAreaInset(edge:.trailing,alignment:.top,spacing:0) {
                 if sidePad && automatic == nil && !keyboard && !voice.active && padOpen {
-                    bottomPad.frame(width:310).clipShape(RoundedRectangle(cornerRadius:20))
-                        .padding(.trailing,16)
+                    bottomPad.frame(width:324).clipShape(RoundedRectangle(cornerRadius:20))
+                        .padding(.trailing,16).padding(.top,44)
                 }
             }
             .safeAreaInset(edge:.bottom,spacing:0) {

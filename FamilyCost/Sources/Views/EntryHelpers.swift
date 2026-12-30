@@ -99,7 +99,7 @@ struct EntryCategoryShortcut: View {
                 }
                 Text(item.name)
                     .font(.caption.weight(selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? Color.primary : Color.secondary)
+                    .foregroundStyle(selected ? Color.primary : Color.primary.opacity(0.78))
                     .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
                     .minimumScaleFactor(0.7).multilineTextAlignment(.center)
             }

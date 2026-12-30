@@ -44,7 +44,7 @@ def previews(phone, db, label):
                         (f"ac{i}", name, "debit" if i == 1 else "wallet", amount, now))
         for i, (merchant, category, amount) in enumerate([
                 ("街角面包店", "dining", 1850), ("地铁", "transport", 400),
-                ("菜市场", "shopping", 5680), ("工资", "salary", 576000)]):
+                ("菜市场", "groceries", 5680), ("工资", "salary", 576000)]):
             key = f"sample-{i}"
             con.execute("""INSERT INTO transactions
               (id,ledger_id,account_id,type,amount_cents,category_id,merchant,occurred_at,
@@ -59,8 +59,15 @@ def previews(phone, db, label):
         sim("ui", phone, "appearance", style)
         for screen in ("bills", "accounts", "stats", "entry"):
             sim("launch", phone, BUNDLE, "-FCPreview", screen, "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN")
-            time.sleep(4)
-            sim("io", phone, "screenshot", str(dest / f"{label}-{style}-{screen}.png"))
+            # A cold Charts launch can still show the black launch screen after four seconds.
+            image = dest / f"{label}-{style}-{screen}.png"
+            for _ in range(3):
+                time.sleep(5)
+                sim("io", phone, "screenshot", str(image))
+                if image.stat().st_size > 70000:
+                    break
+                image.unlink()
+            require(image.exists(), "Simulator preview did not render: " + screen)
             sim("terminate", phone, BUNDLE)
 
 

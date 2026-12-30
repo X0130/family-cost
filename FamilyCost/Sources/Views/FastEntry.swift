@@ -50,6 +50,7 @@ struct CashPad: View {
     @Binding var text: String
     let enabled: Bool
     var again: (() -> Void)?
+    var roomy = false
     let save: () -> Void
     @State private var tick = 0
     @Environment(\.verticalSizeClass) private var verticalSize
@@ -64,7 +65,7 @@ struct CashPad: View {
                     Text(key).font(key.count > 2 ? .subheadline.weight(.semibold) : key.count > 1 ? .headline : .title2.weight(.medium))
                         .lineLimit(key == "再记一笔" ? 2 : 1).minimumScaleFactor(0.72)
                         .multilineTextAlignment(.center)
-                        .frame(maxWidth:.infinity,minHeight:gap == 4 ? 44 : 48)
+                        .frame(maxWidth:.infinity,minHeight:gap == 4 ? 44 : (roomy ? 64 : 48))
                 }.buttonStyle(CashKeyStyle(kind: keyKind(key))).disabled(action && !enabled)
                 .buttonRepeatBehavior(key == "⌫" ? .enabled : .disabled)
                 .accessibilityLabel(key == "⌫" ? "退格" : key)

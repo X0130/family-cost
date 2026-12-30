@@ -111,7 +111,7 @@ struct StatsView: View {
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 3, trailing: 0))
 
-                if period != .month && renderedRange != rangeID {
+                if period != .month && (renderedRange != rangeID || failedRange == rangeID) {
                     if failedRange == rangeID {
                         Button("重新加载统计") { retry += 1 }
                     } else {
@@ -139,7 +139,7 @@ struct StatsView: View {
                     }
                     }
                     NavigationLink { eventList } label: {
-                        Label("专项消费", systemImage: "tag")
+                        Label("专项消费 · 全部时间", systemImage: "tag")
                     }
                 }
             }
@@ -437,7 +437,8 @@ struct StatsView: View {
         let monthly = period == .month
         let key = rangeID
         failedRange = nil
-        if renderedRange != rangeID {
+        if renderedRange != rangeID || !monthly {
+            renderedRange = ""
             selected = nil
             records = []
             trend = []
@@ -548,7 +549,7 @@ struct StatsView: View {
                     Text("月均 \(money(viewModel.monthlyFixedCostCents))").font(.subheadline.monospacedDigit())
                 }
             } footer: {
-                Text("每项只在一台手机开启自动入账。打开应用时补记到期账单，不关联账户，也不发起付款。")
+                Text("每项只在一台设备开启自动入账。启动或回到前台时补记到期账单，不关联账户，也不发起付款。")
             }
 
         }
@@ -573,7 +574,7 @@ struct StatsView: View {
                 LabeledContent("\(item.tag) · \(item.count) 笔", value: money(item.totalExpenseCents))
             }
         }
-        .navigationTitle(viewModel.scope.rawValue + " · 专项消费")
+        .navigationTitle("专项消费 · 全部时间")
     }
 }
 
