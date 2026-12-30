@@ -45,9 +45,13 @@ struct YieldHistory: Codable, Equatable {
 
 struct ReturnChart: View {
     let history: YieldHistory
+    let currency: PortfolioCurrency
     @State private var days = 7
     var body: some View {
-        let points = history.series(days)
+        let points = history.series(days).compactMap { point -> YieldHistory.Sample? in
+            guard let converted = currency.fromYuan(Decimal(point.sum)) else { return nil }
+            return YieldHistory.Sample(date:point.date,sum:NSDecimalNumber(decimal:converted).doubleValue,percent:point.percent)
+        }
         Picker("收益区间",selection:$days) {
             Text("日").tag(1)
             Text("周").tag(7)
@@ -55,7 +59,7 @@ struct ReturnChart: View {
             Text("年").tag(365)
         }.pickerStyle(.segmented)
         if let last = points.last {
-            LabeledContent("区间累计盈亏",value:String(format:"%+.2f 元",last.sum))
+            LabeledContent("区间累计盈亏",value:String(format:"%+.2f",last.sum) + " " + currency.code)
             if let rate = last.percent, rate.isFinite { LabeledContent("估算收益率",value:String(format:"%+.2f%%",rate)) }
             Chart {
                 RuleMark(y:.value("基准",0)).foregroundStyle(.secondary.opacity(0.25))

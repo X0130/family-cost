@@ -365,6 +365,7 @@ struct LedgerHomeView: View {
         .listStyle(.insetGrouped)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.23), value: rows.first?.id)
         .listSectionSpacing(12)
+        .modifier(LedgerWidth())
         .contentMargins(.top, 8, for: .scrollContent)
         .refreshable { await viewModel.refreshFromCloud() }
     }

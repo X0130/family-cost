@@ -23,6 +23,10 @@ enum WalletPrefs {
 
 extension Account {
     var brand: (color: Color, symbol: String) {
+        let standard = automaticBrand
+        return (WalletColor.selected(id) ?? standard.color,standard.symbol)
+    }
+    private var automaticBrand: (color: Color, symbol: String) {
         if isAlipayPocket { return (Color(red:0.03,green:0.43,blue:0.81),"bag.fill") }
         if name.contains("微信") { return (Color(red: 0.02, green: 0.44, blue: 0.24),"message.fill") }
         if name.contains("支付宝") { return (Color(red: 0, green: 0.35, blue: 0.75),"wallet.bifold.fill") }

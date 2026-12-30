@@ -5,8 +5,8 @@ struct InvestmentPicker: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let count = typeSize.isAccessibilitySize ? 1 : (typeSize >= .xxLarge ? 2 : 3)
-        LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:8),count:count),spacing:8) {
+        let width:CGFloat = typeSize.isAccessibilitySize ? 180 : (typeSize >= .xxLarge ? 124 : 79)
+        LazyVGrid(columns:[GridItem(.adaptive(minimum:width),spacing:8)],spacing:8) {
             ForEach(InvestmentKind.allCases,id:\.self) { kind in
                 let selected = selection == kind
                 Button { selection = kind } label: {
@@ -52,6 +52,7 @@ struct InvestmentIcon: View {
         case .ethereum: return .indigo
         case .bnb: return Color(red:0.93,green:0.69,blue:0.03)
         case .usdt: return Color(red:0.04,green:0.59,blue:0.52)
+        case .opg: return Color(red:0.04,green:0.3,blue:0.4)
         case .other: return .teal
         }
     }
@@ -61,6 +62,7 @@ struct InvestmentIcon: View {
             switch kind {
             case .gold: Image(systemName:"square.stack.3d.up.fill")
             case .bitcoin: Image(systemName:"bitcoinsign")
+            case .opg: Image(systemName:"atom")
             case .other: Image(systemName:"chart.bar.fill")
             case .ethereum, .bnb, .usdt:
                 CoinGlyph(kind:kind).frame(width:size,height:size)

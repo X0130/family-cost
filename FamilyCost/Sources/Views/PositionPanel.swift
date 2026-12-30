@@ -12,9 +12,20 @@ struct PositionPanel: View {
     @State private var days = 7
     @State private var saving = false
     @State private var error = ""
+    @AppStorage("portfolio.display.usd") private var usd = false
+    @State private var shared: Bool
+    @State private var confirmMove = false
+    init(row:LedgerHolding,quotes:WalletQuotes) {
+        self.row = row
+        self.quotes = quotes
+        _shared = State(initialValue:row.shared)
+    }
+    private var moving:Bool { shared != row.shared }
+    private var currency:PortfolioCurrency { PortfolioCurrency(usd:usd,book:quotes.book) }
     private var item:Holding { row.item }
     private var next:String? { MarketMath.adjusted(item.units,delta:delta,adding:adding) }
     private var revised:Holding? {
+        if moving && delta.isEmpty && newCost.isEmpty { return item }
         guard let next else { return nil }
         var copy = item
         copy.units = next
@@ -29,9 +40,10 @@ struct PositionPanel: View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent(row.shared ? "家庭持仓" : "我的持仓",value:item.units + " " + item.kind.unit)
-                    if let amount = item.value(quotes.book) {
-                        LabeledContent("当前市值",value:MoneyFormat.yuan(fromCents:amount))
+                    PositionOwner(shared:$shared)
+                    LabeledContent("持仓数量",value:item.units + " " + item.kind.unit)
+                    if let amount = currency.value(item) {
+                        LabeledContent("当前市值 · " + currency.code,value:currency.display(amount))
                     }
                     Picker("操作",selection:$adding) {
                         Text("增持").tag(true)
@@ -53,10 +65,10 @@ struct PositionPanel: View {
                     }
                     if !error.isEmpty { Text(error).foregroundStyle(.red) }
                 } footer: {
-                    Text((row.shared ? "家庭成员可见。" : "仅保存在本机。") + "只调整估值，不自动扣款或记入收支。")
+                    Text((shared ? "家庭成员可见。" : "仅保存在本机。") + "只切换账本时，数量留空即可。")
                 }
-                Section("收益走势 · 估算") { ReturnChart(history:quotes.yields[row.markKey] ?? YieldHistory()) }
-                Section { DisclosureGroup("人民币单价 · 本机采样") { trend } }
+                Section("收益走势 · 估算") { ReturnChart(history:quotes.yields[row.markKey] ?? YieldHistory(),currency:currency) }
+                Section { DisclosureGroup(currency.code + " 单价 · 本机采样") { trend } }
                 Section {
                     ForEach(Array((item.movements ?? []).enumerated()),id:\.offset) { _,event in
                         VStack(alignment:.leading,spacing:4) {
@@ -76,13 +88,8 @@ struct PositionPanel: View {
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("关闭") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
-                    Button(adding ? "确认增持" : "确认减持") {
-                        guard let revised, !saving else { return }
-                        saving = true
-                        do {
-                            try model.changePosition(revised,shared:row.shared,original:item)
-                            dismiss()
-                        } catch { self.error = error.localizedDescription; saving = false }
+                    Button(moving ? "保存" : adding ? "确认增持" : "确认减持") {
+                        if moving { confirmMove = true } else { save() }
                     }.disabled(revised == nil || saving)
                 }
                 ToolbarItemGroup(placement:.keyboard) {
@@ -91,7 +98,20 @@ struct PositionPanel: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            .confirmPositionMove($confirmMove,shared:shared,save:save)
         }
+    }
+
+    private func save() {
+        guard let revised, !saving else { return }
+        saving = true
+        do {
+            if moving {
+                let moved = try model.movePosition(revised,from:row)
+                quotes.didMove(row,to:moved)
+            } else { try model.changePosition(revised,shared:row.shared,original:item) }
+            dismiss()
+        } catch { self.error = error.localizedDescription; saving = false }
     }
 
     @ViewBuilder private var trend:some View {
@@ -100,12 +120,14 @@ struct PositionPanel: View {
             Text("近 7 天").tag(7)
             Text("近 30 天").tag(30)
         }.pickerStyle(.segmented)
-        if let first = samples.first, let last = samples.last, samples.count > 1, first.price > 0 {
+        if usd && quotes.book.fx?.valid != true {
+            Text("缺少换算汇率").foregroundStyle(.secondary)
+        } else if let first = samples.first, let last = samples.last, samples.count > 1, first.price > 0 {
             let rate = NSDecimalNumber(decimal:(last.price-first.price)/first.price).doubleValue * 100
             LabeledContent(first.date.formatted(.dateTime.month().day()) + " – " + last.date.formatted(.dateTime.month().day()),
                            value:String(format:"%+.2f%%",rate))
             Chart(samples,id:\.date) { point in
-                let value = NSDecimalNumber(decimal:point.price).doubleValue
+                let value = NSDecimalNumber(decimal:currency.fromYuan(point.price) ?? point.price).doubleValue
                 LineMark(x:.value("日期",point.date),y:.value("单价",value))
                 PointMark(x:.value("日期",point.date),y:.value("单价",value))
             }.chartYScale(domain:.automatic(includesZero:false)).frame(height:132)

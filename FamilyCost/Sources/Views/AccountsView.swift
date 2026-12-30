@@ -8,6 +8,9 @@ struct AccountsView: View {
         var id: String { rawValue }
     }
     @State private var newAccount: NewAccount?
+    @State private var editingAccount: Account?
+    @State private var deletingAccount: Account?
+    @AppStorage("wallet.tint.revision") private var tintRevision = 0
     @State private var compact = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     let active: Bool
@@ -53,20 +56,32 @@ struct AccountsView: View {
     @State private var showingAccount: Account?
     @State private var showAddGoal = false
     @State private var contributingGoal: SavingsGoal?
+    @State private var wide = false
+    @Environment(\.dynamicTypeSize) private var dynamicType
+
+    private var accountHeader: some View {
+        let columns = wide && dynamicType <= .xLarge
+        let layout = columns ? AnyLayout(HStackLayout(spacing:22)) : AnyLayout(VStackLayout(alignment:.leading,spacing:12))
+        return layout {
+            HStack(alignment:.top) {
+                balances
+                Spacer(minLength:0)
+                Button { hideAmounts.toggle() } label: {
+                    Image(systemName:hideAmounts ? "eye.slash" : "eye").frame(width:44,height:44)
+                }.buttonStyle(.borderless).accessibilityLabel(hideAmounts ? "显示金额" : "隐藏金额")
+            }.frame(maxWidth:.infinity)
+            Divider()
+            InvestmentLink(portfolio:portfolio,showing:$showingMarkets,quotes:quotes)
+                .frame(maxWidth:.infinity)
+        }.padding(.vertical,6).modifier(TabSwipeArea())
+    }
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    HStack(alignment:.top) {
-                        balances
-                        Spacer(minLength:0)
-                        Button { hideAmounts.toggle() } label: {
-                            Image(systemName:hideAmounts ? "eye.slash" : "eye").frame(width:44,height:44)
-                        }.buttonStyle(.borderless).accessibilityLabel(hideAmounts ? "显示金额" : "隐藏金额")
-                    }
+                    accountHeader
                     if !quotes.feedback.isEmpty { Text(quotes.feedback).font(.caption).foregroundStyle(.secondary) }
-                    InvestmentLink(portfolio:portfolio,showing:$showingMarkets,quotes:quotes)
                 }
                 if family { accountSection("家庭共享账户", summaries:viewModel.sharedAccounts) }
                 if personal { accountSection("我的账户", summaries:viewModel.privateAccounts) }
@@ -78,13 +93,15 @@ struct AccountsView: View {
                     DisclosureGroup("已归档账户") {
                         ForEach(archived) { summary in
                             HStack {
-                                Text(summary.account.name)
+                                Label(summary.account.name,systemImage:summary.account.brand.symbol)
+                                    .foregroundStyle(summary.account.brand.color)
                                 Spacer()
                                 Button("恢复") {
                                     WalletPrefs.setArchived(false, id: summary.id)
                                     viewModel.reload()
                                 }.buttonStyle(.bordered)
                             }
+                            .accountActions(summary.account,edit:$editingAccount,remove:$deletingAccount)
                         }
                     }
                 }
@@ -156,8 +173,9 @@ struct AccountsView: View {
                     }
             }
             .listSectionSpacing(14)
+            .modifier(LedgerWidth())
+            .onGeometryChange(for:Bool.self) { $0.size.width >= 790 } action: { wide = $0 }
             .contentMargins(.bottom,96,for:.scrollContent)
-            .modifier(TabSwipeArea())
             .navigationTitle(viewModel.scope == .all ? "全部账户" : viewModel.scope == .family ? "家庭账户" : "我的账户")
             .navigationBarTitleDisplayMode(.inline)
             .ledgerAlert(viewModel)
@@ -193,6 +211,13 @@ struct AccountsView: View {
             .navigationDestination(isPresented:$showingMarkets) { InvestmentPage(quotes:quotes) }
             .sheet(item:$newAccount) { preset in
                 AddAccountSheet(scope:viewModel.scope == .personal ? .private : .shared,pocket:preset == .pocket)
+            }
+            .sheet(item:$editingAccount) { account in EditAccountSheet(account:account) }
+            .confirmationDialog(deletingAccount?.deletePrompt ?? "删除账户？",
+                isPresented:Binding(get:{ deletingAccount != nil },set:{ if !$0 { deletingAccount = nil } }),
+                titleVisibility:.visible,presenting:deletingAccount) { account in
+                Button("删除账户",role:.destructive) { viewModel.deleteAccount(account) }
+                Button("取消",role:.cancel) {}
             }
             .navigationDestination(item: $showingAccount) { acc in
                 if reduced { AccountDetails(accountID:acc.id) }
@@ -234,6 +259,7 @@ struct AccountsView: View {
                         stackCard(item,rows:summaries)
                     } else {
                         AccountRow(summary:item,compact:compact,hideAmounts:hideAmounts)
+                            .id(tintRevision)
                             .frame(maxWidth:.infinity).contentShape(Rectangle())
                     }
                 }
@@ -245,7 +271,8 @@ struct AccountsView: View {
                 .listRowInsets(compact ? EdgeInsets(top:14,leading:16,bottom:14,trailing:16)
                     : folded ? EdgeInsets() : EdgeInsets(top:4,leading:0,bottom:4,trailing:0))
                 .listRowSeparator(.hidden)
-                .accessibilityHint("轻点查看，长按拖动排序")
+                .accessibilityHint("轻点查看，左滑编辑或删除，长按拖动排序")
+                .accountActions(item.account,edit:$editingAccount,remove:$deletingAccount)
             }
             .onMove { from, to in
                 WalletPrefs.order(summaries,source:from,destination:to)
@@ -295,6 +322,21 @@ struct AccountsView: View {
     }
 }
 
+private extension Account {
+    var deletePrompt: String {
+        "删除账户「" + name + "」？" + (scope == .shared ? "家人的共享账户列表也会更新。" : "") + "历史账单会保留。"
+    }
+}
+
+private extension View {
+    func accountActions(_ account:Account,edit:Binding<Account?>,remove:Binding<Account?>) -> some View {
+        swipeActions(edge:.trailing,allowsFullSwipe:false) {
+            Button(role:.destructive) { remove.wrappedValue = account } label: { Label("删除",systemImage:"trash") }
+            Button { edit.wrappedValue = account } label: { Label("编辑",systemImage:"pencil") }.tint(.teal)
+        }
+    }
+}
+
 private struct AccountRow: View {
     let summary: AccountBalanceSummary
     let compact: Bool
@@ -305,7 +347,9 @@ private struct AccountRow: View {
         let amount = MoneyFormat.display(summary.currentBalanceCents, hidden: hideAmounts)
         if compact {
             HStack {
-                Label(account.name, systemImage: account.brand.symbol)
+                Label { Text(account.name) } icon: {
+                    Image(systemName:account.brand.symbol).foregroundStyle(account.brand.color)
+                }
                 Spacer()
                 Text(amount).font(.headline.monospacedDigit())
                 Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
@@ -336,6 +380,7 @@ private struct AccountDetails: View {
     let accountID: String
     @State private var transactions: [TransactionRecord] = []
     @State private var edit = false
+    @AppStorage("wallet.tint.revision") private var tintRevision = 0
     @State private var archive = false
     @State private var selection: String?
     @State private var detail: TransactionRecord?
@@ -364,6 +409,7 @@ private struct AccountDetails: View {
             if let summary {
                 Section {
                     AccountRow(summary: summary, compact: false, hideAmounts: hidden)
+                        .id(tintRevision)
                         .listRowInsets(EdgeInsets())
                     let month = transactions.filter { Calendar.current.isDate($0.occurredDate, equalTo: Date(), toGranularity: .month) }
                     let amounts = month.map(delta)
@@ -413,6 +459,7 @@ private struct AccountDetails: View {
                 dismiss()
             }
         }
+        .modifier(LedgerWidth())
         .navigationTitle("账户详情")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -506,10 +553,19 @@ private struct AddAccountSheet: View {
     }
     @State private var initialText = ""
     @State private var keywordsText = ""
+    @State private var tint = ""
 
     var body: some View {
         NavigationStack {
             Form {
+                if choice != .pocket {
+                    Button {
+                        choice = .pocket
+                        if name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { name = Account.pocketName }
+                    } label: {
+                        Label("支付宝小荷包",systemImage:"bag.fill").foregroundStyle(.blue)
+                    }.accessibilityHint("使用小荷包预设")
+                }
                 TextField("账户名称", text: $name)
                 if viewModel.scope == .all {
                 Picker("可见范围", selection: $scope) {
@@ -526,6 +582,7 @@ private struct AddAccountSheet: View {
                 } else {
                     TextField("自动识别关键词（逗号分隔，如 8821,小荷包）", text: $keywordsText)
                 }
+                WalletColorPicker(selection:$tint)
             }
             .navigationTitle(choice == .pocket ? "添加支付宝小荷包" : "新增账户")
             .ledgerAlert(viewModel)
@@ -546,14 +603,14 @@ private struct AddAccountSheet: View {
                             viewModel.problem = "此账本已有同名账户，请检查已归档账户或更换名称。"
                             return
                         }
-                        viewModel.addAccount(
+                        guard let id = viewModel.addAccount(
                             name: title,
                             scope: scope,
                             type: choice.storedType(scope),
                             initialYuan: initial,
                             keywordsCSV: choice == .pocket ? Account.pocketKeyword : keywordsText
-                        )
-                        guard viewModel.problem == nil else { return }
+                        ) else { return }
+                        WalletColor.save(tint,for:id)
                         dismiss()
                     }
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -666,6 +723,7 @@ private struct EditAccountSheet: View {
     @State private var initialText = ""
     @State private var keywordsText = ""
     @State private var confirmDelete = false
+    @State private var tint = ""
 
     var body: some View {
         NavigationStack {
@@ -688,6 +746,7 @@ private struct EditAccountSheet: View {
                         TextField("自动识别关键词（如 4 位尾号）", text: $keywordsText)
                     }
                 }
+                WalletColorPicker(selection:$tint)
 
                 Section {
                     Button(role: .destructive) {
@@ -698,7 +757,7 @@ private struct EditAccountSheet: View {
                     }
                 }
             }
-            .confirmationDialog("删除账户「\(account.name)」？历史账单记录不会被删除。", isPresented: $confirmDelete, titleVisibility: .visible) {
+            .confirmationDialog(account.deletePrompt, isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("删除账户", role: .destructive) {
                     if viewModel.deleteAccount(account) {
                         dismiss()
@@ -719,6 +778,14 @@ private struct EditAccountSheet: View {
                             viewModel.problem = "请填写有效的期初余额，最多两位小数"
                             return
                         }
+                        let sameType = choice == (account.isAlipayPocket ? .pocket : .standard(account.type))
+                        if name == account.name && scope == account.scope && sameType &&
+                            initial == Double(account.initialBalanceCents) / 100.0 &&
+                            (account.isAlipayPocket || keywordsText == account.matchKeywords.joined(separator:",")) {
+                            WalletColor.save(tint,for:account.id)
+                            dismiss()
+                            return
+                        }
                         if viewModel.updateAccount(
                             account,
                             name: name,
@@ -727,6 +794,7 @@ private struct EditAccountSheet: View {
                             initialYuan: initial,
                             keywordsCSV: choice == .pocket && !account.isAlipayPocket ? Account.pocketKeyword : keywordsText
                         ) {
+                            WalletColor.save(tint,for:account.id)
                             dismiss()
                         }
                     }
@@ -735,6 +803,7 @@ private struct EditAccountSheet: View {
             }
             .onAppear {
                 name = account.name
+                tint = WalletColor.preference(account.id)
                 scope = account.scope
                 choice = account.isAlipayPocket ? .pocket : .standard(account.type)
                 initialText = String(format: "%.2f", Double(account.initialBalanceCents) / 100.0)

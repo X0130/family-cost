@@ -3,14 +3,15 @@ import Foundation
 @main
 struct PortfolioSelfVerify {
     static func main() throws {
-        precondition(InvestmentKind.quoted.map(\.rawValue) == ["XAU","BTC","ETH","BNB","USDT"])
+        precondition(InvestmentKind.quoted.map(\.rawValue) == ["XAU","BTC","ETH","BNB","USDT","OPG"])
         precondition(InvestmentKind.coins.allSatisfy { $0.unit == "枚" })
         precondition(InvestmentKind.gold.unit == "克" && InvestmentKind.other.unit == "份")
         let json = """
         {"bitcoin":{"usd":50000,"last_updated_at":1700000000},
          "ethereum":{"usd":2500,"last_updated_at":1700000000},
          "binancecoin":{"usd":420.50,"last_updated_at":1700000000},
-         "tether":{"usd":0.9992,"last_updated_at":1700000000}}
+         "tether":{"usd":0.9992,"last_updated_at":1700000000},
+         "opengradient":{"usd":0.135,"last_updated_at":1700000000}}
         """
         let decoder = JSONDecoder()
         let batch = try decoder.decode([String:MarketFeed.CoinPrice].self,from:Data(json.utf8))
@@ -18,7 +19,7 @@ struct PortfolioSelfVerify {
         var book = PriceBook(fx:ReferenceFX(date:"2023-11-14",base:"USD",quote:"CNY",rate:7))
         let expected: [InvestmentKind:(String,Int)] = [
             .bitcoin:("0.12345678",4320987), .ethereum:("0.5",875000),
-            .bnb:("0.4",117740), .usdt:("25",17486)
+            .bnb:("0.4",117740), .usdt:("25",17486), .opg:("10",945)
         ]
         var rows = [Holding]()
         for kind in InvestmentKind.coins {
@@ -36,7 +37,18 @@ struct PortfolioSelfVerify {
             precondition(personal.markKey != shared.markKey && shared.markKey.hasSuffix("_"+kind.rawValue))
             rows.append(holding)
         }
-        precondition(book.total(rows) == 5331213)
+        precondition(book.total(rows) == 5332158)
+        let usd = PortfolioCurrency(usd:true,book:book)
+        precondition(usd.value(rows[0]) == 617284)
+        precondition(usd.value(rows[4]) == 135)
+        precondition(usd.gain(-700) == "-$1.00")
+        precondition(usd.value(Holding(kind:.other,name:"Private",units:"3",basis:"10",manual:"7")) == 300)
+        precondition(PortfolioCurrency(usd:false,book:book).total(rows) == book.total(rows))
+        var noFX = book
+        noFX.fx = nil
+        precondition(PortfolioCurrency(usd:true,book:noFX).value(rows[1]) == 125000)
+        precondition(PortfolioCurrency(usd:true,book:noFX).gain(700) == "—")
+        try verifyHoldingImport(rows)
         let encoded = try JSONEncoder().encode(rows)
         let restored = try decoder.decode([Holding].self,from:encoded)
         precondition(restored == rows)
@@ -59,6 +71,6 @@ struct PortfolioSelfVerify {
         precondition(book.price(.usdt) == Decimal(string:"6.99272"))
         book.ticks["BNB"] = nil
         precondition(book.total(rows) == nil && HoldingTotals(rows.map { $0.value(book) }).missing)
-        print("PASS: BTC ETH BNB USDT conversion, precision, quote fallback, cache, scope keys and legacy holdings")
+        print("PASS: BTC ETH BNB USDT OPG, USD display, CNY valuation, quote fallback, cache and legacy holdings")
     }
 }

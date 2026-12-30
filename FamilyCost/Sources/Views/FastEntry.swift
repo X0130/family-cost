@@ -31,7 +31,9 @@ struct CashPad: View {
     var again: (() -> Void)?
     let save: () -> Void
     @State private var tick = 0
-    private var gap:CGFloat { UIScreen.main.bounds.height <= 700 ? 4 : 7 }
+    @Environment(\.verticalSizeClass) private var verticalSize
+    @Environment(\.horizontalSizeClass) private var horizontalSize
+    private var gap:CGFloat { verticalSize == .compact || horizontalSize == .compact && UIScreen.main.bounds.height <= 700 ? 4 : 7 }
     private var keys: [String] { ["7","8","9","⌫","4","5","6","+","1","2","3","−",".","0",again == nil ? "清空" : "再记一笔","完成"] }
     var body: some View {
         LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:gap),count:4),spacing:gap) {

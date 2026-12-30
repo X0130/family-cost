@@ -43,7 +43,7 @@ enum MarketFeed {
         switch kind {
         case .gold, .bitcoin, .ethereum:
             return try? await PriceBook.fetch("https://api.gold-api.com/price/" + kind.rawValue,as:MarketTick.self)
-        case .bnb, .usdt:
+        case .bnb, .usdt, .opg:
             let url = "https://api.exchange.coinbase.com/products/" + kind.rawValue + "-USD/ticker"
             let trade = try? await PriceBook.fetch(url,as:CoinbaseTrade.self)
             return trade?.tick(for:kind)

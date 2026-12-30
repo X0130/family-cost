@@ -45,33 +45,77 @@ struct PortfolioRows {
     }
 }
 
+// Both existing stores keep their format. The local journal lets us finish the
+// UserDefaults write if the app is interrupted immediately after a SQLite commit.
+struct PendingHoldingMove: Codable {
+    static let key = "fc_pending_position_move"
+    static let localKey = "fc15_holdings"
+    let before, after: Data
+    let familyID: String
+    let removed: Bool
+
+    static func recover() throws {
+        let defaults = UserDefaults.standard
+        guard let data = defaults.data(forKey:key) else { return }
+        let move = try JSONDecoder().decode(Self.self,from:data)
+        let current = defaults.data(forKey:localKey) ?? Data()
+        if current != move.after, try DatabaseManager.shared.hasPositionRecord(id:move.familyID,removed:move.removed) {
+            guard current == move.before else { throw LedgerError("持仓转移时本机数据有变化，已保留当前记录") }
+            defaults.set(move.after,forKey:localKey)
+        }
+        defaults.removeObject(forKey:key)
+    }
+}
+
 @MainActor
 extension AppViewModel {
     func changePosition(_ input:Holding, shared:Bool, original:Holding?, remove:Bool = false) throws {
-        var item = input
-        if !remove, original?.units != item.units || original?.kind != item.kind {
-            let previous = original?.kind == item.kind ? original?.units ?? "" : ""
-            let event = PositionChange(time:Int64(Date().timeIntervalSince1970),before:previous,after:item.units,kind:item.kind)
-            item.movements = Array(([event] + (original?.movements ?? [])).prefix(24))
-        }
-        guard scope.matches(family:shared), item.valid else { throw LedgerError("请核对账本、数量和总成本") }
+        try applyPositions([HoldingEdit(item:input,original:original,remove:remove)],shared:shared)
+    }
+
+    func applyPositions(_ edits:[HoldingEdit],shared:Bool,expected:[Holding]? = nil) throws {
+        try PendingHoldingMove.recover()
+        guard !edits.isEmpty, scope.matches(family:shared) else { throw LedgerError("请核对当前账本") }
         if shared {
-            try DatabaseManager.shared.changeSharedPosition(item,original:original,remove:remove)
+            try DatabaseManager.shared.changeSharedPositions(edits,expected:expected)
             reload()
             triggerRemoteSync(reason:"家庭理财持仓")
         } else {
-            let key = "fc15_holdings"
-            guard var items = PortfolioRows.local(UserDefaults.standard.data(forKey:key) ?? Data()) else {
+            let defaults = UserDefaults.standard
+            let key = PendingHoldingMove.localKey
+            guard let items = PortfolioRows.local(defaults.data(forKey:key) ?? Data()) else {
                 throw LedgerError("本机持仓读取失败，已保留原数据")
             }
-            let index = items.firstIndex { $0.id == item.id }
-            guard index.map({ items[$0] }) == original, !remove || index != nil else {
-                throw LedgerError("持仓已更新，请重新打开")
-            }
-            if let index {
-                if remove { items.remove(at:index) } else { items[index] = item }
-            } else { items.append(item) }
-            UserDefaults.standard.set(try JSONEncoder().encode(items),forKey:key)
+            if let expected, items != expected { throw LedgerError("本机持仓已更新，请重新识别后核对") }
+            let next = try HoldingEdit.apply(edits,to:items)
+            defaults.set(try JSONEncoder().encode(next),forKey:key)
         }
+        WidgetSnapshot.refresh(scope:scope)
+    }
+
+    func movePosition(_ input:Holding,from source:LedgerHolding) throws -> LedgerHolding {
+        let defaults = UserDefaults.standard
+        guard scope.matches(family:source.shared), !defaults.bool(forKey:"fc15_localOnly") else {
+            throw LedgerError("请确认当前账本和家庭共享设置")
+        }
+        try PendingHoldingMove.recover()
+        let before = defaults.data(forKey:PendingHoldingMove.localKey) ?? Data()
+        guard let items = PortfolioRows.local(before) else { throw LedgerError("本机持仓读取失败，已保留原数据") }
+        let (local,family) = try HoldingEdit.move(input,from:source)
+        let after = try JSONEncoder().encode(HoldingEdit.apply([local],to:items))
+        let familyRow = LedgerHolding(item:family.item,shared:true)
+        let pending = PendingHoldingMove(before:before,after:after,familyID:familyRow.id,removed:family.remove)
+        defaults.set(try JSONEncoder().encode(pending),forKey:PendingHoldingMove.key)
+        do { try DatabaseManager.shared.changeSharedPositions([family]) }
+        catch {
+            defaults.removeObject(forKey:PendingHoldingMove.key)
+            throw error
+        }
+        defaults.set(after,forKey:PendingHoldingMove.localKey)
+        defaults.removeObject(forKey:PendingHoldingMove.key)
+        reload()
+        WidgetSnapshot.refresh(scope:scope)
+        triggerRemoteSync(reason:"持仓切换账本")
+        return source.shared ? LedgerHolding(item:local.item,shared:false) : familyRow
     }
 }

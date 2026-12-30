@@ -31,13 +31,14 @@ def launch(phone):
     raise RuntimeError("App did not initialize an isolated local database")
 
 
-def verify(phone):
+def verify(phone, build=True):
     sim("boot", phone)
     derived = Path(os.environ["RUNNER_TEMP"]) / "fc-simulator"
-    subprocess.run(["xcodebuild", "-quiet", "build", "-scheme", "FamilyCostVerify",
-                    "-project", "FamilyCost.xcodeproj", "-configuration", "Release",
-                    "-destination", "id=" + phone, "-derivedDataPath", str(derived),
-                    "CODE_SIGNING_ALLOWED=NO"], check=True)
+    if build:
+        subprocess.run(["xcodebuild", "-quiet", "build", "-scheme", "FamilyCostVerify",
+                        "-project", "FamilyCost.xcodeproj", "-configuration", "Release",
+                        "-destination", "id=" + phone, "-derivedDataPath", str(derived),
+                        "CODE_SIGNING_ALLOWED=NO"], check=True)
     sim("bootstatus", phone, "-b")
     app = derived / "Build/Products/Release-iphonesimulator/FamilyCost.app"
     sim("install", phone, str(app))
@@ -68,11 +69,18 @@ if __name__ == "__main__":
     ios = [r for r in runtimes if r["isAvailable"] and r["name"].startswith("iOS ") and int(r["version"].split(".")[0]) >= 18]
     if ios:
         runtime = max(ios, key=lambda r: tuple(map(int, r["version"].split("."))))
-        udid = sim("create", "FamilyCostCleanInstall", "com.apple.CoreSimulator.SimDeviceType.iPhone-16", runtime["identifier"])
-        try:
-            verify(udid)
-        finally:
-            subprocess.run(["xcrun", "simctl", "shutdown", udid], check=False)
-            sim("delete", udid)
+        types = json.loads(sim("list", "devicetypes", "--json"))["devicetypes"]
+        supported = {d["identifier"] if isinstance(d, dict) else d for d in runtime.get("supportedDeviceTypes", [])}
+        pads = [t for t in types if t["name"].startswith("iPad") and (not supported or t["identifier"] in supported)]
+        require(pads, "iPad simulator unavailable")
+        pad = next((t for t in pads if "Air 11" in t["name"]), pads[0])
+        for label, device in [("iPhone", "com.apple.CoreSimulator.SimDeviceType.iPhone-16"), ("iPad", pad["identifier"])]:
+            udid = sim("create", "FamilyCostCleanInstall" + label, device, runtime["identifier"])
+            try:
+                verify(udid, build=label == "iPhone")
+                print(f"PASS: {label} clean launch and reinstall on {device}")
+            finally:
+                subprocess.run(["xcrun", "simctl", "shutdown", udid], check=False)
+                sim("delete", udid)
     else:
         print("::warning::No iOS 18+ simulator runtime. Archive checked, launch test unavailable.")

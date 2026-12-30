@@ -126,6 +126,9 @@ def verify(directory, build, mode):
     app = directory / "FamilyCost.xcarchive/Products/Applications/FamilyCost.app"
     widget = app / "PlugIns/FamilyWidgets.appex"
     main, ext = [plistlib.loads((item / "Info.plist").read_bytes()) for item in [app, widget]]
+    require(all(set(t.get("UIDeviceFamily", [])) == {1, 2} for t in [main, ext]), "Universal app and widget required")
+    expected = {"UIInterfaceOrientation" + suffix for suffix in ["Portrait", "PortraitUpsideDown", "LandscapeLeft", "LandscapeRight"]}
+    require(set(main.get("UISupportedInterfaceOrientations~ipad", [])) == expected, "iPad orientations missing")
     bundle = main["CFBundleIdentifier"]
     require(ext["CFBundleIdentifier"] == bundle + ".widgets", "Mismatched widget ID")
     require(main["CFBundleVersion"] == ext["CFBundleVersion"] == build, "Build numbers differ")

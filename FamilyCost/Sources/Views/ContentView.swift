@@ -30,6 +30,17 @@ struct TabSwipeArea: ViewModifier {
     }
 }
 
+struct LedgerWidth: ViewModifier {
+    @State private var margin: CGFloat = 0
+    func body(content: Content) -> some View {
+        content
+            .safeAreaPadding(.horizontal,margin)
+            .onGeometryChange(for:CGFloat.self) { geometry in
+                max(0,(geometry.size.width - 940) / 2)
+            } action: { margin = $0 }
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Namespace private var tabNS
@@ -63,6 +74,7 @@ struct ContentView: View {
                 .toolbar(.hidden, for: .tabBar)
                 .tag(AppTab.stats)
         }
+        .tabViewStyle(.tabBarOnly)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 6) {
                 if let notice = viewModel.entryNotice {
@@ -74,6 +86,7 @@ struct ContentView: View {
                 floatingTabBar
             }
             .animation(.snappy,value:viewModel.entryNotice?.id)
+            .frame(maxWidth:570)
             .padding(.horizontal, 14)
             .padding(.bottom, 4)
         }
@@ -101,7 +114,7 @@ struct ContentView: View {
                     initialScope: viewModel.scope,
                     preset: request.mode == "income" ? .income : .expense, spoken: request.text,
                     onSaved: { saveSuccessTick += 1 }
-                ).presentationDetents([.large]).presentationDragIndicator(.visible).presentationCornerRadius(26)
+                ).presentationSizing(.page).presentationDetents([.large]).presentationDragIndicator(.visible).presentationCornerRadius(26)
             }
         }
         .sensoryFeedback(.warning, trigger: viewModel.undoIDs) { _, next in !next.isEmpty }

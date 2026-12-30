@@ -151,6 +151,7 @@ struct QuickAddTransactionSheet: View {
 
     @State private var keyboard = false
     @State private var padOpen = true
+    @State private var sidePad = false
     @State private var batch: ParsedBatch?
     @State private var correction: VoiceCorrection?
     @State private var switchBook = false
@@ -808,10 +809,17 @@ struct QuickAddTransactionSheet: View {
                 }
             }
             .disabled(automatic != nil)
+            .safeAreaInset(edge:.trailing,spacing:0) {
+                if sidePad && automatic == nil && !keyboard && !voice.active && padOpen {
+                    bottomPad.frame(width:310).clipShape(RoundedRectangle(cornerRadius:20))
+                        .padding(.trailing,16)
+                }
+            }
             .safeAreaInset(edge:.bottom,spacing:0) {
                 if automatic != nil { autoBar }
-                else if !keyboard && !voice.active { bottomPad }
+                else if !keyboard && !voice.active && (!sidePad || !padOpen) { bottomPad }
             }
+            .onGeometryChange(for:Bool.self) { $0.size.width >= 714 } action: { sidePad = $0 }
     }
 
     private var entryPage: some View {

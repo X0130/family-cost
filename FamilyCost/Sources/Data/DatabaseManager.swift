@@ -869,19 +869,32 @@ final class DatabaseManager {
         }
     }
 
-    func changeSharedPosition(_ item:Holding, original:Holding?, remove:Bool) throws {
-        let key = LedgerHolding(item:item,shared:true).id
+    func hasPositionRecord(id:String,removed:Bool) throws -> Bool {
+        try dbPool.read { db in try SavingsGoal.fetchOne(db,key:id)?.isDeleted == removed }
+    }
+
+    func changeSharedPositions(_ edits:[HoldingEdit], expected:[Holding]? = nil) throws {
         try dbPool.write { db in
-            let current = try SavingsGoal.fetchOne(db,key:key)
-            guard current?.sharedPosition?.item == original,
-                  (current == nil) == (original == nil), !remove || original != nil else {
-                throw LedgerError("家人已修改或移除这笔持仓，请重新打开")
+            if let expected {
+                let rows = try SavingsGoal.filter(Column("is_deleted") == false).fetchAll(db).filter(\.isPosition)
+                let items = rows.compactMap { $0.sharedPosition?.item }
+                guard rows.count == items.count, items.count == expected.count, items.allSatisfy({ expected.contains($0) }) else {
+                    throw LedgerError("家庭持仓有更新，请重新识别后核对")
+                }
             }
-            let stamp = Int64(Date().timeIntervalSince1970 * 1000)
-            let prior = current?.updatedAt ?? 0
-            guard prior < Int64.max else { throw LedgerError("持仓时间异常") }
-            let row = try SavingsGoal.positionRow(item,removed:remove,revision:max(stamp,prior + 1))
-            try row.save(db)
+            for edit in edits {
+                let key = LedgerHolding(item:edit.item,shared:true).id
+                let current = try SavingsGoal.fetchOne(db,key:key)
+                guard (current == nil) == (edit.original == nil) else {
+                    throw LedgerError("家人已修改或移除这笔持仓，请重新打开")
+                }
+                let item = try edit.resolve(current:current?.sharedPosition?.item)
+                let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+                let prior = current?.updatedAt ?? 0
+                guard prior < Int64.max else { throw LedgerError("持仓时间异常") }
+                let row = try SavingsGoal.positionRow(item,removed:edit.remove,revision:max(stamp,prior + 1))
+                try row.save(db)
+            }
         }
     }
 

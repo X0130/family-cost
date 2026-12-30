@@ -80,6 +80,7 @@ final class AppViewModel: ObservableObject {
     private var toastDismissTask: Task<Void, Never>?
 
     init() {
+        do { try PendingHoldingMove.recover() } catch { problem = error.localizedDescription }
         if UserDefaults.standard.bool(forKey:"fc15_localOnly") { scope = .personal }
         else if let last = UserDefaults.standard.string(forKey:"fc15_active_ledger"), let saved = ViewScope(rawValue:last) { scope = saved }
         NotificationCenter.default.publisher(for: .familyCostDataDidChange)
@@ -653,8 +654,8 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func addAccount(name: String, scope: AccountScope, type: AccountType, initialYuan: Double, keywordsCSV: String) {
-        guard let initial = cents(initialYuan) else { return }
+    func addAccount(name: String, scope: AccountScope, type: AccountType, initialYuan: Double, keywordsCSV: String) -> String? {
+        guard let initial = cents(initialYuan) else { return nil }
         let keywords = keywordsCSV
             .split(whereSeparator: { $0 == "," || $0 == "，" || $0 == " " })
             .map(String.init)
@@ -673,11 +674,12 @@ final class AppViewModel: ObservableObject {
             isDeleted: false,
             updatedAt: now
         )
-        guard write({ try DatabaseManager.shared.saveAccount(account) }) else { return }
+        guard write({ try DatabaseManager.shared.saveAccount(account) }) else { return nil }
         if scope == .shared {
             triggerRemoteSync(reason: "新增共享账户")
         }
         reload()
+        return account.id
     }
 
     @discardableResult

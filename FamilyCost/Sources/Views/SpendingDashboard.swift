@@ -16,6 +16,8 @@ struct SpendingDashboard: View {
     @AppStorage("fc_personal_limit") private var personal = 0
     @AppStorage("fc15_revision") private var revision = 0
     @State private var angle: Int?
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
     private let calendar = Calendar.current
     private var total: Int { rows.reduce(0) { $0 + $1.netCost } }
     private var limit: Int { scope == .family ? familyLimit : scope == .personal ? personal : 0 }
@@ -104,7 +106,9 @@ struct SpendingDashboard: View {
         let list = parts
         let selected = category(at:angle,in:list)
         return Section("净支出去向") {
-            Chart(list) { item in
+            let wide = sizeClass == .regular && typeSize <= .xLarge
+            HStack(spacing:24) {
+                Chart(list) { item in
                 SectorMark(angle:.value("净支出",item.amount),innerRadius:.ratio(0.66),angularInset:1.5)
                     .cornerRadius(4)
                     .foregroundStyle(by:.value("分类",item.title))
@@ -122,7 +126,22 @@ struct SpendingDashboard: View {
                         .frame(maxWidth:126,maxHeight:.infinity).lineLimit(1).minimumScaleFactor(0.6)
                         .allowsHitTesting(false)
                 }
-            }.frame(height:210)
+                }.frame(height:wide ? 250 : 210)
+                if wide {
+                    VStack(alignment:.leading,spacing:0) {
+                        ForEach(Array(list.prefix(5))) { part in
+                            Button { openCategory(part.id) } label: {
+                                HStack {
+                                    Text(part.title).lineLimit(1)
+                                    Spacer()
+                                    Text(money(part.amount)).fontWeight(.medium).monospacedDigit()
+                                    Image(systemName:"chevron.right").font(.caption2).foregroundStyle(.secondary)
+                                }.frame(minHeight:44).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                    }.frame(maxWidth:.infinity)
+                }
+            }
             if let selected {
                 NavigationLink("查看「\(selected.title)」明细",value:BillBreakdown.category(selected.id))
             }

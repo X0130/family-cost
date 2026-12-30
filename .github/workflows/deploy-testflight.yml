@@ -42,7 +42,7 @@ jobs:
       - name: Verify portfolio pricing and cached holdings
         working-directory: FamilyCost
         run: |
-          swiftc -parse-as-library Sources/Models/{MoneyFormat,Portfolio,MarketFeed}.swift Tests/PortfolioSelfVerify.swift -o "$RUNNER_TEMP/portfolio"
+          swiftc -parse-as-library Sources/Models/{MoneyFormat,Portfolio,MarketFeed}.swift Sources/Parser/{HoldingScan,HoldingVision}.swift Tests/{PortfolioSelfVerify,HoldingImportChecks}.swift -o "$RUNNER_TEMP/portfolio"
           "$RUNNER_TEMP/portfolio"
       - name: Archive Release with the widget, without credentials
         id: check

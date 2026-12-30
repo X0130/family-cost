@@ -117,6 +117,7 @@ struct StatsView: View {
                     if showReports {
                     NavigationLink {
                         List { moreReports }
+                            .modifier(LedgerWidth())
                             .navigationTitle("趋势与复盘")
                             .contentMargins(.bottom,80,for:.scrollContent)
                     } label: { Label("趋势与复盘",systemImage:"chart.line.uptrend.xyaxis") }
@@ -133,6 +134,7 @@ struct StatsView: View {
                 }
             }
             .listSectionSpacing(14)
+            .modifier(LedgerWidth())
             .contentMargins(.bottom,80,for:.scrollContent)
             .contentMargins(.top, 6, for: .scrollContent)
             .navigationTitle(viewModel.scope == .personal ? "我的统计" : viewModel.scope.rawValue + "统计")

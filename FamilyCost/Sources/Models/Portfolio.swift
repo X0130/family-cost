@@ -2,7 +2,7 @@ import Foundation
 
 enum InvestmentKind: String, Codable, CaseIterable {
     // These raw values are persisted in both personal and shared positions.
-    case gold = "XAU", bitcoin = "BTC", ethereum = "ETH", bnb = "BNB", usdt = "USDT", other = "manual"
+    case gold = "XAU", bitcoin = "BTC", ethereum = "ETH", bnb = "BNB", usdt = "USDT", opg = "OPG", other = "manual"
     static let quoted = allCases.filter { $0 != .other }
     static let coins = quoted.filter { $0 != .gold }
 
@@ -12,6 +12,7 @@ enum InvestmentKind: String, Codable, CaseIterable {
         case .ethereum: return "ethereum"
         case .bnb: return "binancecoin"
         case .usdt: return "tether"
+        case .opg: return "opengradient"
         case .gold, .other: return nil
         }
     }
@@ -124,4 +125,87 @@ struct LedgerHolding: Identifiable {
     let shared: Bool
     var id: String { (shared ? "holding_" : "local_") + item.id.uuidString }
     var markKey: String { id + "_" + item.kind.rawValue }
+}
+
+struct HoldingEdit {
+    let item: Holding
+    let original: Holding?
+    var remove = false
+
+    func resolve(current: Holding?) throws -> Holding {
+        guard current == original, original == nil || item.id == original?.id, !remove || current != nil else {
+            throw LedgerError("持仓已变更，请重新打开后核对")
+        }
+        guard item.valid else { throw LedgerError("请核对持仓数量和成本") }
+        var updated = item
+        if original == nil && item.movements != nil { return updated }
+        if !remove, original?.units != item.units || original?.kind != item.kind {
+            let previous = original?.kind == item.kind ? original?.units ?? "" : ""
+            let event = PositionChange(time:Int64(Date().timeIntervalSince1970),before:previous,after:item.units,kind:item.kind)
+            updated.movements = Array(([event] + (original?.movements ?? [])).prefix(24))
+        }
+        return updated
+    }
+    static func apply(_ edits:[Self],to items:[Holding]) throws -> [Holding] {
+        var next = items
+        for edit in edits {
+            let index = next.firstIndex { $0.id == edit.item.id }
+            let value = try edit.resolve(current:index.map { next[$0] })
+            if let index {
+                if edit.remove { next.remove(at:index) } else { next[index] = value }
+            } else { next.append(value) }
+        }
+        return next
+    }
+
+    static func move(_ input:Holding,from source:LedgerHolding) throws -> (local:Self, family:Self) {
+        // A new ID avoids reusing a synced tombstone. Private movements never enter family sync.
+        var destination = input
+        destination.id = UUID()
+        destination.movements = nil
+        if source.shared {
+            destination = try Self(item:input,original:source.item).resolve(current:source.item)
+            destination.id = UUID()
+        }
+        let insert = Self(item:destination,original:nil)
+        let delete = Self(item:source.item,original:source.item,remove:true)
+        return source.shared ? (insert,delete) : (delete,insert)
+    }
+}
+
+// Currency is a presentation preference. Holdings, accounting totals and historical
+// gains keep their original CNY basis even when the portfolio is displayed in USD.
+struct PortfolioCurrency {
+    let usd: Bool
+    let book: PriceBook
+    var symbol: String { usd ? "$" : "¥" }
+    var code: String { usd ? "USD" : "CNY" }
+    func fromYuan(_ amount: Decimal) -> Decimal? {
+        guard usd else { return amount }
+        guard let fx = book.fx, fx.valid else { return nil }
+        return amount / fx.rate
+    }
+    func price(_ kind:InvestmentKind) -> Decimal? {
+        guard usd else { return book.price(kind) }
+        guard let tick = book.ticks[kind.rawValue], tick.valid(for:kind,now:Date()) else { return nil }
+        return MarketMath.convert(usd:tick.price,rate:1,gold:kind == .gold)
+    }
+    func value(_ holding:Holding) -> Int? {
+        guard usd else { return holding.value(book) }
+        let unit = holding.kind == .other ? MarketMath.number(holding.manual).flatMap(fromYuan) : price(holding.kind)
+        guard let units = MarketMath.number(holding.units), let unit else { return nil }
+        return MarketMath.cents(units * unit)
+    }
+    func total(_ items:[Holding]) -> Int? {
+        let totals = HoldingTotals(items.map(value))
+        return items.isEmpty || totals.missing ? nil : totals.included
+    }
+    func display(_ cents:Int, signed:Bool = false) -> String {
+        MoneyFormat.yuan(fromCents:cents,signed:signed).replacingOccurrences(of:"¥",with:symbol)
+    }
+    func gain(_ yuanCents:Int?) -> String {
+        guard let yuanCents, let amount = fromYuan(Decimal(yuanCents.magnitude)/100),
+              let cents = MarketMath.cents(amount) else { return "—" }
+        return display(yuanCents < 0 ? -cents : cents,signed:true)
+    }
 }

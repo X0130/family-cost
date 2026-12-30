@@ -112,8 +112,23 @@ final class WalletQuotes: ObservableObject {
         return clock + (lastAttempt == .distantPast ? " · 缓存" : " · 最新报价")
     }
 
+    func didMove(_ source:LedgerHolding,to destination:LedgerHolding) {
+        if source.item.kind == destination.item.kind {
+            let mark = marks.removeValue(forKey:source.markKey)
+            let series = samples.removeValue(forKey:source.markKey)
+            let history = yields.removeValue(forKey:source.markKey)
+            marks[destination.markKey] = mark
+            samples[destination.markKey] = series
+            yields[destination.markKey] = history
+            let defaults = UserDefaults.standard
+            if let encoded = try? JSONEncoder().encode(marks) { defaults.set(encoded,forKey:dayKey) }
+            if let encoded = try? JSONEncoder().encode(samples) { defaults.set(encoded,forKey:sampleKey) }
+            if let encoded = try? JSONEncoder().encode(yields) { defaults.set(encoded,forKey:yieldKey) }
+        }
+        notify(destination.shared ? "已移至家庭账本" : "已移至我的账本")
+    }
     private var feedbackID = UUID()
-    private func notify(_ text:String) {
+    func notify(_ text:String) {
         let id = UUID()
         feedbackID = id
         feedback = text
@@ -195,6 +210,9 @@ struct InvestmentPage: View {
     @AppStorage("fc15_holdings") private var data = Data()
     @AppStorage("fc15_market_auto") private var auto = true
     @State private var editing: LedgerHolding?
+    @AppStorage("portfolio.display.usd") private var usd = false
+    @State private var importing = false
+    private var currency: PortfolioCurrency { PortfolioCurrency(usd:usd,book:book) }
     @State private var adjusting: LedgerHolding?
     @State private var adding = false
     @State private var removing: LedgerHolding?
@@ -211,9 +229,10 @@ struct InvestmentPage: View {
     private var busy: Bool { quotes.busy }
     private var warning: String { quotes.warning }
     private func stale(_ kind: InvestmentKind) -> Bool { quotes.stale(kind) }
-    private func money(_ cents: Int?, signed: Bool = false) -> String {
+    private func money(_ cents: Int?) -> String {
+        if hidden { return currency.symbol + "****" }
         guard let cents else { return "待估值" }
-        return MoneyFormat.display(cents,hidden:hidden,signed:signed)
+        return currency.display(cents)
     }
     var body: some View {
         List {
@@ -221,8 +240,13 @@ struct InvestmentPage: View {
             Section {
                 if portfolio.incomplete { Text("部分持仓读取失败，未计入估值。").foregroundStyle(.orange) }
                 ForEach(portfolio.rows) { row in position(row) }
-                Button { adding = true } label: { Label("添加持仓",systemImage:"plus.circle.fill").frame(minHeight:36) }
-                if hidden { Text("显示金额后可编辑持仓。").font(.caption).foregroundStyle(.secondary) }
+                HStack {
+                    Button { adding = true } label: { Label("添加持仓",systemImage:"plus.circle.fill").frame(minHeight:44) }
+                    Spacer()
+                    Button { importing = true } label: { Label("截图更新",systemImage:"text.viewfinder").frame(minHeight:44) }
+                        .disabled(hidden)
+                }.buttonStyle(.borderless)
+                if hidden { Text("请在上一级账户页显示金额，再编辑或导入持仓。").font(.caption).foregroundStyle(.secondary) }
             } header: { Text(model.scope.rawValue + "持仓") }
             Section {
                 DisclosureGroup {
@@ -252,11 +276,11 @@ struct InvestmentPage: View {
                             }
                         }
                     }
-                    Text(visibility + "各设备采样时间可能不同，估值不产生收支。")
+                    Text(visibility + "美元模式下，数字货币和黄金使用美元报价，人民币盈亏和手动估值按当前参考汇率换算。净资产和到价提醒仍以人民币计算。")
                     if !hidden {
                         ForEach(portfolio.rows.filter { $0.item.kind == .other }) { row in
                             if let value = row.item.value(book), let cost = row.item.cost {
-                                LabeledContent(row.item.title + " · 持有盈亏",value:money(value-cost,signed:true))
+                                LabeledContent(row.item.title + " · 持有盈亏",value:currency.gain(value-cost))
                             }
                         }
                     }
@@ -264,23 +288,30 @@ struct InvestmentPage: View {
             }
         }
         .contentMargins(.bottom,90,for:.scrollContent)
+        .modifier(LedgerWidth())
         .ledgerAlert(model)
         .navigationTitle("理财账户")
         .toolbar {
             ToolbarItemGroup(placement:.topBarTrailing) {
                 Button { adding = true } label: { Image(systemName:"plus") }.accessibilityLabel("添加理财持仓")
-                Button { hidden.toggle() } label: { Image(systemName:hidden ? "eye.slash" : "eye") }.accessibilityLabel("切换金额可见性")
-                Button { Task { await quotes.refresh(manual:true) } } label: {
-                    if busy { ProgressView() } else { Image(systemName:"arrow.clockwise") }
-                }.disabled(busy).accessibilityLabel("刷新行情")
+                Button { usd.toggle() } label: {
+                    Text(usd ? "¥ CNY" : "$ USD").font(.subheadline.weight(.semibold))
+                }.accessibilityLabel(usd ? "切换到人民币" : "切换到美元")
             }
         }
         .refreshable { await quotes.refresh(manual:true) }
+        .sheet(isPresented:$importing) {
+            HoldingImport(scope:model.scope) { count,shared in
+                quotes.notify("已更新" + (shared ? "家庭" : "我的") + "持仓 \(count) 项")
+            }
+        }
         .sheet(isPresented:$adding) { HoldingEditor() }
         .sheet(item:$adjusting) { entry in
             PositionPanel(row:entry,quotes:quotes)
         }
-        .sheet(item:$editing) { entry in HoldingEditor(original:entry) }
+        .sheet(item:$editing) { entry in
+            HoldingEditor(original:entry,onMoved:{ quotes.didMove(entry,to:$0) })
+        }
         .confirmationDialog(removing?.shared == true ? "从家庭账本移除这笔持仓？家人的持仓列表也会更新。" : "从本机移除这笔持仓？",isPresented:Binding(get:{removing != nil},set:{ if !$0 { removing = nil } }),titleVisibility:.visible,presenting:removing) { row in
             Button("移除持仓",role:.destructive) {
                 do { try model.changePosition(row.item,shared:row.shared,original:row.item,remove:true) }
@@ -305,19 +336,19 @@ struct InvestmentPage: View {
     private func gain(_ cents:Int?) -> some View {
         let value = cents ?? 0
         let color: Color = hidden || value == 0 ? .secondary : (value > 0 ? .red : .green)
-        return Text(hidden ? "¥****" : cents == nil ? "—" : money(value,signed:true))
+        return Text(hidden ? currency.symbol + "****" : currency.gain(cents))
             .font(.subheadline.weight(.semibold).monospacedDigit())
             .foregroundStyle(color).lineLimit(1).minimumScaleFactor(0.65)
             .contentTransition(.numericText())
     }
     private var summary: some View {
-        let total = portfolio.incomplete ? nil : book.total(items)
+        let total = portfolio.incomplete ? nil : currency.total(items)
         let delayed = items.contains { $0.kind != .other && stale($0.kind) }
         let day = todayTotal
         return Section {
             VStack(alignment:.leading,spacing:10) {
                 HStack {
-                    Text("持仓总市值").font(.subheadline)
+                    Text("持仓总市值 · " + currency.code).font(.subheadline)
                     Spacer()
                     if busy { ProgressView().controlSize(.small) }
                     else if delayed { Label("缓存或延迟",systemImage:"clock").font(.caption).foregroundStyle(.orange) }
@@ -326,9 +357,9 @@ struct InvestmentPage: View {
                     .font(.largeTitle.bold().monospacedDigit()).minimumScaleFactor(0.5).lineLimit(1)
                     .contentTransition(.numericText())
                 if items.isEmpty {
-                    Text("支持黄金、BTC、ETH、BNB、USDT 和手动估值的其他持仓。").font(.footnote).foregroundStyle(.secondary)
+                    Text("支持黄金、BTC、ETH、BNB、USDT、OPG 和其他持仓。").font(.footnote).foregroundStyle(.secondary)
                 } else {
-                    if !hidden,let total,total > 0 {
+                    if !hidden,!portfolio.incomplete,let total = book.total(items),total > 0 {
                         let assets = model.visibleAccounts.reduce(Double(total)) { $0 + max(0,Double($1.currentBalanceCents)) }
                         Label("占" + model.scope.rawValue + "总资产 " + (Double(total)/assets).formatted(.percent.precision(.fractionLength(1))),systemImage:"chart.pie")
                             .font(.caption).foregroundStyle(.secondary)
@@ -356,17 +387,17 @@ struct InvestmentPage: View {
                 InvestmentIcon(kind:kind, size:22)
                 Text(kind.label).font(.headline)
                 Spacer()
-                if let price = book.price(kind), let cents = MarketMath.cents(price) {
-                    let value = kind == .usdt ? "¥" + price.formatted(.number.precision(.fractionLength(4))) : MoneyFormat.yuan(fromCents:cents)
+                if let price = currency.price(kind), let cents = MarketMath.cents(price) {
+                    let value = price < 10 ? currency.symbol + price.formatted(.number.precision(.fractionLength(4))) : currency.display(cents)
                     Text(value + "/" + kind.unit).monospacedDigit().fontWeight(.semibold)
                         .lineLimit(1).minimumScaleFactor(0.7)
-                } else { Text("暂无人民币报价").foregroundStyle(.secondary) }
+                } else { Text("暂无报价").foregroundStyle(.secondary) }
             }
             if let tick = book.ticks[kind.rawValue] {
                 let source = tick.feed?.rawValue ?? "Gold API"
                 Text((stale(kind) ? "缓存或延迟 · " : "") + source + " · " + tick.updatedAt.formatted(date:.abbreviated,time:.standard))
                     .font(.caption).foregroundStyle(stale(kind) ? Color.orange : Color.secondary)
-                if book.price(kind) == nil {
+                if currency.price(kind) == nil {
                     Text("$" + NSDecimalNumber(decimal:tick.price).stringValue + (kind == .gold ? "/金衡盎司" : "/枚")).font(.caption)
                 }
             }
@@ -374,7 +405,7 @@ struct InvestmentPage: View {
     }
     private func position(_ row: LedgerHolding) -> some View {
         let item = row.item
-        let value = item.value(book)
+        let value = currency.value(item)
         return Button { adjusting = row } label: {
             HStack(spacing:12) {
                 InvestmentIcon(kind:item.kind,size:36)
@@ -408,21 +439,64 @@ struct InvestmentPage: View {
 
 }
 
+struct PositionOwner: View {
+    @Binding var shared: Bool
+    @AppStorage("fc15_localOnly") private var localOnly = false
+    var body: some View {
+        if localOnly { LabeledContent("账本",value:"我的") }
+        else {
+            Picker("所属账本",selection:$shared) {
+                Text("我的").tag(false)
+                Text("家庭").tag(true)
+            }
+        }
+    }
+}
+
+extension View {
+    func confirmPositionMove(_ prompt:Binding<Bool>,shared:Bool,save:@escaping () -> Void) -> some View {
+        confirmationDialog(shared ? "移至家庭账本？" : "移至我的账本？",isPresented:prompt,titleVisibility:.visible) {
+            Button(shared ? "移至家庭并共享" : "移至我的账本",action:save)
+            Button("取消",role:.cancel) {}
+        } message: {
+            Text(shared ? "名称、数量和估值信息将分享给家人。个人数量变动历史不会共享。"
+                 : "家人的列表会移除这笔持仓，之后只保存在这台设备上。此前已共享的信息无法撤回。")
+        }
+    }
+}
+
 struct HoldingEditor: View {
     @EnvironmentObject private var model: AppViewModel
     @Environment(\.dismiss) private var dismiss
     let original: LedgerHolding?
+    let onMoved: (LedgerHolding) -> Void
     let onSaved: () -> Void
     @State private var draft: Holding
     @State private var chooseFamily = false
     @State private var failure = ""
-    init(original:LedgerHolding? = nil,onSaved:@escaping () -> Void = {}) {
+    @State private var confirmMove = false
+    init(original:LedgerHolding? = nil,onMoved:@escaping (LedgerHolding) -> Void = { _ in },onSaved:@escaping () -> Void = {}) {
         self.original = original
+        self.onMoved = onMoved
         self.onSaved = onSaved
+        _chooseFamily = State(initialValue:original?.shared ?? false)
         _draft = State(initialValue:original?.item ?? Holding())
     }
     private var shared: Bool {
-        original?.shared ?? (model.scope == .family || (model.scope == .all && chooseFamily))
+        original != nil || model.scope == .all ? chooseFamily : model.scope == .family
+    }
+    private func save() {
+        draft.name = draft.name.trimmingCharacters(in:.whitespacesAndNewlines)
+        do {
+            if let original, original.shared != shared {
+                let moved = try model.movePosition(draft,from:original)
+                onMoved(moved)
+            } else {
+                try model.changePosition(draft,shared:shared,original:original?.item)
+            }
+            onSaved()
+            dismiss()
+        } catch { failure = error.localizedDescription }
     }
     private var hint: String? {
         if draft.kind == .other && draft.name.count > 30 { return "名称请控制在 30 个字内" }
@@ -436,11 +510,8 @@ struct HoldingEditor: View {
         NavigationStack {
             Form {
                 Section {
-                    if original == nil && model.scope == .all {
-                        Picker("账本",selection:$chooseFamily) {
-                            Text("家庭").tag(true)
-                            Text("我的").tag(false)
-                        }.pickerStyle(.segmented)
+                    if original != nil || model.scope == .all {
+                        PositionOwner(shared:$chooseFamily)
                     } else {
                         LabeledContent("账本",value:shared ? "家庭" : "我的")
                     }
@@ -473,15 +544,12 @@ struct HoldingEditor: View {
                 ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
                     Button("保存") {
-                        draft.name = draft.name.trimmingCharacters(in:.whitespacesAndNewlines)
-                        do {
-                            try model.changePosition(draft,shared:shared,original:original?.item)
-                            onSaved()
-                            dismiss()
-                        } catch { failure = error.localizedDescription }
+                        if let original, original.shared != shared { confirmMove = true }
+                        else { save() }
                     }.disabled(hint != nil)
                 }
             }
+            .confirmPositionMove($confirmMove,shared:shared,save:save)
         }
     }
     private func field(_ label:String,_ input:Binding<String>) -> some View {
