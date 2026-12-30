@@ -53,7 +53,41 @@ struct RefundOptions: View {
     }
 }
 
+struct EntryCategoryShortcut: View {
+    @Environment(\.ledgerAccent) private var accent
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let item: BillCategory
+    let selected: Bool
+    let choose: () -> Void
+
+    var body: some View {
+        Button(action: choose) {
+            VStack(spacing: 4) {
+                if !typeSize.isAccessibilitySize {
+                    Image(systemName: item.symbol).font(.body)
+                        .foregroundStyle(selected ? accent : Color.secondary)
+                }
+                Text(item.name)
+                    .font(.caption.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Color.primary : Color.secondary)
+                    .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+                    .minimumScaleFactor(0.7).multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .background(selected ? accent.opacity(0.11) : Color.clear, in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                if selected { RoundedRectangle(cornerRadius: 12).strokeBorder(accent, lineWidth: 1.5) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.name)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
 struct FrequentEntryCategories: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let rows: [TransactionRecord]
     let kind: TransactionType
     let selected: String
@@ -84,18 +118,10 @@ struct FrequentEntryCategories: View {
     var body: some View {
         let recent = items
         if !recent.isEmpty {
-            HStack(spacing:5) {
+            let columns = min(typeSize.isAccessibilitySize ? 2 : 4, recent.count)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: columns), spacing: 5) {
                 ForEach(recent) { item in
-                    let current = selected == item.id
-                    Button { pick(item.id) } label: {
-                        VStack(spacing:4) {
-                            Image(systemName:item.symbol).foregroundStyle(item.tint)
-                            Text(item.name).font(.caption).lineLimit(1).minimumScaleFactor(0.7)
-                        }
-                        .frame(maxWidth:.infinity,minHeight:52)
-                        .background(current ? Color.accentColor.opacity(0.11) : Color.clear,in:RoundedRectangle(cornerRadius:12))
-                        .contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityAddTraits(current ? .isSelected : [])
+                    EntryCategoryShortcut(item: item, selected: selected == item.id) { pick(item.id) }
                 }
             }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
         }

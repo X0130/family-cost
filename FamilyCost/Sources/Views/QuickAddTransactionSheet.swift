@@ -23,6 +23,9 @@ private struct EntryPreset: Identifiable, Codable {
 struct QuickAddTransactionSheet: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.ledgerAccent) private var entryTint
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var amountSize: CGFloat = 44
 
     let initialScope: ViewScope
     var template: TransactionRecord? = nil
@@ -227,9 +230,10 @@ struct QuickAddTransactionSheet: View {
         Button { toggleVoice() } label: {
             Image(systemName: voice.active ? "stop.fill" : "waveform")
                 .font(.system(size: voice.active ? 15 : 19, weight: .medium))
-                .foregroundStyle(voice.active ? Color.red : Color.accentColor)
+                .foregroundStyle(voice.active ? Color.red : Color.primary)
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }
+        .tint(voice.active ? Color.red : Color.primary)
         .accessibilityLabel(voice.active ? "结束语音" : "智能语音记账")
         .accessibilityHint(voice.active ? "停止收音并识别" : "说出一笔消费或收入")
     }
@@ -241,12 +245,14 @@ struct QuickAddTransactionSheet: View {
 
     private var noteRow: some View {
         HStack(spacing:10) {
-            fieldLabel("备注","square.and.pencil").fixedSize()
-            TextField("选填",text:$note).multilineTextAlignment(.trailing)
+            fieldLabel("备注","square.and.pencil").fixedSize().accessibilityHidden(true)
+            TextField("",text:$note).multilineTextAlignment(.trailing)
+                .frame(minHeight: 44)
+                .accessibilityLabel("备注，选填")
             if allowScan {
                 Button { openScanner() } label: {
                     Image(systemName:attachment == nil ? "camera" : "paperclip.circle.fill")
-                        .font(.title3).foregroundStyle(attachment == nil ? Color.secondary : Color.accentColor)
+                        .font(.title3).foregroundStyle(attachment == nil ? Color.secondary : entryTint)
                         .frame(width:44,height:44).contentShape(Rectangle())
                 }.buttonStyle(.borderless)
                  .accessibilityLabel(attachment == nil ? "拍照、扫描小票或添加附件" : "查看或移除附件")
@@ -458,25 +464,30 @@ struct QuickAddTransactionSheet: View {
     }
 
     private var bottomPad: some View {
-        VStack(spacing:4) {
-            HStack(spacing:16) {
-                Button { withAnimation(.snappy) { padOpen.toggle() } } label: {
-                    Image(systemName:padOpen ? "keyboard.chevron.compact.down" : "keyboard")
-                        .frame(minWidth:36,minHeight:42)
-                }.accessibilityLabel(padOpen ? "收起键盘" : "输入金额")
-                if !padOpen {
-                    Button("再记一笔") { commitSave(again:true) }.disabled(!canSave)
-                }
-                Spacer(minLength:0)
-                if savedTemplate { Label("已存模板", systemImage:"checkmark").foregroundStyle(.secondary) }
-                if !padOpen {
-                    Button("完成") { commitSave(again:false) }.buttonStyle(.borderedProminent).disabled(!canSave)
-                }
-            }.font(.subheadline).lineLimit(1).minimumScaleFactor(0.76)
+        VStack(spacing: 6) {
+            if savedTemplate {
+                Label("已存模板", systemImage: "checkmark").font(.subheadline).foregroundStyle(.secondary)
+            }
             if padOpen {
                 CashPad(text:$amountString,enabled:canSave,again:{ commitSave(again:true) },save:{ commitSave(again:false) })
+            } else {
+                HStack(spacing: 8) {
+                    Button { withAnimation(.snappy) { padOpen = true } } label: {
+                        Image(systemName: "keyboard").frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("输入金额")
+                    Button { commitSave(again: true) } label: {
+                        Text("再记一笔").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(CashKeyStyle(kind: .command)).disabled(!canSave)
+                    Button { commitSave(again: false) } label: {
+                        Text("完成").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(CashKeyStyle(kind: .save)).disabled(!canSave)
+                }
+                .font(.headline).minimumScaleFactor(0.76)
             }
-        }.padding(.horizontal,12).padding(.top,4).padding(.bottom,5)
+        }.padding(.horizontal,12).padding(.vertical,8)
             .background { CashPadBackdrop() }
     }
 
@@ -513,6 +524,31 @@ struct QuickAddTransactionSheet: View {
         }
     }
 
+    private var amountField: some View {
+        let amount = amountString.isEmpty ? "0.00" : MoneyFormat.groupedExpression(amountString)
+        let longExpression = amount.count > 16 || (amountSize > 56 && amount.count > 10)
+        return Button {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
+            padOpen = true
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text("¥").font(.title2.weight(.medium)).foregroundStyle(.secondary)
+                Text(amount)
+                    .contentTransition(.numericText()).animation(.snappy(duration: 0.16), value: amountString)
+                    .font(longExpression ? .title3.weight(.semibold) : .system(size: amountSize, weight: .semibold, design: .rounded))
+                    .monospacedDigit().lineLimit(longExpression ? nil : 1).minimumScaleFactor(0.35)
+                    .multilineTextAlignment(.leading)
+            }
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("金额")
+        .accessibilityValue("¥" + amount)
+        .contextMenu { Button("清空金额") { amountString = "" } }
+    }
+
     private var amountHeader: some View {
         VStack(alignment:.leading,spacing:12) {
             Picker("类型",selection:Binding(get:{ type },set:switchType)) {
@@ -521,20 +557,15 @@ struct QuickAddTransactionSheet: View {
                 Text("转账").tag(TransactionType.transfer)
                 Text("退款").tag(TransactionType.refund)
             }.pickerStyle(.segmented).disabled(voice.active)
-            HStack(spacing:10) {
-                Button {
-                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
-                    padOpen = true
-                } label: {
-                    HStack(alignment:.firstTextBaseline,spacing:5) {
-                        Text("¥").font(.title2.weight(.semibold))
-                        Text(amountString.isEmpty ? "0.00" : MoneyFormat.groupedExpression(amountString))
-                            .contentTransition(.numericText()).animation(.snappy(duration:0.16),value:amountString)
-                            .font(.system(size:40,weight:.semibold,design:.rounded)).monospacedDigit()
-                            .lineLimit(1).minimumScaleFactor(0.36)
-                    }.foregroundStyle(Color.accentColor).frame(maxWidth:.infinity,minHeight:54,alignment:.leading)
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain).contextMenu { Button("清空金额") { amountString = "" } }
+            HStack(spacing: 6) {
+                amountField
+                if padOpen && !keyboard && !voice.active && automatic == nil {
+                    Button { withAnimation(.snappy) { padOpen = false } } label: {
+                        Image(systemName: "keyboard.chevron.compact.down").foregroundStyle(.secondary)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("收起键盘")
+                }
             }
             .contentShape(Rectangle()).simultaneousGesture(typeSwipe)
             if showSaved, let receipt = viewModel.entryNotice { SavedEntryBanner(receipt:receipt,allowJump:false) }
@@ -543,30 +574,38 @@ struct QuickAddTransactionSheet: View {
                     if amountString.contains("+") || amountString.contains("-") {
                         Text("合计 " + MoneyFormat.yuan(fromCents:cents)).monospacedDigit()
                     }
-                } else { Text("请输入有效金额，最多两位小数").font(.caption).foregroundStyle(.secondary) }
+                } else if amountString.last != "+" && amountString.last != "-" && !["0", "0.", "0.0"].contains(amountString) {
+                    Text("请输入有效金额，最多两位小数").font(.caption).foregroundStyle(.secondary)
+                }
             }
         }.padding(.vertical,4)
     }
-    private func fieldLabel(_ name:String,_ icon:String) -> some View {
+    private func fieldLabel(_ name: String, _ icon: String, account: Account? = nil) -> some View {
         HStack(spacing:9) {
-            Image(systemName:icon).frame(width:20)
-            Text(name)
-        }.font(.subheadline).foregroundStyle(.secondary)
+            if !typeSize.isAccessibilitySize {
+                if let account { EntryAccountIcon(account: account) }
+                else { Image(systemName:icon).frame(width:26).foregroundStyle(.secondary).accessibilityHidden(true) }
+            }
+            Text(name).foregroundStyle(.secondary)
+        }.font(.subheadline)
     }
     private var categoryRow: some View {
         let item = BillCategory.find(categoryId)
         return Button { showCatalog = true } label: {
-            HStack(spacing:12) {
-                fieldLabel("分类","square.grid.2x2")
+            HStack(spacing:9) {
+                fieldLabel("分类",item.symbol).fixedSize()
                 Spacer(minLength:0)
-                if let parent = item.parentID {
-                    Text(BillCategory.find(parent).name).foregroundStyle(.secondary)
-                    Image(systemName:"chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(item.name)
+                    if let parent = item.parentID {
+                        Text(BillCategory.find(parent).name).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
-                Label(item.name,systemImage:item.symbol).foregroundStyle(item.tint)
-                Image(systemName:"chevron.right").font(.footnote).foregroundStyle(.tertiary)
-            }.lineLimit(1).minimumScaleFactor(0.7).frame(minHeight:34).contentShape(Rectangle())
+                .multilineTextAlignment(.trailing)
+                Image(systemName:"chevron.right").font(.footnote).foregroundStyle(.tertiary).accessibilityHidden(true)
+            }.frame(minHeight:44).contentShape(Rectangle())
         }.buttonStyle(.plain)
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
     }
 
     private func pickerRow(_ picker: EntryPicker) -> some View {
@@ -581,23 +620,23 @@ struct QuickAddTransactionSheet: View {
         } label: {
             HStack(spacing: 9) {
                 fieldLabel(picker == .time ? "时间" : caption,
-                           picker == .time ? "clock" : (destination ? "arrow.right.circle" : "creditcard"))
+                           picker == .time ? "clock" : (destination ? "arrow.right.circle" : "creditcard"),
+                           account: picker == .time ? nil : selected)
                     .fixedSize()
                 Spacer(minLength: 0)
                 if picker == .time {
                     Text(EntryDateLabel.string(date)).monospacedDigit()
                 } else if let selected {
-                    Image(systemName: selected.brand.symbol).font(.caption2.weight(.medium))
-                        .foregroundStyle(.white).frame(width: 22, height: 22)
-                        .background(selected.brand.color.gradient, in: Circle()).accessibilityHidden(true)
                     Text(selected.name)
                 } else {
                     Text(placeholder).foregroundStyle(.secondary)
                 }
-                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary)
+                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.tertiary).accessibilityHidden(true)
             }
-            .lineLimit(1).minimumScaleFactor(0.74).frame(minHeight: 34).contentShape(Rectangle())
+            .multilineTextAlignment(.trailing)
+            .frame(minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain)
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
     }
 
     @ViewBuilder private func selectionSheet(_ picker: EntryPicker) -> some View {
@@ -797,7 +836,7 @@ struct QuickAddTransactionSheet: View {
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) {
                     Button { requestClose() } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("取消")
+                        .tint(.primary).accessibilityLabel("取消")
                 }
                 if !linkingRefund && template == nil {
                     ToolbarItem(placement:.topBarTrailing) { voiceToolbarButton }
@@ -851,7 +890,7 @@ struct QuickAddTransactionSheet: View {
             }
             .sheet(isPresented:$scan) { scanner }
             .sheet(isPresented:$showTemplates) { templateList }
-            .sheet(item: $entryPicker) { picker in selectionSheet(picker) }
+            .sheet(item: $entryPicker) { picker in selectionSheet(picker).tint(entryTint) }
             .onChange(of:selectedAccountId) { if selectedAccountId == targetId { targetId = "" } }
             .onAppear { prepare() }
             .onChange(of: type) { _, newType in
@@ -868,6 +907,7 @@ struct QuickAddTransactionSheet: View {
             }
             .sensoryFeedback(.success, trigger: savedCount)
         }
+        .tint(entryTint)
     }
 
     private var timedEntry: some View {

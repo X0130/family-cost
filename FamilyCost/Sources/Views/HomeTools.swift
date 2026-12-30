@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var ledgerAccent: Color = .accentColor
+}
+
 enum HomeLayout {
     static let standard = "摘要,预算,常用"
     static func sections(_ value: String) -> [String] {
@@ -104,6 +108,7 @@ struct HomePreferences: View {
 }
 
 struct CalendarPanel: View {
+    @Environment(\.ledgerAccent) private var accent
     let rows: [TransactionRecord]
     let month: Date
     @Binding var chosen: Date?
@@ -129,15 +134,16 @@ struct CalendarPanel: View {
                             VStack(spacing: 3) {
                                 Text("\(index - pad + 1)").font(.subheadline.weight(cal.isDateInToday(day) ? .bold : .regular))
                                 Text(total == 0 ? " " : hidden ? "•" : String(format:"%.2f",Double(-total)/100))
-                                    .foregroundStyle(chosen == day ? Color.white : Color.primary)
+                                    .foregroundStyle(.primary)
                                     .font(.caption2.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.45)
                                 Text(income == 0 ? " " : hidden ? "•" : String(format:"+%.2f",Double(income)/100))
-                                    .foregroundStyle(chosen == day ? Color.white : Color.teal)
+                                    .foregroundStyle(accent)
                                     .font(.caption2.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.45)
                             }
                             .frame(maxWidth: .infinity, minHeight: 44)
-                            .foregroundStyle(chosen == day ? Color.white : Color.primary)
-                            .background(chosen == day ? Color.accentColor : group.isEmpty ? Color.clear : Color.teal.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+                            .foregroundStyle(.primary)
+                            .background(chosen == day ? accent.opacity(0.13) : group.isEmpty ? Color.clear : Color(.tertiarySystemFill),in:RoundedRectangle(cornerRadius:10))
+                            .overlay { if chosen == day { RoundedRectangle(cornerRadius:10).strokeBorder(accent,lineWidth:1.5) } }
                         }.buttonStyle(.plain)
                     }
                 }
@@ -154,7 +160,7 @@ struct FavoritesBar: View {
     let copy: (TransactionRecord) -> Void
     var body: some View {
         let visible = items.filter { model.scope == .all || ($0.isFamilyBill ? ViewScope.family : .personal) == model.scope }
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment:.leading,spacing:0) {
             if !visible.isEmpty && !hidden {
 
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -172,10 +178,11 @@ struct FavoritesBar: View {
                         }
                     }
                 }
-            } else if !hidden {
-                Text("本账本暂无常用项，长按账单即可添加").font(.caption).foregroundStyle(.secondary)
             }
         }
+        .listRowInsets(visible.isEmpty ? EdgeInsets() : nil)
+        .listRowBackground(visible.isEmpty ? Color.clear : Color(.secondarySystemGroupedBackground))
+        .environment(\.defaultMinListRowHeight,visible.isEmpty ? 0 : 44)
         .task(id: pins + ":" + String(model.dataRevision)) {
             do { items = try DatabaseManager.shared.pinnedTransactions(pins.components(separatedBy: ",").filter { !$0.isEmpty }) }
             catch { items = []; model.problem = error.localizedDescription }

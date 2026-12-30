@@ -9,7 +9,7 @@ extension View {
             Button("删除", role: .destructive) { model.deleteTransaction(tx) }
                 .tint(.red)
             Button("编辑") { editing.wrappedValue = tx }
-                .tint(.blue)
+                .tint(.gray)
         }
     }
 }

@@ -46,34 +46,41 @@ struct WalletColor: Identifiable {
 struct WalletColorPicker: View {
     @Binding var selection: String
     var body: some View {
+        let current = WalletColor.palette.first(where:{ $0.id == selection })
         Section {
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:44,maximum:56),spacing:4)],spacing:4) {
-                ForEach(WalletColor.palette) { option in
-                    let chosen = selection == option.id
-                    Button {
-                        selection = option.id
-                    } label: {
-                        ZStack {
-                            Circle().fill(option.color.gradient).frame(width:32,height:32)
-                            if option.id.isEmpty {
-                                Image(systemName:"wand.and.stars").foregroundStyle(.white)
-                            } else if chosen {
-                                Image(systemName:"checkmark").font(.body.bold()).foregroundStyle(.white)
-                            }
-                            if chosen { Circle().strokeBorder(option.color,lineWidth:2).frame(width:40,height:40) }
-                        }.frame(width:44,height:44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(option.title)
-                    .accessibilityAddTraits(chosen ? .isSelected : [])
+            DisclosureGroup {
+                swatches
+            } label: {
+                LabeledContent("账户图标颜色") {
+                    Circle().fill(current?.color ?? Color.secondary).frame(width:16,height:16)
+                    Text(current?.title ?? "自动")
                 }
+                .accessibilityHint("仅在本机显示")
             }
-        } header: {
-            HStack {
-                Text("账户颜色")
-                Spacer()
-                Text(WalletColor.palette.first(where:{ $0.id == selection })?.title ?? "自动")
+        }
+    }
+
+    private var swatches: some View {
+        LazyVGrid(columns:[GridItem(.adaptive(minimum:44,maximum:56),spacing:4)],spacing:4) {
+            ForEach(WalletColor.palette) { option in
+                let chosen = selection == option.id
+                Button {
+                    selection = option.id
+                } label: {
+                    ZStack {
+                        Circle().fill(option.color).frame(width:32,height:32)
+                        if option.id.isEmpty {
+                            Image(systemName:"wand.and.stars").foregroundStyle(.white)
+                        } else if chosen {
+                            Image(systemName:"checkmark").font(.body.bold()).foregroundStyle(.white)
+                        }
+                        if chosen { Circle().strokeBorder(Color.primary,lineWidth:2).frame(width:40,height:40) }
+                    }.frame(width:44,height:44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(option.title)
+                .accessibilityAddTraits(chosen ? .isSelected : [])
             }
-        } footer: { Text("仅更改本机的显示颜色。") }
+        }
     }
 }

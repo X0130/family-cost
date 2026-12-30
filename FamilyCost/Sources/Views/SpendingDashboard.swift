@@ -8,6 +8,7 @@ private struct CostPart: Identifiable {
 }
 
 struct SpendingDashboard: View {
+    @Environment(\.ledgerAccent) private var accent
     let rows: [TransactionRecord]
     let date: Date
     let scope: ViewScope
@@ -45,7 +46,7 @@ struct SpendingDashboard: View {
                     ZStack {
                         Circle().stroke(Color.secondary.opacity(0.13),lineWidth:10)
                         Circle().trim(from:0,to:CGFloat(min(1,progress)))
-                            .stroke(progress > 1 ? Color.orange : Color.accentColor,style:StrokeStyle(lineWidth:10,lineCap:.round))
+                            .stroke(progress > 1 ? Color.orange : accent,style:StrokeStyle(lineWidth:10,lineCap:.round))
                             .rotationEffect(.degrees(-90)).animation(.snappy,value:progress)
                         Text(String(format:"%.0f%%",progress*100)).font(.headline.monospacedDigit()).minimumScaleFactor(0.5).lineLimit(1)
                     }.frame(width:80,height:80).accessibilityLabel("预算使用率")
@@ -86,7 +87,7 @@ struct SpendingDashboard: View {
                     NavigationLink(value:BillBreakdown.budget(item.id)) {
                     VStack {
                         LabeledContent(item.name,value:money(sum) + " / " + money(budget)).font(.footnote)
-                        ProgressView(value:min(1,max(0,Double(sum)/Double(budget)))).tint(sum > budget ? Color.orange : item.tint)
+                        ProgressView(value:min(1,max(0,Double(sum)/Double(budget)))).tint(sum > budget ? Color.orange : accent)
                     }
                     }
                 }
@@ -111,8 +112,9 @@ struct SpendingDashboard: View {
                 Chart(list) { item in
                 SectorMark(angle:.value("净支出",item.amount),innerRadius:.ratio(0.66),angularInset:1.5)
                     .cornerRadius(4)
-                    .foregroundStyle(by:.value("分类",item.title))
-                    .opacity(selected?.id == item.id ? 1 : 0.62)
+                    .foregroundStyle(selected?.id == item.id ? accent : Color.secondary.opacity(item.amount > total / 10 ? 0.52 : 0.32))
+                    .accessibilityLabel(Text(item.title))
+                    .accessibilityValue(Text(money(item.amount)))
             }
             .chartLegend(.hidden).chartAngleSelection(value:$angle)
             .onChange(of:angle) { _,value in
@@ -150,6 +152,7 @@ struct SpendingDashboard: View {
 }
 
 private struct ConsumptionMap: View {
+    @Environment(\.ledgerAccent) private var accent
     let rows: [TransactionRecord]
     let anchor: Date
     private let c = Calendar.current
@@ -170,8 +173,8 @@ private struct ConsumptionMap: View {
                         let alpha = amount <= 0 ? 0.05 : 0.2 + 0.8 * sqrt(Double(amount)/Double(peak))
                         NavigationLink(value:BillBreakdown.day(day)) {
                             Text("\(i-pad+1)").font(.caption).frame(maxWidth:.infinity,minHeight:37)
-                                .foregroundStyle(alpha > 0.65 ? Color.white : Color.primary)
-                                .background(Color.teal.opacity(alpha),in:RoundedRectangle(cornerRadius:9))
+                                .foregroundStyle(.primary)
+                                .background(accent.opacity(alpha * 0.48),in:RoundedRectangle(cornerRadius:9))
                         }.buttonStyle(.plain).disabled(daily[day] == nil)
                             .accessibilityLabel(day.formatted(date:.numeric,time:.omitted) + MoneyFormat.yuan(fromCents:amount))
                     }
@@ -200,6 +203,7 @@ private struct Ranking: View {
 }
 
 struct YearTrend: View {
+    @Environment(\.ledgerAccent) private var accent
     let rows: [TransactionRecord]
     @State private var month: Int?
     var body: some View {
@@ -208,7 +212,7 @@ struct YearTrend: View {
         Section("年度净支出趋势") {
             Chart(Array(1...12),id:\.self) { m in
                 BarMark(x:.value("月份",m),y:.value("支出",Double(totals[m] ?? 0)/100))
-                    .foregroundStyle(m == month ? Color.teal : Color.teal.opacity(0.4)).cornerRadius(4)
+                    .foregroundStyle(m == month ? accent : accent.opacity(0.4)).cornerRadius(4)
             }.frame(height:170).chartXSelection(value:$month)
             if let month, (1...12).contains(month) {
                 NavigationLink { BillList(title:"\(month) 月",records:items[month] ?? []) } label: {

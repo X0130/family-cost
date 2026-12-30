@@ -22,27 +22,14 @@ enum WalletPrefs {
 }
 
 extension Account {
-    var brand: (color: Color, symbol: String) {
-        let standard = automaticBrand
-        return (WalletColor.selected(id) ?? standard.color,standard.symbol)
-    }
-    private var automaticBrand: (color: Color, symbol: String) {
-        if isAlipayPocket { return (Color(red:0.03,green:0.43,blue:0.81),"bag.fill") }
-        if name.contains("微信") { return (Color(red: 0.02, green: 0.44, blue: 0.24),"message.fill") }
-        if name.contains("支付宝") { return (Color(red: 0, green: 0.35, blue: 0.75),"wallet.bifold.fill") }
-        if ["招行","招商","工商","工行","中国银行","中行","中信"].contains(where: { name.contains($0) }) {
-            return (Color(red: 0.64, green: 0.09, blue: 0.16),"building.columns.fill")
-        }
-        if ["建行","建设","交行","交通银行","浦发"].contains(where: { name.contains($0) }) {
-            return (Color(red: 0.05, green: 0.24, blue: 0.54),"building.columns.fill")
-        }
-        if ["农业","农行","邮储","邮政"].contains(where: { name.contains($0) }) {
-            return (Color(red: 0.02, green: 0.36, blue: 0.29),"building.columns.fill")
-        }
-        if name.contains("平安") { return (Color(red: 0.7, green: 0.23, blue: 0.03),"building.columns.fill") }
-        if type == .credit { return (Color(red: 0.24, green: 0.18, blue: 0.37),"creditcard.fill") }
-        return scope == .shared ? (Color(red: 0.04, green: 0.31, blue: 0.29),"person.2.fill")
-                                : (Color(red: 0.12, green: 0.17, blue: 0.23),"lock.fill")
+    var walletSymbol: String {
+        if isAlipayPocket { return "bag.fill" }
+        if name.contains("微信") { return "message.fill" }
+        if name.contains("支付宝") { return "wallet.bifold.fill" }
+        let banks = ["招行","招商","工商","工行","中国银行","中行","中信","建行","建设","交行","交通银行","浦发","农业","农行","邮储","邮政","平安"]
+        if banks.contains(where: { name.contains($0) }) { return "building.columns.fill" }
+        if type == .credit { return "creditcard.fill" }
+        return scope == .shared ? "person.2.fill" : "lock.fill"
     }
 }
 
@@ -57,15 +44,21 @@ struct BalanceSummary: View {
     var body: some View {
         let assets = accounts.reduce(investments) { $0 + max(0,$1.currentBalanceCents) }
         let debt = accounts.reduce(0) { $0 + max(0,-$1.currentBalanceCents) }
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.subheadline).foregroundStyle(.secondary)
-            PeekMoney(cents:assets - debt,hidden:hidden).font(.largeTitle.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.5)
+            PeekMoney(cents:assets - debt,hidden:hidden)
+                .font(.system(.largeTitle,design:.rounded,weight:.bold).monospacedDigit())
+                .lineLimit(1).minimumScaleFactor(0.55)
                 .contentTransition(.numericText()).animation(.snappy,value:assets - debt)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 18) { Text("资产 " + amount(assets)); Text("负债 " + amount(debt)) }
-                VStack(alignment: .leading) { Text("资产 " + amount(assets)); Text("负债 " + amount(debt)) }
-            }.font(.subheadline.monospacedDigit())
-            if !hidden && !quoteNote.isEmpty { Text(quoteNote).font(.caption).foregroundStyle(.secondary) }
+            if !hidden && debt > 0 {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 18) { Text("资产 " + amount(assets)); Text("负债 " + amount(debt)) }
+                    VStack(alignment: .leading) { Text("资产 " + amount(assets)); Text("负债 " + amount(debt)) }
+                }.font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            if !hidden && !quoteNote.isEmpty {
+                Label(quoteNote,systemImage:"exclamationmark.circle").font(.caption).foregroundStyle(.secondary)
+            }
         }.padding(.vertical, 6)
     }
 }

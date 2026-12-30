@@ -12,7 +12,7 @@ struct CategoryButton: View {
             HStack {
                 Text("分类").foregroundStyle(.primary)
                 Spacer()
-                Label(item.name,systemImage:item.symbol).foregroundStyle(item.tint)
+                Label(item.name,systemImage:item.symbol).foregroundStyle(.primary)
                 Image(systemName:"chevron.right").font(.footnote).foregroundStyle(.tertiary)
             }.contentShape(Rectangle())
         }
@@ -25,6 +25,7 @@ struct CategoryButton: View {
 }
 
 struct CategoryPicker: View {
+    @Environment(\.ledgerAccent) private var accent
     let kind: TransactionType
     var current = ""
     var recent: [TransactionRecord] = []
@@ -80,8 +81,6 @@ struct CategoryPicker: View {
                 } else if matches.isEmpty {
                     ContentUnavailableView.search(text: text)
                 } else { grid("搜索结果", matches) }
-                Button { startAdding() } label: { Label("新增分类", systemImage:"plus.circle.fill").frame(maxWidth:.infinity) }
-                    .buttonStyle(.bordered).controlSize(.large)
             }.padding()
         }.background(Color(.systemGroupedBackground))
     }
@@ -94,11 +93,14 @@ struct CategoryPicker: View {
                     let chosen = item.id == current
                     Button { pick(item.id); dismiss() } label: {
                         VStack(spacing:6) {
-                            Image(systemName:item.symbol).font(.title3).foregroundStyle(chosen ? Color.white : item.tint)
+                            Image(systemName:item.symbol).font(.title3).foregroundStyle(chosen ? accent : Color.secondary)
                             Text(item.name).font(.caption).lineLimit(2).minimumScaleFactor(0.8)
                         }.padding(.horizontal,3).frame(maxWidth:.infinity,minHeight:68)
-                            .foregroundStyle(chosen ? Color.white : Color.primary)
-                            .background(chosen ? Color.accentColor : Color(.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:15))
+                            .foregroundStyle(.primary)
+                            .background(chosen ? accent.opacity(0.11) : Color(.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:15))
+                            .overlay {
+                                if chosen { RoundedRectangle(cornerRadius:15).strokeBorder(accent,lineWidth:1.5) }
+                            }
                     }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected : [])
                 }
             }
@@ -120,8 +122,9 @@ struct CategoryPicker: View {
                     ForEach(CategoryCatalog.symbols.indices,id:\.self) { i in
                         Button { icon = i } label: {
                             Image(systemName:CategoryCatalog.symbols[i]).frame(width:44,height:44)
-                                .foregroundStyle(icon == i ? Color.white : Color.primary)
-                                .background(icon == i ? Color.accentColor : Color(.tertiarySystemFill), in:Circle())
+                                .foregroundStyle(icon == i ? accent : Color.primary)
+                                .background(icon == i ? accent.opacity(0.12) : Color(.tertiarySystemFill), in:Circle())
+                                .overlay { if icon == i { Circle().strokeBorder(accent,lineWidth:1.5) } }
                         }.buttonStyle(.plain).accessibilityAddTraits(icon == i ? .isSelected : [])
                     }
                 }
@@ -166,6 +169,6 @@ struct HomeScopeMenu: View {
                 Text(model.scope.rawValue).font(.subheadline.weight(.semibold))
                 Image(systemName:"chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
             }.padding(.horizontal,5).lineLimit(1).minimumScaleFactor(0.8).frame(minHeight:44).contentShape(Capsule())
-        }.accessibilityLabel("切换账本，当前" + model.scope.rawValue)
+        }.tint(.primary).accessibilityLabel("切换账本，当前" + model.scope.rawValue)
     }
 }

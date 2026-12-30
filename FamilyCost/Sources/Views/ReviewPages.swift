@@ -90,8 +90,14 @@ struct PeekMoney: View {
     let cents: Int
     let hidden: Bool
     @GestureState private var reveal = false
+    private var displayedAmount: String {
+        if hidden && !reveal { return "¥****" }
+        let value = Decimal(cents.magnitude) / 100
+        let digits = value.formatted(.number.locale(Locale(identifier:"zh_CN")).precision(.fractionLength(2)))
+        return (cents < 0 ? "-¥" : "¥") + digits
+    }
     var body: some View {
-        Text(MoneyFormat.display(cents,hidden:hidden && !reveal))
+        Text(displayedAmount)
             .simultaneousGesture(LongPressGesture(minimumDuration:0.35).sequenced(before:DragGesture(minimumDistance:0))
                 .updating($reveal) { stage,state,_ in if case .second(true,_) = stage { state = true } })
             .accessibilityHint(hidden ? "按住查看，松开隐藏" : "")

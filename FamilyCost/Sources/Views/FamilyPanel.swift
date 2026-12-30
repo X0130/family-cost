@@ -10,16 +10,14 @@ struct MemberAvatar: View {
 
     var body: some View {
         let _ = version
-        let mine = member == DatabaseManager.shared.currentMemberId
-        let color = mine ? Color(red: 0.03, green: 0.42, blue: 0.38) : Color.indigo
         ZStack {
-            Circle().fill(color.gradient)
+            Circle().fill(Color(.secondarySystemFill))
             if let data = UserDefaults.standard.data(forKey: "fc_avatar_" + member),
                let image = UIImage(data: data) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Text(String(name.suffix(1))).font(.system(size: size * 0.46, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
             }
         }
         .frame(width: size, height: size).clipShape(Circle())

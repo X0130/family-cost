@@ -548,6 +548,7 @@ extension BillCategory {
 }
 
 struct TransactionRow: View {
+    @Environment(\.ledgerAccent) private var accent
     @EnvironmentObject private var model: AppViewModel
     @AppStorage("fc15_mask_names") private var maskNames = false
     let tx: TransactionRecord
@@ -578,7 +579,7 @@ struct TransactionRow: View {
             VStack(alignment: .trailing, spacing: 6) {
                 Text(tx.amountLabel(hidden: hidden))
                     .font(.body.weight(.semibold).monospacedDigit())
-                .foregroundStyle(tx.type == .income ? Color.green : tx.type == .refund ? Color.teal : Color.primary)
+                    .foregroundStyle(!hidden && (tx.type == .income || tx.type == .refund) ? accent : Color.primary)
                     .lineLimit(1).minimumScaleFactor(0.65)
                 Text(tx.occurredDate, style: .time).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }.layoutPriority(1)

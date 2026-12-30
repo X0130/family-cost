@@ -92,7 +92,6 @@ struct ContentView: View {
         }
         .environment(\.appTabSelection, $selectedTab)
         .ledgerAlert(viewModel)
-        .tint(accentColor)
         .onChange(of:selectedTab) { _, tab in
             if tab != .accounts { walletVisit += 1 }
         }
@@ -117,6 +116,8 @@ struct ContentView: View {
                 ).presentationSizing(.page).presentationDetents([.large]).presentationDragIndicator(.visible).presentationCornerRadius(26)
             }
         }
+        .environment(\.ledgerAccent,accentColor)
+        .tint(accentColor)
         .sensoryFeedback(.warning, trigger: viewModel.undoIDs) { _, next in !next.isEmpty }
         .sensoryFeedback(.selection, trigger: selectedTab)
         .sensoryFeedback(.impact(weight: .medium), trigger: addTapTick)
@@ -192,16 +193,11 @@ struct ContentView: View {
 
 
 private struct NavigationMaterial: ViewModifier {
-    @ViewBuilder func body(content: Content) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26, *) {
-            content.glassEffect(.regular.interactive(), in: Capsule())
-        } else {
-            content.background(.regularMaterial, in: Capsule())
-        }
-        #else
-        content.background(.regularMaterial, in: Capsule())
-        #endif
+    func body(content: Content) -> some View {
+        content
+            .background(Color(.secondarySystemGroupedBackground),in:Capsule())
+            .overlay { Capsule().strokeBorder(Color(.separator).opacity(0.38),lineWidth:0.6).allowsHitTesting(false) }
+            .shadow(color:.black.opacity(0.10),radius:10,y:3)
     }
 }
 

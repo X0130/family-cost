@@ -5,6 +5,25 @@ enum EntryPicker: String, Identifiable {
     var id: String { rawValue }
 }
 
+struct EntryAccountIcon: View {
+    let account: Account?
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 26
+
+    var body: some View {
+        let symbol = Image(systemName: account?.walletSymbol ?? "minus.circle")
+        Group {
+            if let account, let color = WalletColor.selected(account.id) {
+                symbol.font(.caption.weight(.medium)).foregroundStyle(.white)
+                    .frame(width: size, height: size).background(color, in: Circle())
+            } else {
+                symbol.font(.body).foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
 struct EntryAccountPicker: View {
     @EnvironmentObject private var model: AppViewModel
     @Environment(\.dismiss) private var dismiss
@@ -44,7 +63,7 @@ struct EntryAccountPicker: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") { dismiss() }.tint(.primary)
                 }
             }
         }
@@ -55,21 +74,15 @@ struct EntryAccountPicker: View {
     private func option(_ account: Account?) -> some View {
         let id = account?.id ?? ""
         let checked = id == selected
-        let color = account?.brand.color ?? Color.secondary
         return Button {
             choose(id)
             dismiss()
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: account?.brand.symbol ?? "minus.circle")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
-                    .background(color.gradient, in: Circle())
-                    .accessibilityHidden(true)
+                EntryAccountIcon(account: account)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(account?.name ?? "不关联账户")
-                        .font(.body.weight(.medium)).lineLimit(2)
+                        .font(.body.weight(.medium))
                     if let account {
                         Text((account.scope == .shared ? "家庭" : "我的") + " · " + account.typeLabel)
                             .font(.caption).foregroundStyle(.secondary)
@@ -84,7 +97,6 @@ struct EntryAccountPicker: View {
             .frame(minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .listRowBackground(checked ? Color.accentColor.opacity(0.09) : Color(uiColor: .secondarySystemGroupedBackground))
         .accessibilityAddTraits(checked ? .isSelected : [])
     }
 }
@@ -107,6 +119,7 @@ enum EntryDateLabel {
 
 struct EntryTimePicker: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var pending: Date
     private let choose: (Date) -> Void
     private let shortcuts = ["今天", "昨天", "前天"]
@@ -122,16 +135,17 @@ struct EntryTimePicker: View {
                 let now = Date()
                 ScrollView {
                     VStack(spacing: 14) {
-                        HStack(spacing: 7) {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7),
+                                                  count: typeSize.isAccessibilitySize ? 2 : 4), spacing: 7) {
                             ForEach(shortcuts.indices, id: \.self) { index in
                                 dayButton(index, now: now)
                             }
                             Button {
                                 pending = Date()
                             } label: {
-                                Label("现在", systemImage: "clock.arrow.circlepath")
+                                Text("现在")
                                     .frame(maxWidth: .infinity, minHeight: 44)
-                            }
+                            }.buttonStyle(.plain)
                         }
                         .font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.78)
                         VStack(spacing: 0) {
@@ -154,7 +168,7 @@ struct EntryTimePicker: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") { dismiss() }.tint(.primary)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { choose(min(pending, Date())); dismiss() }
@@ -175,11 +189,15 @@ struct EntryTimePicker: View {
             pending = min(time ?? day, now)
         } label: {
             Text(shortcuts[index])
+                .fontWeight(current ? .semibold : .regular)
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .background(current ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground),
-                            in: Capsule())
-                .foregroundStyle(current ? Color.white : Color.primary)
+                .background {
+                    if current { Capsule().fill(.tint).opacity(0.16) }
+                    else { Capsule().fill(Color(uiColor: .secondarySystemGroupedBackground)) }
+                }
+                .contentShape(Capsule())
         }
+        .buttonStyle(.plain)
         .accessibilityAddTraits(current ? .isSelected : [])
     }
 }

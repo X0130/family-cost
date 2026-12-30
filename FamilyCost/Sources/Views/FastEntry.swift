@@ -2,28 +2,49 @@ import SwiftUI
 
 // The same neutral keypad is used for quick entry and inline amount changes.
 struct CashPadBackdrop: View {
-    @Environment(\.colorScheme) private var scheme
     var body:some View {
-        let dark = scheme == .dark
-        LinearGradient(colors: dark
-            ? [Color(red:0.12,green:0.13,blue:0.16),Color(red:0.075,green:0.085,blue:0.10)]
-            : [Color(red:0.91,green:0.925,blue:0.95),Color(red:0.855,green:0.875,blue:0.91)],
-            startPoint:.top,endPoint:.bottom)
-        .ignoresSafeArea(edges:.bottom)
+        Color(uiColor: .systemGroupedBackground).ignoresSafeArea(edges: .bottom)
+    }
+}
+
+struct CashKeyStyle: ButtonStyle {
+    enum Kind {
+        case digit, command, save
+    }
+    let kind: Kind
+    @Environment(\.self) private var environment
+
+    private var fill: Color {
+        guard environment.isEnabled else { return Color(uiColor: .systemGray5) }
+        switch kind {
+        case .digit: return Color(uiColor: .secondarySystemGroupedBackground)
+        case .command: return Color(uiColor: .systemGray4)
+        case .save: return environment.ledgerAccent
+        }
+    }
+
+    private var ink: Color {
+        guard environment.isEnabled else { return Color.primary.opacity(0.65) }
+        guard case .save = kind else { return .primary }
+        // Compare black and white text against the user's actual theme color.
+        let rgb = environment.ledgerAccent.resolve(in: environment)
+        let luminance = 0.2126 * rgb.linearRed + 0.7152 * rgb.linearGreen + 0.0722 * rgb.linearBlue
+        return luminance > 0.179 ? .black : .white
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(ink)
+            .background(fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.72 : 1)
     }
 }
 
 struct CashPad: View {
-    @Environment(\.colorScheme) private var scheme
-    private var dark:Bool { scheme == .dark }
-    private var digit:Color { dark ? Color(red:0.24,green:0.26,blue:0.30) : Color(red:0.98,green:0.99,blue:1) }
-    private var command:Color { dark ? Color(red:0.29,green:0.33,blue:0.40) : Color(red:0.81,green:0.85,blue:0.91) }
-    @AppStorage("fc_theme_v13") private var theme = 0
-    private var confirm: Color { HomeLayout.tint(theme,dark:dark) }
-    private func ink(_ key:String) -> Color {
-        if key == "完成" { return dark ? .black : .white }
-        if Int(key) != nil || key == "." { return dark ? .white : Color(red:0.09,green:0.14,blue:0.26) }
-        return dark ? Color(red:0.85,green:0.90,blue:1) : Color(red:0.18,green:0.26,blue:0.39)
+    private func keyKind(_ key: String) -> CashKeyStyle.Kind {
+        if key == "完成" { return .save }
+        return Int(key) != nil || key == "." ? .digit : .command
     }
 
     @Binding var text: String
@@ -38,17 +59,13 @@ struct CashPad: View {
     var body: some View {
         LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:gap),count:4),spacing:gap) {
             ForEach(keys,id:\.self) { key in
-                let final = key == "完成"
-                let action = final || key == "再记一笔"
-                let fill = final ? confirm : (Int(key) != nil || key == "." ? digit : command)
+                let action = key == "完成" || key == "再记一笔"
                 Button { press(key) } label: {
-                    Text(key).font(key.count > 2 ? .subheadline.weight(.semibold) : key.count > 1 ? .headline : .title2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.72)
+                    Text(key).font(key.count > 2 ? .subheadline.weight(.semibold) : key.count > 1 ? .headline : .title2.weight(.medium))
+                        .lineLimit(key == "再记一笔" ? 2 : 1).minimumScaleFactor(0.72)
+                        .multilineTextAlignment(.center)
                         .frame(maxWidth:.infinity,minHeight:gap == 4 ? 44 : 48)
-                        .foregroundStyle(ink(key))
-                        .background(fill,in:RoundedRectangle(cornerRadius:14,style:.continuous))
-                        .opacity(action && !enabled ? 0.58 : 1)
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(action && !enabled)
+                }.buttonStyle(CashKeyStyle(kind: keyKind(key))).disabled(action && !enabled)
                 .buttonRepeatBehavior(key == "⌫" ? .enabled : .disabled)
                 .accessibilityLabel(key == "⌫" ? "退格" : key)
             }
@@ -86,6 +103,8 @@ struct CategoryPages: View {
     let recent: [TransactionRecord]
     @Binding var selected: String
     @AppStorage("fc15_revision") private var revision = 0
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption) private var rowHeight: CGFloat = 56
     private var items: [BillCategory] {
         let _ = revision
         let initial = BillCategory.common(for:type,recent:recent)
@@ -96,25 +115,19 @@ struct CategoryPages: View {
     }
     var body: some View {
         let list = items
-        let pages = (list.count + 7) / 8
+        let columns = typeSize.isAccessibilitySize ? 2 : 4
+        let pageSize = columns * 2
+        let pages = (list.count + pageSize - 1) / pageSize
         TabView {
             ForEach(0..<pages,id:\.self) { index in
-                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:6),count:4),spacing:6) {
-                    ForEach(Array(list.dropFirst(index*8).prefix(8))) { item in
-                        let picked = item.id == selected
-                        Button { selected = item.id } label: {
-                            VStack(spacing:4) {
-                                Image(systemName:item.symbol).font(.title3).foregroundStyle(picked ? Color.white : item.tint)
-                                Text(item.name).font(.caption).lineLimit(1).minimumScaleFactor(0.7)
-                            }.frame(maxWidth:.infinity,minHeight:55)
-                            .foregroundStyle(picked ? Color.white : Color.primary)
-                            .background(picked ? Color.accentColor : Color(.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:14))
-                        }.buttonStyle(.plain)
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:6),count:columns),spacing:6) {
+                    ForEach(Array(list.dropFirst(index * pageSize).prefix(pageSize))) { item in
+                        EntryCategoryShortcut(item: item, selected: item.id == selected) { selected = item.id }
                     }
                 }.padding(.horizontal,2).padding(.bottom,26)
             }
         }.tabViewStyle(.page(indexDisplayMode:.automatic)).indexViewStyle(.page(backgroundDisplayMode:.always))
-            .frame(height:150).id(type.rawValue + String(family))
+            .frame(height: max(rowHeight, 52) * 2 + 36).id(type.rawValue + String(family))
             .sensoryFeedback(.selection,trigger:selected)
     }
 }

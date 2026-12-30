@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct BudgetMeter: View {
+    @Environment(\.ledgerAccent) private var accent
     let limit: Int
     let spent: Int
     let month: Date
@@ -21,7 +22,7 @@ struct BudgetMeter: View {
             }.font(.footnote.monospacedDigit())
             if !hidden {
                 ProgressView(value:min(1,max(0,Double(spent)/Double(limit))))
-                    .tint(left < 0 ? Color.orange : Color.accentColor)
+                    .tint(left < 0 ? Color.orange : accent)
             }
         }.padding(.vertical,4)
     }

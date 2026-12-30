@@ -16,17 +16,20 @@ struct InvestmentPicker: View {
                     }
                     .frame(maxWidth:.infinity,minHeight:68)
                     .padding(.vertical,4)
-                    .background(selected ? Color.teal.opacity(0.10) : Color.secondary.opacity(0.07),
-                                in:RoundedRectangle(cornerRadius:14,style:.continuous))
+                    .background {
+                        if selected {
+                            RoundedRectangle(cornerRadius:14,style:.continuous).fill(.tint).opacity(0.08)
+                        }
+                    }
                     .overlay {
                         if selected {
-                            RoundedRectangle(cornerRadius:14,style:.continuous).strokeBorder(Color.teal,lineWidth:1.5)
+                            RoundedRectangle(cornerRadius:14,style:.continuous).strokeBorder(.tint,lineWidth:1.5)
                         }
                     }
                     .overlay(alignment:.topTrailing) {
                         if selected {
                             Image(systemName:"checkmark.circle.fill").font(.system(size:14))
-                                .foregroundStyle(.teal).padding(5).accessibilityHidden(true)
+                                .foregroundStyle(.tint).padding(5).accessibilityHidden(true)
                         }
                     }
                     .contentShape(Rectangle())
@@ -45,20 +48,9 @@ struct InvestmentIcon: View {
     let kind: InvestmentKind
     let size: CGFloat
 
-    private var color: Color {
-        switch kind {
-        case .gold: return Color(red:0.84,green:0.55,blue:0.08)
-        case .bitcoin: return .orange
-        case .ethereum: return .indigo
-        case .bnb: return Color(red:0.93,green:0.69,blue:0.03)
-        case .usdt: return Color(red:0.04,green:0.59,blue:0.52)
-        case .opg: return Color(red:0.04,green:0.3,blue:0.4)
-        case .other: return .teal
-        }
-    }
     var body: some View {
         ZStack {
-            Circle().fill(color.gradient)
+            Circle().fill(Color(uiColor:.tertiarySystemFill))
             switch kind {
             case .gold: Image(systemName:"square.stack.3d.up.fill")
             case .bitcoin: Image(systemName:"bitcoinsign")
@@ -68,7 +60,7 @@ struct InvestmentIcon: View {
                 CoinGlyph(kind:kind).frame(width:size,height:size)
             }
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(.secondary)
         .font(.system(size:size * 0.57,weight:.semibold))
         .frame(width:size,height:size)
         .accessibilityHidden(true)

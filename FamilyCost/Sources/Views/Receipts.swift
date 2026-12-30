@@ -46,8 +46,8 @@ struct MerchantBadge: View {
         let category = BillCategory.find(tx.categoryId)
         Group {
             if enabled, let image { Image(uiImage: image).resizable().scaledToFill() }
-            else { Image(systemName: category.symbol).font(.body.weight(.medium)).foregroundStyle(category.tint) }
-        }.frame(width: 38, height: 38).background(category.tint.opacity(0.12)).clipShape(Circle())
+            else { Image(systemName: category.symbol).font(.body.weight(.medium)).foregroundStyle(.secondary) }
+        }.frame(width: 38, height: 38).background(Color(.tertiarySystemFill)).clipShape(Circle())
         .task(id: "\(version)-\(enabled)-\(tx.merchant)") {
             image = nil
             guard enabled else { return }
