@@ -11,10 +11,17 @@ struct SMSDebugLogEntry: Codable, Identifiable {
 
 enum SMSDebugLogStore {
     private static let key = "fc_sms_debug_logs_v1"
+    private static var settings: UserDefaults {
+        #if FAMILY_TESTFLIGHT
+        return .standard
+        #else
+        return UserDefaults(suiteName: "group.com.familycost.i4trial") ?? .standard
+        #endif
+    }
 
     static func append(raw: String, outcome: String) {
         if BankTextParser.isSensitiveOrOTP(raw) { return }
-        let store = UserDefaults(suiteName: "group.com.familycost.i4trial") ?? .standard
+        let store = settings
         var list = fetch()
         let masked = maskDigits(raw.trimmingCharacters(in: .whitespacesAndNewlines))
         let entry = SMSDebugLogEntry(
@@ -31,7 +38,7 @@ enum SMSDebugLogStore {
     }
 
     static func fetch() -> [SMSDebugLogEntry] {
-        let store = UserDefaults(suiteName: "group.com.familycost.i4trial") ?? .standard
+        let store = settings
         guard let data = store.data(forKey: key),
               let list = try? JSONDecoder().decode([SMSDebugLogEntry].self, from: data) else {
             return []
@@ -40,7 +47,7 @@ enum SMSDebugLogStore {
     }
 
     static func clear() {
-        let store = UserDefaults(suiteName: "group.com.familycost.i4trial") ?? .standard
+        let store = settings
         store.removeObject(forKey: key)
     }
 

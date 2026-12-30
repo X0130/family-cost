@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   build-i4-trial:
+    if: github.event_name == 'workflow_dispatch' || (!startsWith(github.event.head_commit.message, '[testflight]') && !startsWith(github.event.head_commit.message, '[tf-check]')) || github.ref != 'refs/heads/codex/i4-trial-experience'
     runs-on: macos-15
     steps:
       - name: Checkout

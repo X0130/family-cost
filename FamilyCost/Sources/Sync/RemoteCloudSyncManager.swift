@@ -3,6 +3,7 @@ import Foundation
 import Security
 
 enum SyncTransportMode: String, CaseIterable, Identifiable {
+    case offline = "仅本机"
     case hybrid = "双模（推荐）"
     case nasCloud = "仅 NAS"
     case localWifi = "仅同 Wi-Fi"
@@ -12,7 +13,11 @@ enum SyncTransportMode: String, CaseIterable, Identifiable {
     var usesLocalWifi: Bool { self == .localWifi || self == .hybrid }
 
     static func parse(_ raw: String?) -> SyncTransportMode {
+        #if FAMILY_TESTFLIGHT
+        guard let raw else { return .offline }
+        #else
         guard let raw else { return .hybrid }
+        #endif
         if let exact = SyncTransportMode(rawValue: raw) { return exact }
         if raw.contains("仅 NAS") { return .nasCloud }
         if raw.contains("Wi-Fi") && raw.contains("仅") { return .localWifi }
@@ -36,7 +41,11 @@ enum RemoteSyncProvider: String, CaseIterable, Identifiable {
 /// Persists cloud sync configuration in iOS Keychain so IPA updates and reinstalls
 /// with the same Apple ID never force the user to re-enter NAS URL / API Key / Family Code.
 private enum KeychainSyncConfigStore {
+    #if FAMILY_TESTFLIGHT
+    private static let service = "com.x0130.familycost.sync.config.v1"
+    #else
     private static let service = "com.familycost.sync.config.v1"
+    #endif
     private static let account = "default"
 
     struct Payload: Codable {
@@ -87,7 +96,7 @@ private enum KeychainSyncConfigStore {
 }
 
 struct RemoteSyncConfig {
-    var syncMode: SyncTransportMode = .hybrid
+    var syncMode: SyncTransportMode = SyncTransportMode.parse(nil)
     var provider: RemoteSyncProvider
     var endpointURL: String
     var apiKey: String
@@ -137,7 +146,7 @@ actor RemoteCloudSyncManager {
     private(set) var isConnected: Bool = false
 
     private init() {
-        self.defaults = UserDefaults(suiteName: DatabaseManager.appGroupID) ?? .standard
+        self.defaults = DatabaseManager.settings
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 12
         cfg.timeoutIntervalForResource = 20
@@ -146,7 +155,7 @@ actor RemoteCloudSyncManager {
     }
 
     nonisolated func loadConfig() -> RemoteSyncConfig {
-        let store = UserDefaults(suiteName: DatabaseManager.appGroupID) ?? .standard
+        let store = DatabaseManager.settings
         var endpoint = store.string(forKey: Self.kEndpoint) ?? ""
         var apiKey = store.string(forKey: Self.kApiKey) ?? ""
         var familyCode = store.string(forKey: Self.kFamilyCode) ?? ""
@@ -232,6 +241,12 @@ actor RemoteCloudSyncManager {
         let config = loadConfig()
         applyTransportLifecycle(for: config.syncMode)
 
+        if config.syncMode == .offline {
+            retryTask?.cancel()
+            retryTask = nil
+            await publishStatus(connected:false, text:"仅保存在本机，未开启家庭同步")
+            return
+        }
         var lanSynced = false
         if config.syncMode.usesLocalWifi {
             lanSynced = MultipeerSyncManager.shared.broadcastFamilySnapshot()

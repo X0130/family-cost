@@ -10,7 +10,11 @@ extension Notification.Name {
 /// Reuses DatabaseManager's sanitized FamilySyncPacket and field-level revision merge.
 final class MultipeerSyncManager: NSObject {
     static let shared = MultipeerSyncManager()
+    #if FAMILY_TESTFLIGHT
+    private static let serviceType = "famcost-tf"
+    #else
     private static let serviceType = "famcost-sync"
+    #endif
 
     private let peerID: MCPeerID
     private let session: MCSession
@@ -140,7 +144,7 @@ extension MultipeerSyncManager: MCSessionDelegate {
     }
 
     func session(_ session: MCSession, didReceive data: Data, fromPeer peerID: MCPeerID) {
-        guard let packet = try? JSONDecoder().decode(FamilySyncPacket.self, from: data) else { return }
+        guard isRunning, session.connectedPeers.contains(peerID), let packet = try? JSONDecoder().decode(FamilySyncPacket.self, from: data) else { return }
         do {
             let mergedCount = try DatabaseManager.shared.applyFamilySyncPacket(packet)
             DispatchQueue.main.async {

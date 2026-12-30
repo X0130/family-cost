@@ -1,0 +1,67 @@
+"""Offline checks with fake profile metadata, no signing material or network."""
+import datetime as dt
+import hashlib
+from pathlib import Path
+import plistlib
+import shutil
+import tempfile
+import unittest
+import uuid
+
+import testflight as tf
+
+
+def fixture(suffix=""):
+    team = "ABCDE12345"
+    return {
+        "TeamIdentifier": [team], "ApplicationIdentifierPrefix": [team],
+        "Platform": ["iOS"], "UUID": str(uuid.uuid4()),
+        "ExpirationDate": dt.datetime(2090, 1, 1), "DeveloperCertificates": [b"fixture"],
+        "Entitlements": {"com.apple.developer.team-identifier": team,
+                         "application-identifier": team + ".com.x0130.familycost" + suffix,
+                         "beta-reports-active": True, "get-task-allow": False,
+                         tf.APP_GROUPS: ["group.com.x0130.familycost.widgets"]},
+    }
+
+
+class Checks(unittest.TestCase):
+    identity = hashlib.sha1(b"fixture").hexdigest().upper()
+
+    def test_generation(self):
+        team, profiles, group = tf.settings(fixture(), fixture(".widgets"), self.identity)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ["project.yml", "Sources/Resources/Info.plist", "Widgets/Widgets.entitlements", "Sources/Intents/WidgetEntry.swift"]:
+                (root / name).parent.mkdir(exist_ok=True, parents=True)
+                shutil.copyfile(Path(__file__).resolve().parents[1] / "FamilyCost" / name, root / name)
+            tf.configure(root, team, profiles, group)
+            project = (root / "project.yml").read_text(encoding="utf-8")
+            self.assertIn("PRODUCT_BUNDLE_IDENTIFIER: com.familycost.app\n", project)
+            self.assertEqual(project.count("FAMILY_TESTFLIGHT"), 2)
+            self.assertNotIn(tf.TRIAL_ID, project)
+            info = plistlib.loads((root / "Sources/Resources/Info.plist").read_bytes())
+            self.assertEqual(info["CFBundleURLTypes"][0]["CFBundleURLSchemes"], ["familycost-tf"])
+            self.assertNotIn("_famcost-sync._tcp", info["NSBonjourServices"])
+            for bundle, profile in profiles.items():
+                self.assertIn(f'PRODUCT_BUNDLE_IDENTIFIER: "{bundle}"', project)
+                self.assertIn(f'PROVISIONING_PROFILE_SPECIFIER: "{profile}"', project)
+            self.assertEqual(plistlib.loads((root / "Widgets/Widgets.entitlements").read_bytes())[tf.APP_GROUPS], [group])
+            self.assertIn(group, (root / "Sources/Intents/WidgetEntry.swift").read_text(encoding="utf-8"))
+
+    def test_mismatches(self):
+        for change in [{"ExpirationDate": dt.datetime(2000, 1, 1)}, {"ProvisionedDevices": ["device"]},
+                       {"TeamIdentifier": ["ZZZZZ12345"]}, {"DeveloperCertificates": [b"other"]}]:
+            item = fixture(".widgets")
+            item.update(change)
+            with self.assertRaises(ValueError):
+                tf.settings(fixture(), item, self.identity)
+        for ent in [{tf.APP_GROUPS: []}, {"get-task-allow": True}, {"beta-reports-active": False},
+                    {"application-identifier": "ABCDE12345.com.x0130.familycost"}]:
+            item = fixture(".widgets")
+            item["Entitlements"].update(ent)
+            with self.assertRaises(ValueError):
+                tf.settings(fixture(), item, self.identity)
+
+
+if __name__ == "__main__":
+    unittest.main()

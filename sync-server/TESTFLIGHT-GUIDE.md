@@ -1,50 +1,18 @@
-# 688 元官方 Apple Developer 账号 · 全自动 TestFlight 发布指南（纯 Windows，无需 Mac）
+# FamilyCost 小组件版 TestFlight 发布
 
-一个 688 元/年的苹果官方开发者账号可以发布**无限款**你以后开发的软件，且下面生成的 `.p8` 密钥与 `.p12` 发布证书**全部一次配置、所有新软件通用**。
+仅在 `codex/i4-trial-experience` 使用。保留旧版和旧 NAS 数据。不要向 main 合并或从 main 执行同名工作流。
 
-## 1. 开通账号（约 1~2 天审核通过）
-1. 在你的 iPhone 上从 App Store 下载官方 **Apple Developer** App。
-2. 登录你的 Apple ID，进入「现在注册（Enroll）」，完成人脸实名认证并支付 688 元/年。
+## 首次配置
 
-## 2. 一次性拿到 2 个通用文件（以后做别的软件直接复用）
+1. 在 Apple Developer 注册两个显式应用标识 `com.x0130.familycost`、`com.x0130.familycost.widgets`。两者都启用 App Groups，选择同一个新组 `group.com.x0130.familycost.widgets`。若标识已被占用，先同步调整 scripts/testflight.py、相关测试和钥匙串标识。
+2. 在 App Store Connect 新建一个 iOS App，使用主应用标识。小组件随主应用分发。用户和访问 → 集成中申请 API 访问，创建仅用于上传的团队密钥，使用满足上传要求的最低权限。仅在本地保管密钥。
+3. 创建 Apple Distribution 证书，保管含私钥的加密 p12 文件。为两个应用标识分别生成 App Store Connect 类型的描述文件，选同一证书。不要把签名材料提交到仓库、工件或聊天中。
+4. 在 GitHub 的 familycost-testflight 环境中仅允许上述分支部署。用已登录的 GitHub CLI 运行 scripts/setup-testflight-secrets.ps1，传入 AscKeyId、AscIssuerId、AscP8Path、DistP12Path、AppProfile 和 WidgetProfile。脚本交互式读取证书密码，只写入环境密钥。不要在仓库级设置发布密钥。
+5. 在 TestFlight 内部测试组中按需启用自动分发并选定测试员。上传后仍须核对 Apple 处理状态及合规提示。外部测试可能需要 Beta 审核。
 
-### A. 生成 App Store Connect API 密钥（`.p8`）
-1. 登录 [App Store Connect](https://appstoreconnect.apple.com) -> **用户和访问 -> 集成 -> App Store Connect API**。
-2. 点 `+` 创建团队密钥，名称填 `GitHubCI`，访问权限选 **管理员（Admin）** 或 **App 管理（App Manager）**。
-3. 记下页面上的 **Issuer ID** 和 **密钥 ID（Key ID）**，并点击 **下载 API 密钥**（保存 `AuthKey_XXXX.p8`）。
+## 后续更新
 
-### B. 零 Mac 合成 Apple Distribution 发布证书（`.p12`）
-1. 在 Windows 运行脚本生成证书请求文件（约 1 秒）：
-   ```powershell
-   .\scripts\generate-apple-csr.ps1 -Email "你的AppleID邮箱"
-   ```
-2. 登录 [Apple Developer 后台](https://developer.apple.com/account) -> **Certificates -> `+`** -> 选 **Apple Distribution** -> 上传桌面 `apple-cert\AppleDistribution.csr` -> 下载 `distribution.cer`（顺手在页面右上角记下你的 10 位 **Team ID**）。
-3. 运行脚本合成 `.p12`（把密码换成你自定义的密码）：
-   ```powershell
-   .\scripts\build-p12.ps1 `
-     -CerPath "你的下载路径\distribution.cer" `
-     -PrivateKeyPath "$env:USERPROFILE\Desktop\apple-cert\dist_private.key" `
-     -Password "你的自定义证书密码"
-   ```
-
-## 3. 在 App Store Connect 新建「家账」条目（每款新软件只需建一次）
-1. 先在 [Apple Developer -> Identifiers](https://developer.apple.com/account/resources/identifiers/list) 点 `+` 注册唯一 Bundle ID（例如 `com.x0130.familycost`）。
-2. 在 [App Store Connect -> App](https://appstoreconnect.apple.com/apps) 点 `+` -> **新建 App**，平台选 iOS，名称填「家账」，套装 ID 选刚才注册的 `com.x0130.familycost`。
-3. 进入该 App 的 **TestFlight -> 内部测试** -> 新建内部测试组（如「家庭成员」），把**你自己和配偶的 Apple ID** 加进测试员（配偶邮箱收到苹果邀请后点接受即可）。
-
-## 4. 一键写入 GitHub Secrets 并自动发版
-运行一次即可自动打包、签名并直传 TestFlight（也可以直接把参数交给我帮你执行）：
-```powershell
-.\scripts\setup-testflight-secrets.ps1 `
-  -TeamId "你的10位TeamID" `
-  -BundleId "com.x0130.familycost" `
-  -AscKeyId "你的KeyID" `
-  -AscIssuerId "你的IssuerID" `
-  -AscP8Path "你的路径\AuthKey_XXXX.p8" `
-  -DistP12Path "$env:USERPROFILE\Desktop\apple-cert\distribution.p12" `
-  -DistP12Password "你的自定义证书密码"
-```
-
-## 5. 以后每次开发新版本或新软件有多省心
-- **更新家账**：我改完代码推送 -> 在 GitHub Actions 运行 `Deploy to TestFlight` -> 4~6 分钟后两部 iPhone 的 **TestFlight** 自动弹更新通知，点一下「更新」无损覆盖（免数据线、免开开发者模式、免国内备案、90 天自动续期）。
-- **以后开发别的软件**：直接把同一个 `AuthKey.p8`、`distribution.p12`、`Team ID` 写进新仓库的 Secrets，只需改一个新 `APP_BUNDLE_ID`，5 分钟照样实现全自动 TestFlight 发版！
+- 交付版本的提交信息以 `[testflight]` 开头，推送试用分支后先检查，再签名上传至 TestFlight。不会提交 App Store 正式审核。
+- 只验证归档时使用 `[tf-check]` 前缀。普通开发提交保留试用验证流程。发布前确认应用版本号与扩展相同。任务以运行编号加 100 作为构建号，已成功上传的版本不要用重跑复用构建号。
+- TestFlight 应用拥有独立的本机数据库和钥匙串，首次默认关闭 NAS 和局域网同步。两个账本入口在本机以零预算创建，记账示例不落库。首次为家人开通 NAS 时生成全新的家庭口令，在新版设备间共享。旧口令会重新合并旧记录。
+- 保留旧版供查账，注意在快捷指令中重新选择新版的动作。以后覆盖更新使用相同签名团队、标识和应用组，不设置启动清库逻辑。

@@ -65,7 +65,7 @@ final class AppViewModel: ObservableObject {
         }
     }
     @Published var lastMonthFamilyExpenseCents: Int = 0
-    @Published var familyBudgetCents: Int = 800_000
+    @Published var familyBudgetCents: Int = 0
     @Published var syncBannerText: String?
     @Published var memberName: String = DatabaseManager.shared.currentMemberName
     @Published var remoteConfig: RemoteSyncConfig = RemoteCloudSyncManager.shared.loadConfig()
@@ -101,6 +101,9 @@ final class AppViewModel: ObservableObject {
                     let nasText = await RemoteCloudSyncManager.shared.lastStatusText
 
                     switch cfg.syncMode {
+                    case .offline:
+                        self?.remoteConnected = false
+                        self?.remoteStatusText = "仅保存在本机，未开启家庭同步"
                     case .localWifi:
                         self?.remoteConnected = lanConnected
                         self?.remoteStatusText = lanText
@@ -127,7 +130,8 @@ final class AppViewModel: ObservableObject {
         pollingTask = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
-                if RemoteCloudSyncManager.shared.loadConfig().isConfigured {
+                let config = RemoteCloudSyncManager.shared.loadConfig()
+                if config.syncMode.usesNAS && config.isConfigured {
                     await RemoteCloudSyncManager.shared.syncNow(reason: "定时拉取")
                 }
             }
@@ -262,6 +266,8 @@ final class AppViewModel: ObservableObject {
             } else {
                 headline = "本月家庭净支出比上月多花 \(MoneyFormat.yuan(fromCents: diff))"
             }
+        } else if familyBudgetCents <= 0 {
+            headline = "尚未设置家庭月预算"
         } else if thisExp > familyBudgetCents {
             headline = "本月家庭支出已超出预算 \(MoneyFormat.yuan(fromCents: thisExp - familyBudgetCents))"
         } else {
@@ -437,6 +443,7 @@ final class AppViewModel: ObservableObject {
         reload()
     }
 
+    #if !FAMILY_TESTFLIGHT
     func importStarterRecurringTemplates() {
         let now = Int64(Date().timeIntervalSince1970)
         let me = DatabaseManager.shared.currentMemberName
@@ -452,6 +459,8 @@ final class AppViewModel: ObservableObject {
         triggerRemoteSync(reason: "导入固定支出模板")
         reload()
     }
+
+    #endif
 
     func recordRecurringItemNow(_ item: RecurringItem, due: Date? = nil) {
         let date = due ?? Date()
@@ -729,6 +738,7 @@ final class AppViewModel: ObservableObject {
         reload()
     }
 
+    #if !FAMILY_TESTFLIGHT
     func simulateScreenshotParse(sample: SamplePaymentScreen) {
         guard let parsed = PaymentLayoutParser.parse(sample.ocrLines),
               let resolved = try? BillResolver.resolve(parsed),
@@ -745,8 +755,10 @@ final class AppViewModel: ObservableObject {
             : "已入账：\(result.record.merchant) \(result.record.formattedAmount)（\(resolved.routingReason)）"
         reload()
     }
+    #endif
 }
 
+#if !FAMILY_TESTFLIGHT
 struct SamplePaymentScreen: Identifiable {
     let id = UUID()
     let title: String
@@ -785,3 +797,4 @@ struct SamplePaymentScreen: Identifiable {
         )
     ]
 }
+#endif

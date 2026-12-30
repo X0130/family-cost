@@ -29,12 +29,12 @@ actor RemoteAIClassifier {
 
     nonisolated static var isEnabled: Bool {
         get {
-            let store = UserDefaults(suiteName: DatabaseManager.appGroupID) ?? .standard
+            let store = DatabaseManager.settings
             if store.object(forKey: kEnabled) == nil { return true }
             return store.bool(forKey: kEnabled)
         }
         set {
-            let store = UserDefaults(suiteName: DatabaseManager.appGroupID) ?? .standard
+            let store = DatabaseManager.settings
             store.set(newValue, forKey: kEnabled)
         }
     }

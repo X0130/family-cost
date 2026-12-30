@@ -29,6 +29,11 @@ struct WidgetAmounts: Codable, Equatable {
 }
 
 enum WidgetStore {
+    #if FAMILY_TESTFLIGHT
+    static let scheme = "familycost-tf"
+    #else
+    static let scheme = "familycost-i4"
+    #endif
     static var defaults: UserDefaults? {
         let group = "group.com.familycost.i4trial.widgets"
         guard FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) != nil else { return nil }

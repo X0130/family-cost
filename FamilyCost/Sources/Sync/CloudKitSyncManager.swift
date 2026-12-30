@@ -17,7 +17,7 @@ actor CloudKitSyncManager {
     private var sharedStateSerializationURL: URL
 
     private init() {
-        let dir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: DatabaseManager.appGroupID)
+        let dir = DatabaseManager.groupContainer
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         stateSerializationURL = dir.appendingPathComponent("ck_sync_state.bin")
         sharedStateSerializationURL = dir.appendingPathComponent("ck_shared_sync_state.bin")

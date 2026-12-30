@@ -391,7 +391,7 @@ private struct CloudSyncSettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var nameInput: String = ""
-    @State private var syncMode: SyncTransportMode = .hybrid
+    @State private var syncMode: SyncTransportMode = SyncTransportMode.parse(nil)
     @State private var provider: RemoteSyncProvider = .customHTTP
     @State private var endpointURL: String = ""
     @State private var apiKey: String = ""
@@ -418,6 +418,11 @@ private struct CloudSyncSettingsView: View {
                 TextField("本机称呼（如：陈默 / 林夏）", text: $nameInput)
             }
 
+            if syncMode == .offline {
+                Section {
+                    Text("当前账本只保存在这台设备。切换同步方式并保存后才会连接家人。").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
             if syncMode.usesLocalWifi {
                 Section("同 Wi-Fi / 局域网自动同步") {
                     Text("两部手机连入同一个 Wi-Fi（或开启蓝牙靠近）时，自动加密发现并秒级同步家庭账本、共享账户与存钱罐，无需 NAS 或公网。")
@@ -425,12 +430,14 @@ private struct CloudSyncSettingsView: View {
                         .foregroundStyle(Color.secondary)
                     Button("立即搜索同一 Wi-Fi 下的配偶手机") {
                         MultipeerSyncManager.shared.restartDiscovery()
-                    }
+                    }.disabled(!viewModel.remoteConfig.syncMode.usesLocalWifi)
                     .tint(.teal)
                 }
             }
 
             if syncMode.usesNAS {
+                Text("想从空白开始，请生成新的家庭口令。使用旧口令会合并旧账本中的家庭数据。")
+                    .font(.footnote).foregroundStyle(.secondary)
                 DisclosureGroup("高级连接设置", isExpanded: $expanded) {
                     Picker("同步服务", selection: $provider) {
                         ForEach(RemoteSyncProvider.allCases) { item in

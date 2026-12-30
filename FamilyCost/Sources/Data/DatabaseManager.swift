@@ -3,7 +3,15 @@ import GRDB
 
 final class DatabaseManager {
     static let shared = DatabaseManager()
-    static let appGroupID = "group.com.familycost.i4trial"
+    // The TestFlight app has its own sandbox. Only formatted widget totals are shared.
+    #if FAMILY_TESTFLIGHT
+    static var settings: UserDefaults { .standard }
+    static var groupContainer: URL? { nil }
+    #else
+    private static let appGroupID = "group.com.familycost.i4trial"
+    static var settings: UserDefaults { UserDefaults(suiteName: Self.appGroupID) ?? .standard }
+    static var groupContainer: URL? { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Self.appGroupID) }
+    #endif
     static let familyLedgerID = "ledger_family_default"
     static let personalLedgerID = "ledger_personal_default"
 
@@ -17,7 +25,7 @@ final class DatabaseManager {
     }
 
     var currentMemberId: String {
-        let defaults = UserDefaults(suiteName: Self.appGroupID) ?? .standard
+        let defaults = Self.settings
         if let existing = defaults.string(forKey: "member_id") {
             return existing
         }
@@ -28,11 +36,11 @@ final class DatabaseManager {
 
     var currentMemberName: String {
         get {
-            let defaults = UserDefaults(suiteName: Self.appGroupID) ?? .standard
+            let defaults = Self.settings
             return defaults.string(forKey: "member_name") ?? "我"
         }
         set {
-            let defaults = UserDefaults(suiteName: Self.appGroupID) ?? .standard
+            let defaults = Self.settings
             defaults.set(newValue, forKey: "member_name")
         }
     }
@@ -75,14 +83,14 @@ final class DatabaseManager {
 
     private static func resolveDatabaseURL() -> URL {
         let baseDir: URL
-        if let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID) {
+        if let container = groupContainer {
             baseDir = container
         } else {
             baseDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         }
         let dir = baseDir.appendingPathComponent("FamilyCost", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let defaults = UserDefaults(suiteName: appGroupID) ?? .standard
+        let defaults = Self.settings
         return dir.appendingPathComponent(defaults.string(forKey: "activeDB") ?? "familycost.sqlite")
     }
     static func snapshots() throws -> [URL] {
@@ -172,7 +180,7 @@ final class DatabaseManager {
         let recovered = try DatabasePool(path: destination.path)
         try migrator.migrate(recovered)
         try Self.verify(destination)
-        (UserDefaults(suiteName: Self.appGroupID) ?? .standard).set(name, forKey: "activeDB")
+        Self.settings.set(name, forKey: "activeDB")
     }
 
 
@@ -330,12 +338,19 @@ final class DatabaseManager {
             let ledgerCount = try Ledger.fetchCount(db)
             guard ledgerCount == 0 else { return }
 
+            #if FAMILY_TESTFLIGHT
+            let familyLimit = 0
+            let personalLimit = 0
+            #else
+            let familyLimit = 800_000
+            let personalLimit = 300_000
+            #endif
             let family = Ledger(
                 id: Self.familyLedgerID,
                 name: "家庭共同账本",
                 kind: .family,
                 ckZoneName: CloudKitSyncManager.familyZoneName,
-                monthlyBudgetCents: 800_000,
+                monthlyBudgetCents: familyLimit,
                 updatedAt: seedEpoch
             )
             let personal = Ledger(
@@ -343,12 +358,13 @@ final class DatabaseManager {
                 name: "我的个人账本",
                 kind: .personal,
                 ckZoneName: nil,
-                monthlyBudgetCents: 300_000,
+                monthlyBudgetCents: personalLimit,
                 updatedAt: seedEpoch
             )
             try family.insert(db)
             try personal.insert(db)
 
+            #if !FAMILY_TESTFLIGHT
             let starterAccounts: [Account] = [
                 Account(
                     id: "acc_shared_pot",
@@ -414,6 +430,7 @@ final class DatabaseManager {
             for account in starterAccounts {
                 try account.insert(db)
             }
+            #endif
         }
     }
 
@@ -1029,7 +1046,7 @@ final class DatabaseManager {
                 senderName: currentMemberName,
                 sharedAccounts: sharedAccounts,
                 familyTransactions: familyTxs,
-                familyBudgetCents: familyLedger?.monthlyBudgetCents ?? 800_000,
+                familyBudgetCents: familyLedger?.monthlyBudgetCents ?? 0,
                 familyBudgetUpdatedAt: familyLedger?.updatedAt ?? 1,
                 recurringItems: recurring,
                 savingsGoals: goals,

@@ -366,13 +366,15 @@ struct StatsView: View {
             NavigationLink {
                 MonthlyBudgetEditor()
             } label: {
-                LabeledContent("家庭月预算", value: money(viewModel.familyBudgetCents))
+                LabeledContent("家庭月预算", value: viewModel.familyBudgetCents > 0 ? money(viewModel.familyBudgetCents) : "未设置")
             }
-            NavigationLink(value:BillBreakdown.family) {
-                LabeledContent(rest < 0 ? "超出预算" : "预算剩余",value:money(abs(rest)))
-            }
-            if Calendar.current.isDate(Date(), equalTo: viewModel.selectedMonth, toGranularity: .month) {
-                LabeledContent("剩余日均可用", value: money(insight.dailyRemainingCents))
+            if viewModel.familyBudgetCents > 0 {
+                NavigationLink(value:BillBreakdown.family) {
+                    LabeledContent(rest < 0 ? "超出预算" : "预算剩余",value:money(abs(rest)))
+                }
+                if Calendar.current.isDate(Date(), equalTo: viewModel.selectedMonth, toGranularity: .month) {
+                    LabeledContent("剩余日均可用", value: money(insight.dailyRemainingCents))
+                }
             }
             LabeledContent("每月固定支出", value: money(insight.fixedMonthlyCents))
             if insight.topCategoryCents > 0 {
@@ -429,12 +431,14 @@ struct StatsView: View {
                             .font(.caption)
                             .foregroundStyle(Color.secondary)
                         HStack(spacing: 10) {
+                            #if !FAMILY_TESTFLIGHT
                             Button("导入常见模板") {
                                 viewModel.importStarterRecurringTemplates()
                             }
                             .buttonStyle(.borderedProminent)
                             .tint(.teal)
 
+                            #endif
                             Button("手动添加") {
                                 showAddRecurring = true
                             }
@@ -593,7 +597,7 @@ private struct MonthlyBudgetEditor: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("当前月预算", value: MoneyFormat.display(model.familyBudgetCents, hidden: hidden))
+                LabeledContent("当前月预算", value: model.familyBudgetCents > 0 ? MoneyFormat.display(model.familyBudgetCents, hidden: hidden) : "未设置")
                 HStack {
                     Text("新月预算")
                     TextField("金额（元）", text: $input)

@@ -1,2 +1,12 @@
 dist/
 .DS_Store
+*.p8
+*.p12
+*.key
+*.pem
+*.csr
+*.cer
+*.mobileprovision
+*.xcarchive/
+*.ipa
+__pycache__/

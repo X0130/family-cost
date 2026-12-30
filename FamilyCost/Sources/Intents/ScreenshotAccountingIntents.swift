@@ -292,9 +292,12 @@ struct QuickCheckFamilyBudgetIntent: AppIntent {
         let txs = try DatabaseManager.shared.fetchTransactions(scope: .family, month: Date())
         let netCents = txs.reduce(0) { $0 + $1.netCost }
         let budget = try DatabaseManager.shared.fetchLedgers()
-            .first(where: { $0.id == DatabaseManager.familyLedgerID })?.monthlyBudgetCents ?? 800_000
+            .first(where: { $0.id == DatabaseManager.familyLedgerID })?.monthlyBudgetCents ?? 0
         let remaining = max(0, budget - netCents)
         if MoneyFormat.isHidden || UserDefaults.standard.bool(forKey: "fc_faceid_lock_enabled_v1") { return .result(dialog: IntentDialog("已隐藏金额")) }
+        guard budget > 0 else {
+            return .result(dialog: IntentDialog("本月家庭净支出 \(MoneyFormat.yuan(fromCents: netCents))，尚未设置预算。"))
+        }
         return .result(dialog: IntentDialog("本月家庭净支出 \(MoneyFormat.yuan(fromCents: netCents))，预算剩余 \(MoneyFormat.yuan(fromCents: remaining))。"))
     }
 }

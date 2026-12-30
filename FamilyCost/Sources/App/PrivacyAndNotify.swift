@@ -8,11 +8,11 @@ enum AutoNotifyPreference {
 
     static var isEnabled: Bool {
         get {
-            let store = UserDefaults(suiteName: DatabaseManager.appGroupID) ?? .standard
+            let store = DatabaseManager.settings
             return store.bool(forKey: key)
         }
         set {
-            let store = UserDefaults(suiteName: DatabaseManager.appGroupID) ?? .standard
+            let store = DatabaseManager.settings
             store.set(newValue, forKey: key)
         }
     }

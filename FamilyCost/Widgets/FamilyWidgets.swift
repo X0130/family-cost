@@ -36,7 +36,7 @@ struct BudgetProvider: TimelineProvider {
 struct BudgetWidget: Widget {
     var style = "Today"
     private static func destination(_ ledger: String?) -> URL? {
-        let base = "familycost-i4://expense"
+        let base = WidgetStore.scheme + "://expense"
         switch ledger {
         case "家庭": return URL(string: base + "?book=family")
         case "我的": return URL(string: base + "?book=personal")

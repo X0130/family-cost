@@ -331,7 +331,7 @@ struct LedgerHomeView: View {
                 ContentUnavailableView {
                     Label(filtering ? "没有匹配的账单" : "本月还没有账单", systemImage: filtering ? "magnifyingglass" : "receipt")
                 } description: {
-                    Text(filtering ? "试试其他关键词或扩大时间范围" : "点下方加号记一笔")
+                    Text(filtering ? "试试其他关键词或扩大时间范围" : "点下方加号记一笔，或长按说「早餐花了 12 元」")
                 } actions: {
                     if filtering { Button("清除筛选", action: clearFilters) }
                 }
