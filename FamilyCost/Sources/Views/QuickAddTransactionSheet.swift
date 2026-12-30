@@ -1071,7 +1071,7 @@ struct QuickAddTransactionSheet: View {
                 return
             }
             if let name = command.account {
-                let matches = viewModel.visibleAccounts.filter { ($0.account.scope == .shared) == isFamily && $0.account.name.contains(name) }
+                let matches = viewModel.visibleAccounts.filter { ($0.account.scope == .shared) == isFamily && $0.account.matchesSpokenAccount(name) }
                 guard matches.count == 1,let match = matches.first else {
                     throw LedgerError("当前账本无法唯一匹配「\(name)」，请删去账户名，手动选择账户后再识别")
                 }

@@ -3,7 +3,11 @@ import SwiftUI
 struct AccountsView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @AppStorage("fc_hide_amounts") private var hideAmounts = false
-    @State private var showAddAccount = false
+    private enum NewAccount: String, Identifiable {
+        case blank, pocket
+        var id: String { rawValue }
+    }
+    @State private var newAccount: NewAccount?
     @State private var compact = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     let active: Bool
@@ -165,7 +169,8 @@ struct AccountsView: View {
                 ToolbarItem(placement:.topBarLeading) { HomeScopeMenu() }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Button { showAddAccount = true } label: { Label("新建账户",systemImage:"creditcard") }
+                        Button { newAccount = .blank } label: { Label("新建账户",systemImage:"creditcard") }
+                        Button { newAccount = .pocket } label: { Label("支付宝小荷包",systemImage:"bag.fill") }
                         Button { addInvestment = true } label: { Label("添加理财持仓",systemImage:"chart.line.uptrend.xyaxis") }
                         Button { showAddGoal = true } label: { Label("新建存钱目标",systemImage:"target") }
                         Menu("账户显示方式") {
@@ -186,8 +191,8 @@ struct AccountsView: View {
                 HoldingEditor(onSaved:{ savedInvestment = true })
             }
             .navigationDestination(isPresented:$showingMarkets) { InvestmentPage(quotes:quotes) }
-            .sheet(isPresented: $showAddAccount) {
-                AddAccountSheet(scope:viewModel.scope == .personal ? .private : .shared)
+            .sheet(item:$newAccount) { preset in
+                AddAccountSheet(scope:viewModel.scope == .personal ? .private : .shared,pocket:preset == .pocket)
             }
             .navigationDestination(item: $showingAccount) { acc in
                 if reduced { AccountDetails(accountID:acc.id) }
@@ -279,7 +284,7 @@ struct AccountsView: View {
                 PeekMoney(cents:item.currentBalanceCents,hidden:hideAmounts)
                     .font(.headline.monospacedDigit()).contentTransition(.numericText())
             }.lineLimit(1).minimumScaleFactor(0.6)
-            if last { Text(account.type.displayName).font(.footnote).opacity(0.85) }
+            if last { Text(account.typeLabel).font(.footnote).opacity(0.85) }
         }.padding(.horizontal,16).padding(.vertical,17).foregroundStyle(.white)
         .frame(maxWidth:.infinity,alignment:.leading)
         .background(account.brand.color.gradient,in:UnevenRoundedRectangle(topLeadingRadius:18,
@@ -311,7 +316,7 @@ private struct AccountRow: View {
                     Label(account.name, systemImage: account.brand.symbol)
                         .font(.headline)
                     Spacer()
-                    Text(account.type.displayName).font(.footnote).foregroundStyle(.white.opacity(0.85))
+                    Text(account.typeLabel).font(.footnote).foregroundStyle(.white.opacity(0.85))
                 }
                 Text(amount).font(.title2.bold().monospacedDigit())
                     .lineLimit(1).minimumScaleFactor(0.5)
@@ -447,16 +452,57 @@ private func openingBalance(_ text: String) -> Double? {
     return Double(negative ? -cents : cents) / 100
 }
 
+// The preset uses existing account types so older devices can still sync it.
+private enum AccountChoice: Hashable {
+    case standard(AccountType), pocket
+
+    func storedType(_ scope: AccountScope) -> AccountType {
+        switch self {
+        case .standard(let type): return type
+        case .pocket: return scope == .shared ? .sharedPot : .wallet
+        }
+    }
+}
+
+private struct AccountChoicePicker: View {
+    @Binding var choice: AccountChoice
+    @Binding var name: String
+    @Binding var keywords: String
+
+    var body: some View {
+        Picker("账户类型",selection:Binding(get:{ choice },set:{ next in
+            if next == .pocket {
+                if name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { name = Account.pocketName }
+                if !keywords.contains(Account.pocketKeyword) {
+                    keywords = keywords.isEmpty ? Account.pocketKeyword : Account.pocketKeyword + "," + keywords
+                }
+            } else if choice == .pocket {
+                if name == Account.pocketName { name = "" }
+                if keywords == Account.pocketKeyword { keywords = "" }
+                else if keywords.hasPrefix(Account.pocketKeyword + ",") { keywords.removeFirst(Account.pocketKeyword.count + 1) }
+            }
+            choice = next
+        })) {
+            ForEach(AccountType.allCases,id:\.self) { type in
+                Text(type.displayName).tag(AccountChoice.standard(type))
+            }
+            Label(Account.pocketName,systemImage:"bag.fill").tag(AccountChoice.pocket)
+        }
+    }
+}
+
 private struct AddAccountSheet: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
 
     @State private var name = ""
     @State private var scope: AccountScope = .shared
-    @State private var type: AccountType = .sharedPot
-    init(scope:AccountScope) {
+    @State private var choice: AccountChoice
+    init(scope:AccountScope,pocket:Bool) {
         _scope = State(initialValue:scope)
-        _type = State(initialValue:scope == .private ? .debit : .sharedPot)
+        _choice = State(initialValue:pocket ? .pocket : .standard(scope == .private ? .debit : .sharedPot))
+        _name = State(initialValue:pocket ? Account.pocketName : "")
+        _keywordsText = State(initialValue:pocket ? Account.pocketKeyword : "")
     }
     @State private var initialText = ""
     @State private var keywordsText = ""
@@ -471,16 +517,17 @@ private struct AddAccountSheet: View {
                     Text("仅自己可见").tag(AccountScope.private)
                 }
                 } else { LabeledContent("账本",value:viewModel.scope.rawValue) }
-                Picker("账户类型", selection: $type) {
-                    ForEach(AccountType.allCases, id: \.self) { t in
-                        Text(t.displayName).tag(t)
-                    }
-                }
+                AccountChoicePicker(choice:$choice,name:$name,keywords:$keywordsText)
                 TextField("期初余额（元）", text: $initialText)
                     .keyboardType(.decimalPad)
-                TextField("自动识别关键词（逗号分隔，如 8821,小荷包）", text: $keywordsText)
+                if choice == .pocket {
+                    Text("手动记录余额，不会连接支付宝。付款方式写明「小荷包」时才匹配此账户。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    TextField("自动识别关键词（逗号分隔，如 8821,小荷包）", text: $keywordsText)
+                }
             }
-            .navigationTitle("新增账户")
+            .navigationTitle(choice == .pocket ? "添加支付宝小荷包" : "新增账户")
             .ledgerAlert(viewModel)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -492,12 +539,19 @@ private struct AddAccountSheet: View {
                             viewModel.problem = "期初余额最多保留两位小数"
                             return
                         }
+                        let title = name.trimmingCharacters(in:.whitespacesAndNewlines)
+                        if choice == .pocket, (viewModel.accountSummaries + viewModel.archivedAccounts).contains(where:{
+                            $0.account.scope == scope && $0.account.name == title
+                        }) {
+                            viewModel.problem = "此账本已有同名账户，请检查已归档账户或更换名称。"
+                            return
+                        }
                         viewModel.addAccount(
-                            name: name,
+                            name: title,
                             scope: scope,
-                            type: type,
+                            type: choice.storedType(scope),
                             initialYuan: initial,
-                            keywordsCSV: keywordsText
+                            keywordsCSV: choice == .pocket ? Account.pocketKeyword : keywordsText
                         )
                         guard viewModel.problem == nil else { return }
                         dismiss()
@@ -608,7 +662,7 @@ private struct EditAccountSheet: View {
     @AppStorage("fc_hide_amounts") private var hidden = false
     @State private var name = ""
     @State private var scope: AccountScope = .private
-    @State private var type: AccountType = .debit
+    @State private var choice: AccountChoice = .standard(.debit)
     @State private var initialText = ""
     @State private var keywordsText = ""
     @State private var confirmDelete = false
@@ -622,17 +676,17 @@ private struct EditAccountSheet: View {
                         Text("仅自己可见（私密）").tag(AccountScope.private)
                         Text("双方共享（家庭同步）").tag(AccountScope.shared)
                     }
-                    Picker("账户类型", selection: $type) {
-                        ForEach(AccountType.allCases, id: \.self) { t in
-                            Text(t.displayName).tag(t)
-                        }
-                    }
+                    AccountChoicePicker(choice:$choice,name:$name,keywords:$keywordsText)
                     if hidden {
                         LabeledContent("期初余额", value: "¥****")
                     } else {
                         TextField("期初余额（元）", text: $initialText).keyboardType(.decimalPad)
                     }
-                    TextField("自动识别关键词（如 4 位尾号）", text: $keywordsText)
+                    if choice == .pocket {
+                        LabeledContent("支付方式",value:Account.pocketName)
+                    } else {
+                        TextField("自动识别关键词（如 4 位尾号）", text: $keywordsText)
+                    }
                 }
 
                 Section {
@@ -669,9 +723,9 @@ private struct EditAccountSheet: View {
                             account,
                             name: name,
                             scope: scope,
-                            type: type,
+                            type: choice.storedType(scope),
                             initialYuan: initial,
-                            keywordsCSV: keywordsText
+                            keywordsCSV: choice == .pocket && !account.isAlipayPocket ? Account.pocketKeyword : keywordsText
                         ) {
                             dismiss()
                         }
@@ -682,9 +736,14 @@ private struct EditAccountSheet: View {
             .onAppear {
                 name = account.name
                 scope = account.scope
-                type = account.type
+                choice = account.isAlipayPocket ? .pocket : .standard(account.type)
                 initialText = String(format: "%.2f", Double(account.initialBalanceCents) / 100.0)
-                keywordsText = account.matchKeywords.joined(separator: ",")
+                var keywords = account.matchKeywords
+                // A legacy pocket may be identified by its name alone. Keep it identifiable after a rename.
+                if account.isAlipayPocket && !keywords.contains(where:{ $0.contains(Account.pocketKeyword) }) {
+                    keywords.insert(Account.pocketKeyword,at:0)
+                }
+                keywordsText = keywords.joined(separator: ",")
             }
         }
     }

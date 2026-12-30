@@ -3,6 +3,12 @@ import Foundation
 @main
 struct EntrySelfVerify {
     static func main() throws {
+        let pocket = try SpokenLedger.instruction("用支付宝小荷包买菜35元")
+        let shortPocket = try SpokenLedger.instruction("用小荷包买菜35元")
+        let alipay = try SpokenLedger.instruction("用支付宝买菜35元")
+        precondition(pocket.account == "小荷包" && shortPocket.account == pocket.account)
+        precondition(alipay.account == "支付宝" && pocket.text == "买菜35元" && pocket.text == alipay.text)
+        precondition((try? SpokenLedger.instruction("用支付宝和小荷包买菜35元")) == nil)
         precondition(MoneyFormat.groupedExpression("1234567.00+1200-0.5") == "1,234,567.00+1,200-0.5")
         precondition(MoneyFormat.groupedExpression("1234.") == "1,234.")
         var local = Calendar(identifier:.gregorian)

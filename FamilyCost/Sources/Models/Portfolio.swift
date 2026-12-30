@@ -1,12 +1,25 @@
 import Foundation
 
 enum InvestmentKind: String, Codable, CaseIterable {
-    case gold = "XAU", bitcoin = "BTC", other = "manual"
+    // These raw values are persisted in both personal and shared positions.
+    case gold = "XAU", bitcoin = "BTC", ethereum = "ETH", bnb = "BNB", usdt = "USDT", other = "manual"
+    static let quoted = allCases.filter { $0 != .other }
+    static let coins = quoted.filter { $0 != .gold }
+
+    var coinID: String? {
+        switch self {
+        case .bitcoin: return "bitcoin"
+        case .ethereum: return "ethereum"
+        case .bnb: return "binancecoin"
+        case .usdt: return "tether"
+        case .gold, .other: return nil
+        }
+    }
     var label: String {
-        switch self { case .gold: return "黄金"; case .bitcoin: return "BTC"; case .other: return "其他" }
+        switch self { case .gold: return "黄金"; case .other: return "其他"; default: return rawValue }
     }
     var unit: String {
-        switch self { case .gold: return "克"; case .bitcoin: return "枚"; case .other: return "份" }
+        switch self { case .gold: return "克"; case .other: return "份"; default: return "枚" }
     }
 }
 
@@ -39,12 +52,17 @@ struct Holding: Identifiable, Codable, Equatable {
 }
 
 struct MarketTick: Codable {
+    enum Feed: String, Codable {
+        case coinGecko = "CoinGecko", coinbase = "Coinbase"
+    }
     let symbol: String
     let currency: String
     let price: Decimal
     let updatedAt: Date
+    // Older data and quotes from Gold API have no feed field.
+    var feed: Feed? = nil
     func valid(for kind: InvestmentKind, now: Date) -> Bool {
-        symbol == kind.rawValue && currency == "USD" && price > 0 && price < 1_000_000_000 &&
+        kind != .other && symbol == kind.rawValue && currency == "USD" && price > 0 && price < 1_000_000_000 &&
         updatedAt.timeIntervalSince(now) <= 60 && updatedAt.timeIntervalSince1970 > 0
     }
 }
@@ -69,6 +87,14 @@ struct ReferenceFX: Codable {
 struct PriceBook: Codable {
     var ticks = [String:MarketTick]()
     var fx: ReferenceFX?
+    @discardableResult
+    mutating func merge(_ tick: MarketTick?, for kind: InvestmentKind, now: Date = Date()) -> Bool {
+        guard let tick, tick.valid(for:kind,now:now) else { return false }
+        if let cached = ticks[kind.rawValue], cached.valid(for:kind,now:now),
+           tick.updatedAt < cached.updatedAt { return false }
+        ticks[kind.rawValue] = tick
+        return true
+    }
     func price(_ kind: InvestmentKind) -> Decimal? {
         guard let tick = ticks[kind.rawValue], tick.valid(for:kind,now:Date()), let fx, fx.valid else { return nil }
         return MarketMath.convert(usd:tick.price,rate:fx.rate,gold:kind == .gold)
@@ -98,80 +124,4 @@ struct LedgerHolding: Identifiable {
     let shared: Bool
     var id: String { (shared ? "holding_" : "local_") + item.id.uuidString }
     var markKey: String { id + "_" + item.kind.rawValue }
-}
-
-// Shared positions use the existing family asset collection. Its opaque JSON field
-// holds a versioned position instead of a deposit list for IDs in this namespace.
-extension SavingsGoal {
-    private struct PositionPayload: Codable {
-        let version: Int
-        let position: Holding
-    }
-    var isPosition: Bool { id.hasPrefix("holding_") }
-    var sharedPosition: LedgerHolding? {
-        guard isPosition, !isDeleted, let depositsJSON, depositsJSON.utf8.count <= 4096,
-              let value = try? JSONDecoder().decode(PositionPayload.self,from:Data(depositsJSON.utf8)),
-              value.version == 1, value.position.valid else { return nil }
-        let row = LedgerHolding(item:value.position,shared:true)
-        return row.id == id ? row : nil
-    }
-    static func positionRow(_ item: Holding, removed: Bool, revision: Int64) throws -> SavingsGoal {
-        let json = try JSONEncoder().encode(PositionPayload(version:1,position:item))
-        guard removed || json.count <= 4096 else { throw LedgerError("这笔持仓内容过长，请精简后再保存") }
-        return SavingsGoal(id:LedgerHolding(item:item,shared:true).id,name:"家庭理财 · 请使用新版查看",
-                           targetCents:0,currentCents:0,deadlineText:"",
-                           depositsJSON:removed ? nil : String(decoding:json,as:UTF8.self),
-                           isDeleted:removed,updatedAt:revision)
-    }
-}
-
-struct PortfolioRows {
-    let rows: [LedgerHolding]
-    let incomplete: Bool
-    var items: [Holding] { rows.map(\.item) }
-
-    static func local(_ data:Data) -> [Holding]? {
-        guard !data.isEmpty else { return [] }
-        guard let items = try? JSONDecoder().decode([Holding].self,from:data),
-              Set(items.map(\.id)).count == items.count else { return nil }
-        return items
-    }
-    init(scope:ViewScope, privateData:Data, goals:[SavingsGoal]) {
-        let shared = scope == .personal ? [] : goals.filter { $0.isPosition && !$0.isDeleted }
-        let family = shared.compactMap(\.sharedPosition)
-        let personal: [Holding]? = scope == .family ? [] : Self.local(privateData)
-        rows = family + (personal ?? []).map { LedgerHolding(item:$0,shared:false) }
-        incomplete = family.count != shared.count || personal == nil
-    }
-}
-
-@MainActor
-extension AppViewModel {
-    func changePosition(_ input:Holding, shared:Bool, original:Holding?, remove:Bool = false) throws {
-        var item = input
-        if !remove, original?.units != item.units || original?.kind != item.kind {
-            let previous = original?.kind == item.kind ? original?.units ?? "" : ""
-            let event = PositionChange(time:Int64(Date().timeIntervalSince1970),before:previous,after:item.units,kind:item.kind)
-            item.movements = Array(([event] + (original?.movements ?? [])).prefix(24))
-        }
-        guard scope.matches(family:shared), item.valid else { throw LedgerError("请核对账本、数量和总成本") }
-        if shared {
-            try DatabaseManager.shared.changeSharedPosition(item,original:original,remove:remove)
-            reload()
-            triggerRemoteSync(reason:"家庭理财持仓")
-        } else {
-            let key = "fc15_holdings"
-            guard var items = PortfolioRows.local(UserDefaults.standard.data(forKey:key) ?? Data()) else {
-                throw LedgerError("本机持仓读取失败，已保留原数据")
-            }
-            let index = items.firstIndex { $0.id == item.id }
-            guard index.map({ items[$0] }) == original, !remove || index != nil else {
-                throw LedgerError("持仓已更新，请重新打开")
-            }
-            if let index {
-                if remove { items.remove(at:index) } else { items[index] = item }
-            } else { items.append(item) }
-            UserDefaults.standard.set(try JSONEncoder().encode(items),forKey:key)
-        }
-    }
 }

@@ -131,25 +131,8 @@ final class WalletQuotes: ObservableObject {
         }
         busy = true
         defer { busy = false }
-        var fresh = book
-        var errors = Set<String>()
-        let needsFX = fresh.fx == nil || Date().timeIntervalSince(UserDefaults.standard.object(forKey:"market_fx_checked") as? Date ?? .distantPast) > 3600
-        if needsFX {
-            do {
-                let fx = try await PriceBook.fetch("https://api.frankfurter.dev/v2/rate/USD/CNY",as:ReferenceFX.self)
-                guard fx.valid, fx.date >= (fresh.fx?.date ?? "") else { throw URLError(.cannotParseResponse) }
-                fresh.fx = fx
-            } catch { errors.insert("汇率") }
-        }
-        for kind in [InvestmentKind.gold, .bitcoin] {
-            if Task.isCancelled { return }
-            do {
-                if kind == .bitcoin { try await Task.sleep(for:.seconds(1)) }
-                let tick = try await PriceBook.fetch("https://api.gold-api.com/price/" + kind.rawValue,as:MarketTick.self)
-                guard tick.valid(for:kind,now:Date()), tick.updatedAt >= (fresh.ticks[kind.rawValue]?.updatedAt ?? .distantPast) else { throw URLError(.cannotParseResponse) }
-                fresh.ticks[kind.rawValue] = tick
-            } catch { errors.insert(kind.rawValue) }
-        }
+        let needsFX = book.fx?.valid != true || Date().timeIntervalSince(UserDefaults.standard.object(forKey:"market_fx_checked") as? Date ?? .distantPast) > 3600
+        let (fresh,errors) = await MarketFeed.refresh(book,needsFX:needsFX)
         guard !Task.isCancelled, let encoded = try? JSONEncoder().encode(fresh) else { return }
         if needsFX && !errors.contains("汇率") { UserDefaults.standard.set(Date(),forKey:"market_fx_checked") }
         UserDefaults.standard.set(encoded,forKey:"market_cache_v1")
@@ -181,7 +164,7 @@ struct InvestmentLink: View {
                 VStack(alignment:.leading,spacing:3) {
                     Text("理财账户").font(.headline)
                     if hidden || portfolio.rows.isEmpty {
-                        Text("黄金 · BTC · 其他持仓").font(.caption).foregroundStyle(.secondary)
+                        Text("黄金 · 数字货币 · 其他持仓").font(.caption).foregroundStyle(.secondary)
                     } else if let row = delayedHolding {
                         Text(quotes.timestamp(row)).font(.caption2).foregroundStyle(.secondary)
                     }
@@ -243,20 +226,20 @@ struct InvestmentPage: View {
             } header: { Text(model.scope.rawValue + "持仓") }
             Section {
                 DisclosureGroup {
-                    ticker(.gold)
-                    ticker(.bitcoin)
+                    ForEach(InvestmentKind.quoted,id:\.self) { kind in ticker(kind) }
                     if let fx = book.fx {
                         LabeledContent("美元兑人民币",value:NSDecimalNumber(decimal:fx.rate).stringValue + " · " + fx.date)
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Toggle("账户页每分钟刷新",isOn:$auto).tint(.teal)
-                    Text("国际金价按金衡盎司换算，不含工费与回收差价。Gold API 报价按 Frankfurter 参考汇率折算，汇率非实时。")
+                    Text("美元报价按 Frankfurter 参考汇率折算，汇率非实时。USDT 按市场价估值。黄金按金衡盎司换算，不含工费与回收差价。")
                         .font(.caption).foregroundStyle(.secondary)
+                    Link("Data provided by CoinGecko",destination:URL(string:"https://www.coingecko.com/en/api")!)
+                        .font(.caption)
                 } label: { Label("参考行情",systemImage:"chart.xyaxis.line") }
                 if !hidden {
                     DisclosureGroup("到价提醒") {
-                        QuoteLimit(kind:.gold)
-                        QuoteLimit(kind:.bitcoin)
+                        ForEach(InvestmentKind.quoted,id:\.self) { kind in QuoteLimit(kind:kind) }
                         Text("仅在应用内成功刷新有效行情时检查。达到阈值后提醒一次，回到阈值另一侧后重新启用。").font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -343,7 +326,7 @@ struct InvestmentPage: View {
                     .font(.largeTitle.bold().monospacedDigit()).minimumScaleFactor(0.5).lineLimit(1)
                     .contentTransition(.numericText())
                 if items.isEmpty {
-                    Text("添加黄金、BTC 或其他持仓后，在这里查看市值和盈亏。").font(.footnote).foregroundStyle(.secondary)
+                    Text("支持黄金、BTC、ETH、BNB、USDT 和手动估值的其他持仓。").font(.footnote).foregroundStyle(.secondary)
                 } else {
                     if !hidden,let total,total > 0 {
                         let assets = model.visibleAccounts.reduce(Double(total)) { $0 + max(0,Double($1.currentBalanceCents)) }
@@ -370,15 +353,18 @@ struct InvestmentPage: View {
     private func ticker(_ kind: InvestmentKind) -> some View {
         VStack(alignment:.leading,spacing:5) {
             HStack {
-                Image(systemName:kind == .gold ? "square.stack.3d.up.fill" : "bitcoinsign.circle.fill").foregroundStyle(.orange)
+                InvestmentIcon(kind:kind, size:22)
                 Text(kind.label).font(.headline)
                 Spacer()
                 if let price = book.price(kind), let cents = MarketMath.cents(price) {
-                    Text(MoneyFormat.yuan(fromCents:cents) + "/" + kind.unit).monospacedDigit().fontWeight(.semibold)
+                    let value = kind == .usdt ? "¥" + price.formatted(.number.precision(.fractionLength(4))) : MoneyFormat.yuan(fromCents:cents)
+                    Text(value + "/" + kind.unit).monospacedDigit().fontWeight(.semibold)
+                        .lineLimit(1).minimumScaleFactor(0.7)
                 } else { Text("暂无人民币报价").foregroundStyle(.secondary) }
             }
             if let tick = book.ticks[kind.rawValue] {
-                Text((stale(kind) ? "缓存或延迟 · " : "报价 · ") + tick.updatedAt.formatted(date:.abbreviated,time:.standard))
+                let source = tick.feed?.rawValue ?? "Gold API"
+                Text((stale(kind) ? "缓存或延迟 · " : "") + source + " · " + tick.updatedAt.formatted(date:.abbreviated,time:.standard))
                     .font(.caption).foregroundStyle(stale(kind) ? Color.orange : Color.secondary)
                 if book.price(kind) == nil {
                     Text("$" + NSDecimalNumber(decimal:tick.price).stringValue + (kind == .gold ? "/金衡盎司" : "/枚")).font(.caption)
@@ -391,10 +377,7 @@ struct InvestmentPage: View {
         let value = item.value(book)
         return Button { adjusting = row } label: {
             HStack(spacing:12) {
-                let symbol = item.kind == .gold ? "square.stack.3d.up.fill" : item.kind == .bitcoin ? "bitcoinsign.circle.fill" : "chart.bar.fill"
-                let tint: Color = item.kind == .gold ? .yellow : item.kind == .bitcoin ? .orange : .teal
-                Image(systemName:symbol).font(.title3).foregroundStyle(tint)
-                    .frame(width:40,height:40).background(tint.opacity(0.12),in:Circle())
+                InvestmentIcon(kind:item.kind,size:36)
                 VStack(alignment:.leading,spacing:5) {
                     HStack(spacing:5) {
                         Text(hidden ? item.kind.label : item.title).font(.headline).lineLimit(1)
@@ -465,9 +448,7 @@ struct HoldingEditor: View {
                     Text(shared ? "家庭成员可以查看和修改这笔持仓。" : "这笔持仓仅保存在本机。")
                 }
                 Section {
-                    Picker("品种",selection:$draft.kind) {
-                        ForEach(InvestmentKind.allCases,id:\.self) { kind in Text(kind.label).tag(kind) }
-                    }.pickerStyle(.segmented)
+                    InvestmentPicker(selection:$draft.kind)
                     .onChange(of:draft.kind) {
                         if draft.kind != .other {
                             let same = original?.item.kind == draft.kind

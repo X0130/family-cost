@@ -67,7 +67,7 @@ enum BillResolver {
 
         let archived = WalletPrefs.archived
         var matchedAccount = matchAccount(paymentMethod: bill.paymentMethod, accounts: accounts.filter { !archived.contains($0.id) })
-        if matchedAccount == nil, let tail = extractFourDigitTail(in: bill.paymentMethod) {
+        if matchedAccount == nil, !bill.paymentMethod.contains(Account.pocketKeyword), let tail = extractFourDigitTail(in: bill.paymentMethod) {
             matchedAccount = autoCreatePrivateCardAccount(
                 paymentMethod: bill.paymentMethod,
                 tail: tail,
@@ -195,6 +195,13 @@ enum BillResolver {
     private static func matchAccount(paymentMethod: String, accounts: [Account]) -> Account? {
         guard !paymentMethod.isEmpty else { return nil }
         let normalized = paymentMethod.lowercased()
+        if normalized.contains(Account.pocketKeyword) {
+            let pockets = accounts.filter(\.isAlipayPocket)
+            // Do not route an ambiguous payment into another ledger or a generic Alipay wallet.
+            if pockets.count == 1 { return pockets.first }
+            let named = pockets.filter { $0.name != Account.pocketName && !$0.name.isEmpty && normalized.contains($0.name.lowercased()) }
+            return named.count == 1 ? named.first : nil
+        }
         let ordered = accounts.sorted { ($0.scope == .shared ? 0 : 1) < ($1.scope == .shared ? 0 : 1) }
 
         if let targetTail = extractFourDigitTail(in: paymentMethod) {
@@ -216,6 +223,7 @@ enum BillResolver {
 
         var best: (account: Account, kwLen: Int)?
         for acc in ordered {
+            if acc.isAlipayPocket && normalized.contains("支付宝") { continue }
             for keyword in acc.matchKeywords where !keyword.isEmpty {
                 if normalized.contains(keyword.lowercased()) {
                     if best == nil || keyword.count > best!.kwLen {

@@ -145,7 +145,7 @@ struct QuoteLimit: View {
         guard let data = UserDefaults.standard.data(forKey:key) else { return nil }
         var values = decode(data)
         var hits = [String]()
-        for kind in [InvestmentKind.gold,.bitcoin] {
+        for kind in InvestmentKind.quoted {
             guard var rule = values[kind.rawValue], !quotes.stale(kind), let price = quotes.book.price(kind) else { continue }
             let hit = rule.above ? price >= rule.value : price <= rule.value
             if hit && !rule.hit { hits.append(kind.label) }

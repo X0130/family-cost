@@ -71,7 +71,7 @@ struct EntryAccountPicker: View {
                     Text(account?.name ?? "不关联账户")
                         .font(.body.weight(.medium)).lineLimit(2)
                     if let account {
-                        Text((account.scope == .shared ? "家庭" : "我的") + " · " + account.type.displayName)
+                        Text((account.scope == .shared ? "家庭" : "我的") + " · " + account.typeLabel)
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }

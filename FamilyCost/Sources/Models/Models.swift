@@ -90,6 +90,23 @@ struct Ledger: Codable, FetchableRecord, PersistableRecord, Identifiable, Hashab
 
 struct Account: Codable, FetchableRecord, PersistableRecord, Identifiable, Hashable {
     static let databaseTableName = "accounts"
+    static let pocketName = "支付宝小荷包"
+    static let pocketKeyword = "小荷包"
+
+    var isAlipayPocket: Bool {
+        (type == .wallet || type == .sharedPot) &&
+            (name.contains(Self.pocketKeyword) || matchKeywords.contains(where:{ $0.contains(Self.pocketKeyword) }))
+    }
+
+    var typeLabel: String {
+        isAlipayPocket && !name.contains(Self.pocketKeyword) ? Self.pocketName : type.displayName
+    }
+
+    func matchesSpokenAccount(_ word: String) -> Bool {
+        if word == Self.pocketKeyword { return isAlipayPocket }
+        if word == "支付宝" && isAlipayPocket { return false }
+        return name.contains(word)
+    }
 
     var id: String
     var ledgerId: String

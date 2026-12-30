@@ -39,6 +39,11 @@ jobs:
           "$RUNNER_TEMP/payment"
           swiftc -parse-as-library Sources/Models/MoneyFormat.swift Sources/Parser/SpokenEntry.swift Tests/EntrySelfVerify.swift -o "$RUNNER_TEMP/entry"
           "$RUNNER_TEMP/entry"
+      - name: Verify portfolio pricing and cached holdings
+        working-directory: FamilyCost
+        run: |
+          swiftc -parse-as-library Sources/Models/{MoneyFormat,Portfolio,MarketFeed}.swift Tests/PortfolioSelfVerify.swift -o "$RUNNER_TEMP/portfolio"
+          "$RUNNER_TEMP/portfolio"
       - name: Archive Release with the widget, without credentials
         id: check
         env:

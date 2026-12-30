@@ -21,6 +21,10 @@ struct ParserSelfVerify {
         guard let r1 = PaymentLayoutParser.parse(wx), r1.amountCents == 32850, r1.merchant == "山姆会员商店", r1.paymentMethod == "微信亲属卡" else {
             fputs("FAIL: standard WeChat Pay parse\n", stderr); exit(1)
         }
+        var pocketReceipt = wx
+        pocketReceipt[4] = OCRLine(text:"支付宝小荷包",box:wx[4].box)
+        let pocket = PaymentLayoutParser.parse(pocketReceipt)
+        precondition(pocket?.channel == .alipay && pocket?.paymentMethod == "支付宝小荷包")
 
         // 2. Non-standard Meituan takeaway order (must pick 实付款 46.80, not discount, and extract item note)
         let takeaway = [
@@ -211,6 +215,6 @@ struct ParserSelfVerify {
             fputs("FAIL: Consecutive same-minute WeChat transfers distinct balance event IDs\n", stderr); exit(1)
         }
 
-        print("ALL_23_SWIFT_PARSER_CHECKS_PASSED")
+        print("ALL_24_SWIFT_PARSER_CHECKS_PASSED")
     }
 }

@@ -36,9 +36,13 @@ struct SpokenLedger {
                 result.text = result.text.replacingOccurrences(of:prefix+word,with:"")
             }
         }
-        for word in ["支付宝","微信支付","微信","银行卡","信用卡","现金","招商银行"] where result.text.contains(word) {
+        for word in ["支付宝小荷包","小荷包","支付宝","微信支付","微信","银行卡","信用卡","现金","招商银行"] where result.text.contains(word) {
             guard result.account == nil else { throw LedgerError("涉及多个账户，请分开记账") }
-            result.account = word == "微信支付" ? "微信" : word
+            switch word {
+            case "支付宝小荷包": result.account = "小荷包"
+            case "微信支付": result.account = "微信"
+            default: result.account = word
+            }
             for prefix in ["使用","通过","用","从",""] {
                 result.text = result.text.replacingOccurrences(of:prefix+word,with:"")
             }
