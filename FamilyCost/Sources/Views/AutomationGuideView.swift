@@ -257,7 +257,7 @@ struct AutomationGuideView: View {
         List {
             if filteredRules.isEmpty {
                 ContentUnavailableView("还没有商户规则", systemImage: "tag",
-                                       description: Text("编辑支出时，打开「记住这个商户的分类和账本」。"))
+                                       description: Text("编辑支出时，打开「下次优先使用这个商户的分类和账本」。"))
                     .listRowBackground(Color.clear)
             } else {
                 ForEach(filteredRules) { rule in

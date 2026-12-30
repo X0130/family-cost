@@ -59,10 +59,15 @@ case "$1" in
     printf '%s' "${ASC_KEY_P8_BASE64:?}" | base64 -D > "$key"
     unset ASC_KEY_P8_BASE64
     openssl pkey -in "$key" -noout -check >/dev/null
+    start=$SECONDS
     xcodebuild -exportArchive -archivePath "$archive" -exportPath "$dir/export" \
       -exportOptionsPlist "$dir/ExportOptions.plist" -authenticationKeyPath "$key" \
       -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
-    echo "Uploaded build $build to App Store Connect. Verify processing in TestFlight." >> "$GITHUB_STEP_SUMMARY"
+    {
+      echo "Export and upload: $((SECONDS-start))s"
+      echo
+      echo "Apple received build $build at $(date -u +%FT%TZ). Check TestFlight processing separately."
+    } >> "$GITHUB_STEP_SUMMARY"
     exit 0
     ;;
   check|simulate)
