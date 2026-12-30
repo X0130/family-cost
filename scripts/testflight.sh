@@ -6,17 +6,21 @@ cd "$(dirname "$0")/../FamilyCost"
 dir="${RUNNER_TEMP:?}/familycost-tf"
 archive="$dir/FamilyCost.xcarchive"
 keychain="$dir/signing.keychain-db"
-profile_dir="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+profile_dirs=("$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+              "$HOME/Library/MobileDevice/Provisioning Profiles")
 build=$((100 + GITHUB_RUN_NUMBER))
 mkdir -p "$dir"
 if [[ "$1" == clean ]]; then
   security delete-keychain "$keychain" >/dev/null 2>&1 || true
-  if [[ -f "$dir/installed" ]]; then
+  for index in "${!profile_dirs[@]}"; do
+    log="$dir/installed-$index"
+    [[ -f "$log" ]] || continue
     while read -r uuid; do
-      if [[ "$uuid" =~ ^[a-fA-F0-9-]{36}$ ]]; then rm -f "$profile_dir/$uuid.mobileprovision"; fi
-    done < "$dir/installed"
-  fi
-  rm -f "$dir"/*.mobileprovision "$dir"/*.p12 "$dir"/*.p8 "$dir"/*.plist "$dir"/installed
+      if [[ "$uuid" =~ ^[a-fA-F0-9-]{36}$ ]]; then rm -f "${profile_dirs[$index]}/$uuid.mobileprovision"; fi
+    done < "$log"
+    rm -f "$log"
+  done
+  rm -f "$dir"/*.mobileprovision "$dir"/*.p12 "$dir"/*.p8 "$dir"/*.plist
   exit 0
 fi
 
@@ -46,7 +50,7 @@ case "$1" in
     for name in app widget; do
       security cms -D -i "$dir/$name.mobileprovision" -o "$dir/$name.plist"
     done
-    python3 ../scripts/testflight.py sign "$dir" "$profile_dir"
+    python3 ../scripts/testflight.py sign "$dir" "${profile_dirs[@]}"
     flags=(CODE_SIGNING_ALLOWED=YES)
     ;;
   upload)

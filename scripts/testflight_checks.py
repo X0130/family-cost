@@ -14,6 +14,7 @@ import testflight as tf
 def fixture(suffix=""):
     team = "ABCDE12345"
     return {
+        "Name": "FamilyCost Widgets App Store" if suffix else "FamilyCost App Store",
         "TeamIdentifier": [team], "ApplicationIdentifierPrefix": [team],
         "Platform": ["iOS"], "UUID": str(uuid.uuid4()),
         "ExpirationDate": dt.datetime(2090, 1, 1), "DeveloperCertificates": [b"fixture"],
@@ -29,6 +30,7 @@ class Checks(unittest.TestCase):
 
     def test_generation(self):
         team, profiles, group = tf.settings(fixture(), fixture(".widgets"), self.identity)
+        self.assertEqual(profiles, {tf.BUNDLE: "FamilyCost App Store", tf.WIDGET: "FamilyCost Widgets App Store"})
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for name in ["project.yml", "Sources/Resources/Info.plist", "Widgets/Widgets.entitlements", "Sources/Intents/WidgetEntry.swift"]:
@@ -48,9 +50,26 @@ class Checks(unittest.TestCase):
             self.assertEqual(plistlib.loads((root / "Widgets/Widgets.entitlements").read_bytes())[tf.APP_GROUPS], [group])
             self.assertIn(group, (root / "Sources/Intents/WidgetEntry.swift").read_text(encoding="utf-8"))
 
+    def test_install_preserves_uuid_spelling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {"app": fixture(), "widget": fixture(".widgets")}
+            files["widget"]["UUID"] = files["widget"]["UUID"].upper()
+            tf.settings(files["app"], files["widget"], self.identity)
+            destinations = [root / "Xcode" / "Provisioning Profiles", root / "MobileDevice" / "Provisioning Profiles"]
+            for role in files:
+                (root / (role + ".mobileprovision")).write_bytes(role.encode())
+            tf.install_profiles(root, destinations, files)
+            for index, dest in enumerate(destinations):
+                self.assertEqual((root / f"installed-{index}").read_text().splitlines(),
+                                 [data["UUID"] for data in files.values()])
+                for role, data in files.items():
+                    self.assertEqual((dest / (data["UUID"] + ".mobileprovision")).read_bytes(), role.encode())
+
     def test_mismatches(self):
         for change in [{"ExpirationDate": dt.datetime(2000, 1, 1)}, {"ProvisionedDevices": ["device"]},
-                       {"TeamIdentifier": ["ZZZZZ12345"]}, {"DeveloperCertificates": [b"other"]}]:
+                       {"TeamIdentifier": ["ZZZZZ12345"]}, {"DeveloperCertificates": [b"other"]},
+                       {"Name": "FamilyCost App Store"}, {"Name": 'unsafe"'}]:
             item = fixture(".widgets")
             item.update(change)
             with self.assertRaises(ValueError):

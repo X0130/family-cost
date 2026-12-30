@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import plistlib
 import re
-import shutil
 import subprocess
 import sys
 import uuid
@@ -37,13 +36,16 @@ def profile(data, identities):
     require(data["ExpirationDate"] > dt.datetime.now(dt.timezone.utc).replace(tzinfo=None), "Expired profile")
     require(any(hashlib.sha1(cert).hexdigest().upper() in identities for cert in data["DeveloperCertificates"]),
             "Distribution identity does not match provisioning profile")
-    return team, bundle, str(uuid.UUID(data["UUID"])).upper(), set(ent.get(APP_GROUPS, []))
+    # Preserve Apple's exact UUID spelling for the installed filename.
+    value = data["UUID"]
+    require(str(uuid.UUID(value)) == value.lower(), "Expected canonical profile UUID")
+    return team, bundle, value, set(ent.get(APP_GROUPS, []))
 
 
 def settings(app, widget, identities):
     team, bundle, app_uuid, groups = profile(app, identities)
     other_team, extension, widget_uuid, shared = profile(widget, identities)
-    require(team == other_team and extension == bundle + ".widgets" and app_uuid != widget_uuid,
+    require(team == other_team and extension == bundle + ".widgets" and app_uuid.lower() != widget_uuid.lower(),
             "Use matching FamilyCost and FamilyCost.widgets profiles from the same team")
     common = groups & shared
     require(len(common) == 1, "Select exactly one common App Group for app and widget")
@@ -52,7 +54,11 @@ def settings(app, widget, identities):
             and group != "group.com.familycost.i4trial", "Use a dedicated widget App Group")
     require((bundle, extension, group) == (BUNDLE, WIDGET, GROUP),
             "Only the new FamilyCost TestFlight identifiers are accepted")
-    return team, {bundle: app_uuid, extension: widget_uuid}, group
+    names = {bundle: app["Name"], extension: widget["Name"]}
+    require(len(set(names.values())) == 2 and
+            all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}", name) for name in names.values()),
+            "Use two distinct, plain profile names")
+    return team, names, group
 
 
 def unique(text, old, new):
@@ -87,7 +93,19 @@ def configure(root, team=None, profiles=None, group=GROUP):
         path.write_text(unique(path.read_text(encoding="utf-8"), TRIAL_GROUP, group), encoding="utf-8")
 
 
-def sign(directory, destination):
+def install_profiles(directory, destinations, profiles):
+    for index, destination in enumerate(destinations):
+        destination.mkdir(parents=True, exist_ok=True)
+        with (directory / f"installed-{index}").open("w") as log:
+            for role, data in profiles.items():
+                identifier = data["UUID"]
+                path = destination / (identifier + ".mobileprovision")
+                with path.open("xb") as output:
+                    print(identifier, file=log, flush=True)
+                    output.write((directory / (role + ".mobileprovision")).read_bytes())
+
+
+def sign(directory, destinations):
     require(os.environ.get("GITHUB_ACTIONS") == "true", "Use a disposable CI checkout")
     identities = subprocess.check_output(["security", "find-identity", "-v", "-p", "codesigning",
                                          str(directory / "signing.keychain-db")], text=True)
@@ -95,13 +113,9 @@ def sign(directory, destination):
     app, widget = [plistlib.loads((directory / (name + ".plist")).read_bytes()) for name in roles]
     team, profiles, group = settings(app, widget, identities)
     configure(Path.cwd(), team, profiles, group)
-    destination.mkdir(parents=True, exist_ok=True)
-    with (directory / "installed").open("w") as log:
-        for name, identifier in zip(roles, profiles.values()):
-            path = destination / (identifier + ".mobileprovision")
-            require(not path.exists(), "Refusing to overwrite an existing profile")
-            shutil.copyfile(directory / (name + ".mobileprovision"), path)
-            print(identifier, file=log)
+    # Xcode resolves PROVISIONING_PROFILE_SPECIFIER by name. Only filenames
+    # use the UUID. Keep app and extension mapped independently at export.
+    install_profiles(directory, destinations, {"app": app, "widget": widget})
     options = dict(method="app-store-connect", destination="upload", signingStyle="manual",
                    teamID=team, signingCertificate="Apple Distribution", provisioningProfiles=profiles,
                    manageAppVersionAndBuildNumber=False, uploadSymbols=True)
@@ -145,7 +159,7 @@ if __name__ == "__main__":
         require(os.environ.get("GITHUB_ACTIONS") == "true", "Use a disposable CI checkout")
         configure(Path.cwd())
     elif sys.argv[1] == "sign":
-        sign(Path(sys.argv[2]), Path(sys.argv[3]))
+        sign(Path(sys.argv[2]), [Path(arg) for arg in sys.argv[3:]])
     elif sys.argv[1] == "verify":
         verify(Path(sys.argv[2]), sys.argv[3], sys.argv[4])
     else:
