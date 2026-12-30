@@ -21,7 +21,8 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
       startsWith(github.event.head_commit.message, '[tf-check]') ||
       startsWith(github.event.head_commit.message, '[testflight]'))
-    runs-on: macos-15-intel
+    # Run iOS Simulator tests on Apple silicon, independently of the signing pool.
+    runs-on: macos-15
     timeout-minutes: 60
     outputs:
       publish: ${{ steps.check.outputs.publish }}
