@@ -31,6 +31,39 @@ def launch(phone):
     raise RuntimeError("App did not initialize an isolated local database")
 
 
+def previews(phone, db, label):
+    """This database lives only on a fresh disposable simulator, after the upgrade test."""
+    sim("terminate", phone, BUNDLE)
+    now = int(time.time())
+    with closing(sqlite3.connect(db)) as con:
+        con.execute("DELETE FROM transactions WHERE id='ci-only'")
+        for i, (name, amount) in enumerate([("日常开销", 286400), ("储蓄卡", 825000), ("支付宝小荷包", 0)]):
+            con.execute("""INSERT INTO accounts
+              (id,ledger_id,name,scope,type,initial_balance_cents,anchor_at,updated_at)
+              VALUES (?,'ledger_personal_default',?,'private',?,?,0,?)""",
+                        (f"ac{i}", name, "debit" if i == 1 else "wallet", amount, now))
+        for i, (merchant, category, amount) in enumerate([
+                ("街角面包店", "dining", 1850), ("地铁", "transport", 400),
+                ("菜市场", "shopping", 5680), ("工资", "salary", 576000)]):
+            key = f"sample-{i}"
+            con.execute("""INSERT INTO transactions
+              (id,ledger_id,account_id,type,amount_cents,category_id,merchant,occurred_at,
+               paid_by_member_id,paid_by_name,payment_label,fingerprint,updated_at)
+              VALUES (?,'ledger_personal_default',?,?,?,?,?,?,'ci','示例','日常开销',?,?)""",
+                        (key, "ac1" if i == 3 else "ac0", "income" if i == 3 else "expense",
+                         amount, category, merchant, now - i * 90, key, now))
+        con.commit()
+    dest = Path(os.environ["RUNNER_TEMP"]) / "fc-previews"
+    dest.mkdir(exist_ok=True)
+    for style in (["dark", "light"] if label == "iPhone" else ["light"]):
+        sim("ui", phone, "appearance", style)
+        for screen in ("bills", "accounts", "stats", "entry"):
+            sim("launch", phone, BUNDLE, "-FCPreview", screen, "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN")
+            time.sleep(4)
+            sim("io", phone, "screenshot", str(dest / f"{label}-{style}-{screen}.png"))
+            sim("terminate", phone, BUNDLE)
+
+
 def verify(phone, build=True):
     sim("boot", phone)
     derived = Path(os.environ["RUNNER_TEMP"]) / "fc-simulator"
@@ -61,6 +94,8 @@ def verify(phone, build=True):
         require(con.execute("SELECT id,amount_cents FROM transactions").fetchall() == [("ci-only", 1250)],
                 "Reinstall lost or duplicated data")
     print("PASS: installing over the same app preserved the test transaction")
+    if os.environ.get("FC_VISUAL_CHECK") == "true":
+        previews(phone, current, "iPhone" if build else "iPad")
 
 
 if __name__ == "__main__":
@@ -83,4 +118,4 @@ if __name__ == "__main__":
                 subprocess.run(["xcrun", "simctl", "shutdown", udid], check=False)
                 sim("delete", udid)
     else:
-        print("::warning::No iOS 18+ simulator runtime. Archive checked, launch test unavailable.")
+        raise RuntimeError("An iOS 18+ simulator is required for the iPhone and iPad checks")

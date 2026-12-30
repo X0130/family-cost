@@ -32,7 +32,7 @@ sdk=$(xcrun --sdk iphoneos --show-sdk-version)
 
 case "$1" in
   sign)
-    [[ "$HAS_API_KEY" == true ]] || { echo "Missing App Store Connect API credentials"; exit 1; }
+    [[ -s "$dir/Package.resolved" ]] || { echo "Simulator dependency lock missing"; exit 1; }
     printf '%s' "${IOS_APP_PROFILE_BASE64:?}" | base64 -D > "$dir/app.mobileprovision"
     printf '%s' "${IOS_WIDGET_PROFILE_BASE64:?}" | base64 -D > "$dir/widget.mobileprovision"
     printf '%s' "${IOS_DIST_P12_BASE64:?}" | base64 -D > "$dir/signing.p12"
@@ -65,23 +65,39 @@ case "$1" in
     echo "Uploaded build $build to App Store Connect. Verify processing in TestFlight." >> "$GITHUB_STEP_SUMMARY"
     exit 0
     ;;
-  check)
+  check|simulate)
     python3 ../scripts/testflight.py check
     flags=(CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO) ;;
   *) exit 2 ;;
 esac
 
-curl --retry 3 -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$dir/xcodegen.zip"
+if [[ "$1" != sign ]]; then
+  curl --retry 3 -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$dir/xcodegen.zip"
+fi
 echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $dir/xcodegen.zip" | shasum -a 256 -c -
-unzip -q "$dir/xcodegen.zip" -d "$dir/gen"
-generator=$(find "$dir/gen" -type f -name xcodegen | head -1)
+unzip -q "$dir/xcodegen.zip" -d "$dir/gen-$1"
+generator=$(find "$dir/gen-$1" -type f -name xcodegen | head -1)
 chmod +x "$generator"
 "$generator" generate
-# Never pass a global PRODUCT_BUNDLE_IDENTIFIER. Each target has its own ID and profile.
-xcodebuild -quiet archive -project FamilyCost.xcodeproj -scheme FamilyCostVerify \
-  -configuration Release -destination 'generic/platform=iOS' -archivePath "$archive" \
-  CURRENT_PROJECT_VERSION="$build" "${flags[@]}"
-python3 ../scripts/testflight.py verify "$dir" "$build" "$1"
-if [[ "$1" == check ]]; then
+lock="FamilyCost.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+if [[ "$1" == sign ]]; then
+  mkdir -p "$(dirname "$lock")"
+  cp "$dir/Package.resolved" "$lock"
+  flags+=(-onlyUsePackageVersionsFromResolvedFile)
+fi
+if [[ "$1" != simulate ]]; then
+  # Each target has its own bundle ID and provisioning profile.
+  start=$SECONDS
+  xcodebuild -quiet archive -project FamilyCost.xcodeproj -scheme FamilyCostVerify \
+    -configuration Release -destination 'generic/platform=iOS' -archivePath "$archive" \
+    CURRENT_PROJECT_VERSION="$build" "${flags[@]}"
+  python3 ../scripts/testflight.py verify "$dir" "$build" "$1"
+  echo "Archive ($1): $((SECONDS-start))s" >> "$GITHUB_STEP_SUMMARY"
+fi
+if [[ "$1" != sign ]]; then
+  start=$SECONDS
   python3 ../scripts/testflight_simulator.py
+  [[ -s "$lock" ]]
+  cp "$lock" "$dir/Package.resolved"
+  echo "Simulator build + iPhone and iPad checks: $((SECONDS-start))s" >> "$GITHUB_STEP_SUMMARY"
 fi

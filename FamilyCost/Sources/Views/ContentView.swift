@@ -91,6 +91,17 @@ struct ContentView: View {
             .padding(.bottom, 4)
         }
         .environment(\.appTabSelection, $selectedTab)
+#if targetEnvironment(simulator) && FAMILY_TESTFLIGHT
+        .task {
+            // Only the disposable simulator preview harness passes this argument.
+            switch UserDefaults.standard.string(forKey: "FCPreview") {
+            case "accounts": selectedTab = .accounts
+            case "stats": selectedTab = .stats
+            case "entry": router.open("expense")
+            default: break
+            }
+        }
+#endif
         .ledgerAlert(viewModel)
         .onChange(of:selectedTab) { _, tab in
             if tab != .accounts { walletVisit += 1 }

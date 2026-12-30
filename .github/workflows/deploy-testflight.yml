@@ -14,71 +14,70 @@ on:
 permissions:
   contents: read
 
+# Only one of these jobs runs. A check never names the signing environment.
 jobs:
-  archive:
+  check:
     if: >-
       github.ref == 'refs/heads/codex/i4-trial-experience' &&
-      (github.event_name == 'workflow_dispatch' ||
-      startsWith(github.event.head_commit.message, '[tf-check]') ||
-      startsWith(github.event.head_commit.message, '[testflight]'))
-    # Run iOS Simulator tests on Apple silicon, independently of the signing pool.
-    runs-on: macos-15
+      ((github.event_name == 'workflow_dispatch' && !inputs.publish) ||
+       (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[tf-check]')))
+    runs-on: ${{ (contains(github.event.head_commit.message, '[macos-26]') || github.run_attempt > 1) && 'macos-26' || 'macos-15' }}
     timeout-minutes: 60
-    outputs:
-      publish: ${{ steps.check.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Check app and widget signing configuration with fixtures
-        run: python3 scripts/testflight_checks.py
-      - name: Test both parsers
-        working-directory: FamilyCost
-        run: |
-          swiftc -parse-as-library Sources/Parser/{PaymentLayoutParser,BankTextParser}.swift Tests/ParserSelfVerify.swift -o "$RUNNER_TEMP/payment"
-          "$RUNNER_TEMP/payment"
-          swiftc -parse-as-library Sources/Models/MoneyFormat.swift Sources/Parser/SpokenEntry.swift Tests/EntrySelfVerify.swift -o "$RUNNER_TEMP/entry"
-          "$RUNNER_TEMP/entry"
-      - name: Verify portfolio pricing and cached holdings
-        working-directory: FamilyCost
-        run: |
-          swiftc -parse-as-library Sources/Models/{MoneyFormat,Portfolio,MarketFeed}.swift Sources/Parser/{HoldingScan,HoldingVision}.swift Tests/{PortfolioSelfVerify,HoldingImportChecks}.swift -o "$RUNNER_TEMP/portfolio"
-          "$RUNNER_TEMP/portfolio"
-      - name: Archive Release with the widget, without credentials
-        id: check
+      - name: Check unsigned archive and both simulators
         env:
-          REQUEST_UPLOAD: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[testflight]')) }}
-        run: |
-          bash scripts/testflight.sh check
-          echo "publish=$REQUEST_UPLOAD" >> "$GITHUB_OUTPUT"
+          FC_VISUAL_CHECK: ${{ contains(github.event.head_commit.message, '[screens]') }}
+        run: bash scripts/testflight_validate.sh check
+      - name: Keep disposable simulator previews for review
+        if: contains(github.event.head_commit.message, '[screens]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-previews
+          path: ${{ runner.temp }}/fc-previews/*.png
+          if-no-files-found: error
+          retention-days: 1
 
-  upload:
-    needs: archive
-    if: needs.archive.outputs.publish == 'true' && github.ref == 'refs/heads/codex/i4-trial-experience'
+  publish:
+    if: >-
+      github.ref == 'refs/heads/codex/i4-trial-experience' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.publish) ||
+       (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[testflight]')))
     environment: familycost-testflight
-    runs-on: macos-15-intel
-    timeout-minutes: 35
+    runs-on: ${{ github.run_attempt > 1 && 'macos-26' || 'macos-15' }}
+    timeout-minutes: 65
     concurrency:
       group: familycost-testflight-upload
       cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Only retry when no earlier Mac started
+        if: github.run_attempt > 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/testflight_retry.py
+      - name: Verify app and reinstall on iPhone and iPad without signing material
+        run: bash scripts/testflight_validate.sh simulate
       - name: Check and install two App Store profiles, then sign the archive
         env:
           IOS_APP_PROFILE_BASE64: ${{ secrets.IOS_APP_PROFILE_BASE64 }}
           IOS_WIDGET_PROFILE_BASE64: ${{ secrets.IOS_WIDGET_PROFILE_BASE64 }}
           IOS_DIST_P12_BASE64: ${{ secrets.IOS_DIST_P12_BASE64 }}
           IOS_DIST_P12_PASSWORD: ${{ secrets.IOS_DIST_P12_PASSWORD }}
-          HAS_API_KEY: ${{ secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.ASC_KEY_P8_BASE64 != '' }}
-        run: bash scripts/testflight.sh sign
+        run: bash "$RUNNER_TEMP/fc-release/scripts/testflight.sh" sign
       - name: Upload signed app and widget to App Store Connect for TestFlight
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
-        run: bash scripts/testflight.sh upload
+        run: bash "$RUNNER_TEMP/fc-release/scripts/testflight.sh" upload
       - name: Clean up temporary signing material
         if: always()
         run: bash scripts/testflight.sh clean

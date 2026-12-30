@@ -10,6 +10,7 @@ import unittest
 import uuid
 
 import testflight as tf
+from testflight_retry import allowed
 
 
 def fixture(suffix=""):
@@ -28,6 +29,15 @@ def fixture(suffix=""):
 
 class Checks(unittest.TestCase):
     identity = hashlib.sha1(b"fixture").hexdigest().upper()
+
+    def test_retry_only_for_unassigned_cancelled_job(self):
+        job = dict(name="publish", head_sha="abc", conclusion="cancelled", steps=[], runner_id=0)
+        self.assertTrue(allowed([job], "abc"))
+        self.assertFalse(allowed([job], "other"))
+        self.assertFalse(allowed([], "abc"))
+        for changes in [dict(conclusion="success"), dict(conclusion="failure"), dict(runner_id=1),
+                        dict(runner_name="Mac"), dict(steps=[dict(name="upload")])]:
+            self.assertFalse(allowed([{**job, **changes}], "abc"))
 
     def test_shortcut_metadata(self):
         # App Store Connect 90626: check Siri-facing copy, not payment data.
