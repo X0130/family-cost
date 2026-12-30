@@ -32,12 +32,18 @@ def launch(phone):
 
 
 def verify(phone):
-    sim("boot", phone)
     derived = Path(os.environ["RUNNER_TEMP"]) / "fc-simulator"
+    # Compile before boot so the simulator and compiler don't compete for RAM
+    # on hosted Intel Macs. These build overrides never apply to the archive.
+    print("Building the local simulator app", flush=True)
     subprocess.run(["xcodebuild", "-quiet", "build", "-scheme", "FamilyCostVerify",
                     "-project", "FamilyCost.xcodeproj", "-configuration", "Release",
                     "-destination", "id=" + phone, "-derivedDataPath", str(derived),
-                    "CODE_SIGNING_ALLOWED=NO"], check=True)
+                    "CODE_SIGNING_ALLOWED=NO", "ONLY_ACTIVE_ARCH=YES", "COMPILER_INDEX_STORE_ENABLE=NO",
+                    "SWIFT_COMPILATION_MODE=incremental", "SWIFT_OPTIMIZATION_LEVEL=-Onone",
+                    "DEBUG_INFORMATION_FORMAT=dwarf"], check=True)
+    print("Starting the clean simulator", flush=True)
+    sim("boot", phone)
     sim("bootstatus", phone, "-b")
     app = derived / "Build/Products/Release-iphonesimulator/FamilyCost.app"
     sim("install", phone, str(app))

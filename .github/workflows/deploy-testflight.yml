@@ -22,7 +22,7 @@ jobs:
       startsWith(github.event.head_commit.message, '[tf-check]') ||
       startsWith(github.event.head_commit.message, '[testflight]'))
     runs-on: macos-15-intel
-    timeout-minutes: 35
+    timeout-minutes: 60
     outputs:
       publish: ${{ steps.check.outputs.publish }}
     steps:
