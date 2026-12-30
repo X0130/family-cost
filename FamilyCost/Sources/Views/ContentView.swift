@@ -42,6 +42,7 @@ struct LedgerWidth: ViewModifier {
 }
 
 struct ContentView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var viewModel: AppViewModel
     @Namespace private var tabNS
     @State private var walletVisit = 0
@@ -160,7 +161,7 @@ struct ContentView: View {
             .padding(5)
             .modifier(NavigationMaterial())
             .modifier(TabSwipeArea())
-            .animation(.snappy(duration: 0.25), value: selectedTab)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: selectedTab)
 
             PressToSpeak(tint:accentColor, ink:scheme == .dark ? .black : .white) {
                 addTapTick += 1
@@ -172,7 +173,7 @@ struct ContentView: View {
     private func tabButton(_ tab: AppTab, title: String, icon: String) -> some View {
         let active = selectedTab == tab
         return Button {
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+            withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.84)) {
                 if tab == .accounts && active { walletVisit += 1 }
                 selectedTab = tab
             }
@@ -224,7 +225,7 @@ struct SavedEntryBanner: View {
         let title = first.type == .transfer ? "转账" : BillCategory.find(first.categoryId).name
         let elsewhere = !Calendar.current.isDate(first.occurredDate,equalTo:model.selectedMonth,toGranularity:.month)
         HStack(spacing:10) {
-            Image(systemName:"checkmark.circle.fill").foregroundStyle(.teal)
+            Image(systemName:"checkmark.circle.fill").foregroundStyle(.tint)
             VStack(alignment:.leading,spacing:1) {
                 Text((first.isFamilyBill ? "家庭" : "我的") + " · " + (count == 1 ? title : "已录入 \(count) 笔"))
                     .font(.caption).lineLimit(1)
@@ -325,9 +326,8 @@ struct LedgerMonthPicker: View {
         .buttonStyle(.plain)
         .sheet(isPresented: $showingPicker) {
             NavigationStack {
-                VStack {
+                ScrollView {
                 if let chosen {
-                    Text(model.selectedMonthTitle + " · 点日期查看明细").font(.caption).foregroundStyle(.secondary)
                     CalendarPanel(rows:model.transactions,month:model.selectedMonth,chosen:chosen,expanded:$expanded)
                         .padding(.horizontal)
                         .onChange(of:chosen.wrappedValue) { showingPicker = false }
@@ -342,6 +342,7 @@ struct LedgerMonthPicker: View {
                 }
                 .pickerStyle(.wheel).frame(height:180).clipped()
                 }
+                .scrollBounceBehavior(.basedOnSize)
                 .navigationTitle("选择月份")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

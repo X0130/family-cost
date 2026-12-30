@@ -21,8 +21,8 @@ struct FamilyCostApp: App {
                     if lockManager.isLocked {
                         VStack(spacing: 18) {
                             Image(systemName: "faceid")
-                                .font(.system(size: 52, weight: .light))
-                                .foregroundStyle(Color.teal)
+                                .font(.system(.largeTitle, weight: .medium))
+                                .foregroundStyle(.secondary)
                             Text("FamilyCost 已锁定")
                                 .font(.title3.weight(.semibold))
                             if let err = lockManager.authErrorText {
@@ -36,7 +36,6 @@ struct FamilyCostApp: App {
                                 lockManager.unlock()
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(.teal)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(.ultraThinMaterial)
@@ -101,8 +100,9 @@ private struct RecoveryScreen: View {
         List {
             Section("账本未打开，已暂停同步") {
                 Text(failure)
-                Text("可先检查可用空间并重启。选择快照会创建独立副本，原文件保留。")
-                Text(message)
+                Text("请检查可用空间并重启。恢复快照时会创建副本，保留原文件。")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                if !message.isEmpty { Text(message) }
             }
             ForEach((try? DatabaseManager.snapshots()) ?? [], id: \.self) { url in
                 Button(url.lastPathComponent) {

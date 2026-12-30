@@ -37,9 +37,12 @@ struct ProfileButton: View {
                             .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 1.5))
                     }
                 }
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("头像与设置")
+        .accessibilityValue(model.pendingUploads > 0 && model.remoteConfig.isConfigured ? "\(model.pendingUploads) 笔待核对" : "")
         .sheet(isPresented: $open) {
             AutomationGuideView().presentationDragIndicator(.visible)
         }
@@ -49,27 +52,19 @@ struct ProfileButton: View {
 struct FamilyHeader: View {
     @EnvironmentObject private var model: AppViewModel
     private let me = DatabaseManager.shared.currentMemberId
-    @AppStorage("fc_last_nas_success") private var lastSync = 0.0
     var body: some View {
         Section {
             NavigationLink {
                 FamilyProfiles()
             } label: {
                 HStack(spacing: 14) {
-                    MemberAvatar(member: me, name: model.memberName, size: 58)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(model.memberName).font(.title3.bold())
-                        Text("头像与家庭成员").font(.subheadline).foregroundStyle(.secondary)
+                    MemberAvatar(member: me, name: model.memberName, size: 52)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(model.memberName).font(.title3.weight(.semibold))
+                        Text(model.scope == .personal ? "头像与昵称" : "头像与家庭成员")
+                            .font(.subheadline).foregroundStyle(.secondary)
                     }
-                }.padding(.vertical, 5)
-            }
-            if model.remoteConfig.syncMode.usesNAS && model.remoteConfig.isConfigured {
-                LabeledContent("上次云同步", value: lastSync > 0 ? Date(timeIntervalSince1970: lastSync).formatted(date: .abbreviated, time: .shortened) : "等待首次核对")
-                if model.pendingUploads > 0 {
-                    Button("重新同步 · \(model.pendingUploads) 笔待核对") { model.triggerRemoteSync(reason: "手动重试") }
-                } else if lastSync > 0 {
-                    Label("没有待同步的账单", systemImage: "checkmark.circle").foregroundStyle(.secondary)
-                }
+                }.padding(.vertical, 4)
             }
         }
     }
@@ -83,21 +78,26 @@ struct FamilyProfiles: View {
 
     var body: some View {
         Form {
-            Section("我的资料") {
+            Section {
                 AvatarPicker(member: me, name: model.memberName)
-                TextField("家庭昵称", text: $nickname)
+                LabeledContent("昵称") {
+                    TextField("家庭昵称", text: $nickname).multilineTextAlignment(.trailing)
+                }
                 Button("保存昵称") { model.updateMemberName(nickname) }
                     .disabled(nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || nickname == model.memberName)
+            } footer: {
+                Text("新昵称只用于之后的账单。头像照片仅保存在这台设备上。")
             }
             if model.scope != .personal {
-            Section {
-                ForEach(members.keys.sorted(), id: \.self) { id in
-                    AvatarPicker(member: id, name: members[id] ?? "家人")
+                Section("家庭成员") {
+                    ForEach(members.keys.sorted(), id: \.self) { id in
+                        AvatarPicker(member: id, name: members[id] ?? "家人")
+                    }
+                    if members.isEmpty {
+                        Text("家人同步第一笔家庭账单后会出现在这里。")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
                 }
-                if members.isEmpty { Text("家人同步第一笔家庭账单后会出现在这里。").foregroundStyle(.secondary) }
-            } header: { Text("家庭成员") } footer: {
-                Text("头像可为每个人单独设置，照片只保存在这台手机上。昵称用于以后记的账。")
-            }
             }
         }
         .navigationTitle(model.scope == .personal ? "头像与昵称" : "头像与家庭成员")
@@ -121,20 +121,27 @@ private struct AvatarPicker: View {
     @State private var item: PhotosPickerItem?
     @AppStorage("fc_avatar_revision") private var revision = 0
     @State private var failed = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack {
-            MemberAvatar(member: member, name: name, size: 48)
-            Text(name)
-            Spacer()
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+            HStack(spacing: 12) {
+                MemberAvatar(member: member, name: name, size: 48)
+                Text(name)
+            }.frame(maxWidth: .infinity, alignment: .leading)
             PhotosPicker("选照片", selection: $item, matching: .images)
                 .buttonStyle(.borderless)
+                .accessibilityLabel("为\(name)选择头像")
             if UserDefaults.standard.data(forKey: "fc_avatar_" + member) != nil {
                 Button("重置") {
                     UserDefaults.standard.removeObject(forKey: "fc_avatar_" + member)
                     item = nil
                     revision += 1
                 }.buttonStyle(.borderless)
+                    .accessibilityLabel("重置\(name)的头像")
             }
         }
         .alert("无法读取照片，请换一张", isPresented: $failed) { Button("好") {} }
@@ -171,19 +178,26 @@ struct RecentlyDeleted: View {
                             Text("删除于 \(Date(timeIntervalSince1970: Double(tx.updatedAt)).formatted(date: .abbreviated, time: .shortened))")
                                 .font(.caption).foregroundStyle(.secondary)
                             Spacer()
-                            Button("恢复") { model.restore(ids: [tx.id]) }.buttonStyle(.bordered)
+                            Button("恢复") { model.restore(ids: [tx.id]) }.buttonStyle(.borderless)
                         }
                     }
                 }
             } footer: {
-                Text("可恢复近 30 天在此设备上删除的账单。家庭账单恢复后将重新同步。")
+                if !rows.isEmpty { Text("可恢复近 30 天在本机删除的账单。家庭账单恢复后会重新同步。") }
             }
         }
-        .overlay { if rows.isEmpty { ContentUnavailableView("暂无已删除的账单", systemImage: "trash") } }
+        .overlay {
+            if rows.isEmpty {
+                ContentUnavailableView("没有可恢复的账单", systemImage: "trash",
+                                       description: Text("这里保留近 30 天在本机删除的账单。"))
+            }
+        }
         .navigationTitle("最近删除")
         .toolbar { Button("全部恢复") { restoreAll = true }.disabled(rows.isEmpty) }
         .confirmationDialog("恢复全部 \(rows.count) 笔账单？", isPresented: $restoreAll, titleVisibility: .visible) {
             Button("恢复全部") { model.restore(ids: rows.map(\.id)) }
+        } message: {
+            Text("恢复的家庭账单会重新同步给家人。")
         }
         .task(id: model.dataRevision) {
             do { rows = try DatabaseManager.shared.recentDeletions().filter { model.scope.matches(family:$0.isFamilyBill) } }
@@ -203,7 +217,7 @@ struct ChangeLog: View {
                     LabeledContent(event.fields, value: Date(timeIntervalSince1970: Double(event.stamp)).formatted(date: .abbreviated, time: .shortened))
                 }
                 if events.isEmpty { Text("暂无修改记录").foregroundStyle(.secondary) }
-            } footer: { Text("仅记录此版本起本机观察到的变更时间和字段，包含同步变更。") }
+            } footer: { Text("自此版本起，本机记录修改时间和字段，也包括同步带来的变更。") }
         }
         .navigationTitle("修改记录")
         .task(id: model.dataRevision) {

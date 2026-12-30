@@ -317,7 +317,7 @@ struct FamilyCostShortcuts: AppShortcutsProvider {
     }
 }
 
-// MARK: - Enhanced Top Snippet Banner (Category Pills + Inline Note + Ledger Switch + Undo)
+// MARK: - Shortcut receipt
 
 struct BillSnippetView: View {
     enum State {
@@ -336,7 +336,7 @@ struct BillSnippetView: View {
             HStack(spacing: 8) {
                 Image(systemName: "eye.slash")
                     .foregroundStyle(Color.secondary)
-                Text("未识别到支付或账单内容，已静默忽略")
+                Text("未识别到账单，未入账")
                     .font(.subheadline)
                     .foregroundStyle(Color.secondary)
             }
@@ -345,7 +345,7 @@ struct BillSnippetView: View {
         case .undone:
             HStack(spacing: 8) {
                 Image(systemName: "arrow.uturn.backward.circle.fill")
-                    .foregroundStyle(Color.orange)
+                    .foregroundStyle(Color.secondary)
                 Text("已撤销该笔账单")
                     .font(.subheadline.weight(.medium))
             }
@@ -355,70 +355,37 @@ struct BillSnippetView: View {
             let isFamily = tx.ledgerId == DatabaseManager.familyLedgerID
             let category = BillCategory.find(tx.categoryId)
             VStack(alignment: .leading, spacing: 9) {
-                HStack(alignment: .center) {
-                    Label(category.name, systemImage: category.symbol)
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
-                        .foregroundStyle(Color.teal)
-
-                    Text(isFamily ? "家庭账本" : "个人账本")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            (isFamily ? Color.green : Color.gray).opacity(0.14),
-                            in: RoundedRectangle(cornerRadius: 6)
-                        )
-                        .foregroundStyle(isFamily ? Color.green : Color.secondary)
-
-                    Spacer()
-
-                    Text(MoneyFormat.display(tx.amountCents, hidden: MoneyFormat.isHidden))
-                        .font(.title3.weight(.bold).monospacedDigit())
-                        .foregroundStyle(tx.type == .expense ? Color.red : Color.green)
+                HStack(alignment:.firstTextBaseline) {
+                    Text(tx.merchant.isEmpty ? category.name : tx.merchant)
+                        .font(.headline).lineLimit(2)
+                    Spacer(minLength:8)
+                    Text(tx.amountLabel(hidden: MoneyFormat.isHidden))
+                        .font(.title3.bold().monospacedDigit())
+                        .lineLimit(1).minimumScaleFactor(0.6).layoutPriority(1)
                 }
 
-                HStack {
-                    Text(tx.merchant)
-                        .font(.headline)
-                        .lineLimit(1)
-                    Spacer()
-                    Text(tx.paymentLabel)
-                        .font(.caption)
-                        .foregroundStyle(Color.secondary)
-                }
-
+                Text([isFamily ? "家庭账本" : "个人账本", category.name, tx.paymentLabel]
+                    .filter { !$0.isEmpty }.joined(separator:" · "))
+                    .font(.subheadline).foregroundStyle(.secondary)
                 if !tx.note.isEmpty {
-                    Label(tx.note, systemImage: "text.bubble")
-                        .font(.caption)
-                        .foregroundStyle(Color.teal)
-                        .lineLimit(1)
+                    Text(tx.note).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                }
+                if !reason.isEmpty {
+                    Text(reason).font(.footnote).foregroundStyle(.secondary)
                 }
 
-                Text(reason)
-                    .font(.caption2)
-                    .foregroundStyle(Color.secondary)
-
-                // Quick category pills directly inside the top banner
                 if tx.type == .expense {
-                    HStack(spacing: 6) {
+                    LazyVGrid(columns:[GridItem(.adaptive(minimum:78),spacing:6)],spacing:4) {
                         ForEach(quickCategoryIds, id: \.self) { cid in
-                            let cat = BillCategory.find(cid)
                             let active = tx.categoryId == cid
                             Button(intent: UpdateTransactionCategoryIntent(transactionId: tx.id, categoryId: cid)) {
-                                Text(cat.name)
-                                    .font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 4)
-                                    .background(
-                                        active ? Color.teal : Color(.secondarySystemFill),
-                                        in: RoundedRectangle(cornerRadius: 6)
-                                    )
-                                    .foregroundStyle(active ? Color.white : Color.primary)
-                            }
-                            .buttonStyle(.plain)
+                                Text(BillCategory.find(cid).name)
+                                    .font(.footnote.weight(active ? .semibold : .regular))
+                                    .frame(maxWidth:.infinity,minHeight:44)
+                                    .background(active ? Color.primary.opacity(0.10) : Color.clear,
+                                                in:RoundedRectangle(cornerRadius:10))
+                                    .contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
                         }
                     }
                 }
@@ -436,7 +403,6 @@ struct BillSnippetView: View {
                             .font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.bordered)
-                    .tint(.teal)
 
                     Button(intent: UndoTransactionIntent(transactionId: tx.id)) {
                         Text("撤销")

@@ -102,68 +102,23 @@ struct AccountsView: View {
                 }
 
                 Section {
-                        Button { showAddGoal = true } label: {
-                            Label("新建存钱目标",systemImage:"plus.circle")
-                                .font(.body.weight(.medium)).foregroundStyle(.primary)
-                                .frame(maxWidth:.infinity,minHeight:46,alignment:.leading)
-                                .contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                        ForEach(goals) { goal in
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(viewModel.scope == .all ? (goal.isLocalGoal ? "我的 · " : "家庭 · ") + goal.name : goal.name)
-                                            .font(.subheadline.weight(.semibold))
-                                        if !goal.deadlineText.isEmpty {
-                                            Text("目标时间：\(goal.deadlineText)")
-                                                .font(.caption2)
-                                                .foregroundStyle(Color.secondary)
-                                        }
-                                    }
-                                    Spacer()
-                                    Button("存一笔") {
-                                        contributingGoal = goal
-                                    }
-                                    .font(.caption.weight(.semibold))
-                                    .buttonStyle(.bordered)
-                                }
-
-                                if !hideAmounts { ProgressView(value: goal.progress)
-                                    .animation(.spring(response: 0.4, dampingFraction: 0.85), value: goal.progress) }
-
-                                HStack {
-                                    Text("已存 \(MoneyFormat.display(goal.currentCents, hidden: hideAmounts))")
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.primary)
-                                    Spacer()
-                                    Text(hideAmounts ? "目标 ¥****" : "目标 \(MoneyFormat.display(goal.targetCents, hidden: false)) · \(Int(goal.progress * 100))%")
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(Color.secondary)
-                                }
-                                if !hideAmounts && goal.targetCents > goal.currentCents {
-                                    Text("还差 " + MoneyFormat.yuan(fromCents:goal.targetCents - goal.currentCents))
-                                        .font(.subheadline.weight(.medium).monospacedDigit()).foregroundStyle(.tint)
-                                }
-                                if goal.progress >= 1 && !hideAmounts {
-                                    Label("目标达成",systemImage:"checkmark.seal.fill").foregroundStyle(.tint)
-                                        .transition(.scale.combined(with:.opacity))
-                                }
-                                if !goal.isLocalGoal { DepositShares(goal: goal, hidden: hideAmounts) }
-                            }
-                            .sensoryFeedback(.success,trigger:goal.progress >= 1) { _,value in value }
-                            .animation(.spring(duration:0.45),value:goal.progress >= 1)
-                            .padding(.vertical, 4)
+                    ForEach(goals) { goal in
+                        savingsRow(goal)
                             .contextMenu {
-                                Button(role: .destructive) {
+                                Button(role:.destructive) {
                                     viewModel.deleteSavingsGoal(goal)
-                                } label: {
-                                    Label("删除目标", systemImage: "trash")
-                                }
+                                } label: { Label("删除目标",systemImage:"trash") }
                             }
-                        }
-                    } header: {
-                        if !goals.isEmpty { Text(goalHeading) }
                     }
+                    Button { showAddGoal = true } label: {
+                        Label("新建存钱目标",systemImage:"plus.circle")
+                            .font(.body.weight(.medium)).foregroundStyle(.primary)
+                            .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                } header: {
+                    if !goals.isEmpty { Text(goalHeading) }
+                }
             }
             .listSectionSpacing(14)
             .contentMargins(.top,8,for:.scrollContent)
@@ -241,6 +196,49 @@ struct AccountsView: View {
                 do { try await Task.sleep(for:.seconds(60)) } catch { return }
             }
         }
+    }
+
+    private func savingsRow(_ goal:SavingsGoal) -> some View {
+        let saved = Text("已存 " + MoneyFormat.display(goal.currentCents,hidden:hideAmounts)).fontWeight(.medium)
+        let target = Text("目标 " + MoneyFormat.display(goal.targetCents,hidden:hideAmounts)).foregroundStyle(.secondary)
+        return VStack(alignment:.leading,spacing:8) {
+            HStack {
+                VStack(alignment:.leading,spacing:3) {
+                    Text(goal.name).font(.body.weight(.semibold))
+                    let owner = viewModel.scope == .all ? (goal.isLocalGoal ? "我的" : "家庭") : ""
+                    let deadline = goal.deadlineText.isEmpty ? "" : "计划 " + goal.deadlineText
+                    if !owner.isEmpty || !deadline.isEmpty {
+                        Text([owner,deadline].filter { !$0.isEmpty }.joined(separator:" · "))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Button { contributingGoal = goal } label: {
+                    Text("存一笔").font(.subheadline.weight(.medium)).frame(minHeight:44).contentShape(Rectangle())
+                }.buttonStyle(.borderless).accessibilityLabel("存入" + goal.name)
+            }
+            ViewThatFits(in:.horizontal) {
+                HStack { saved; Spacer(); target }
+                VStack(alignment:.leading,spacing:4) { saved; target }
+            }.font(.subheadline.monospacedDigit())
+            if !hideAmounts {
+                ProgressView(value:goal.progress).accessibilityLabel("存钱进度")
+                    .animation(reduced ? nil : .snappy,value:goal.progress)
+                HStack {
+                    if goal.targetCents > goal.currentCents {
+                        Text("还差 " + MoneyFormat.yuan(fromCents:goal.targetCents-goal.currentCents))
+                        Spacer()
+                        Text("\(Int(goal.progress * 100))%")
+                    } else {
+                        Label("目标达成",systemImage:"checkmark").foregroundStyle(.tint)
+                    }
+                }.font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            if !goal.isLocalGoal { DepositShares(goal:goal,hidden:hideAmounts) }
+        }
+        .padding(.vertical,5)
+        .sensoryFeedback(.success,trigger:goal.progress >= 1) { _,value in value }
+        .animation(reduced ? nil : .snappy,value:goal.progress >= 1)
     }
 
     private func accountSection(shared:Bool,summaries:[AccountBalanceSummary]) -> some View {
@@ -419,6 +417,9 @@ private struct AccountDetails: View {
     @AppStorage("fc_hide_amounts") private var hidden = false
     let accountID: String
     @State private var transactions: [TransactionRecord] = []
+    private enum HistoryState: Equatable { case loading, loaded, failed }
+    @State private var historyState = HistoryState.loading
+    @State private var retry = 0
     @State private var edit = false
     @AppStorage("wallet.tint.revision") private var tintRevision = 0
     @State private var archive = false
@@ -444,24 +445,78 @@ private struct AccountDetails: View {
         return Array(reversed.reversed())
     }
 
+    private func overview(_ summary: AccountBalanceSummary) -> some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack(spacing:10) {
+                WalletMark(account:summary.account).id(tintRevision)
+                Text(summary.account.name).font(.body.weight(.medium))
+                Spacer()
+                if summary.account.typeLabel != summary.account.name {
+                    Text(summary.account.typeLabel).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            PeekMoney(cents:summary.currentBalanceCents,hidden:hidden)
+                .font(.system(.largeTitle,design:.rounded,weight:.bold).monospacedDigit())
+                .lineLimit(1).minimumScaleFactor(0.5)
+            if historyState == .loaded && !transactions.isEmpty {
+                let month = transactions.filter { Calendar.current.isDate($0.occurredDate, equalTo: Date(), toGranularity: .month) }
+                let amounts = month.map(delta)
+                let incoming = amounts.filter { $0 > 0 }.reduce(0, +)
+                let outgoing = -amounts.filter { $0 < 0 }.reduce(0, +)
+                Divider()
+                Group {
+                    LabeledContent("本月流入",value:MoneyFormat.display(incoming,hidden:hidden))
+                    LabeledContent("本月流出",value:MoneyFormat.display(outgoing,hidden:hidden))
+                }.font(.subheadline.monospacedDigit())
+            }
+        }.padding(.vertical,6)
+    }
+
+    @ViewBuilder private var history: some View {
+        switch historyState {
+        case .loading:
+            ProgressView("正在读取流水").frame(maxWidth:.infinity).padding(.vertical,8)
+        case .failed:
+            LabeledContent("流水读取失败") {
+                Button("重试") { retry += 1 }.buttonStyle(.borderless)
+            }
+        case .loaded:
+            if transactions.isEmpty {
+                Text("暂无流水").foregroundStyle(.secondary)
+            } else {
+                let calendar = Calendar.current
+                let groups = Dictionary(grouping:transactions) { calendar.startOfDay(for:$0.occurredDate) }
+                ForEach(groups.keys.sorted(by: >),id:\.self) { date in
+                    Section {
+                        ForEach(groups[date] ?? []) { tx in
+                            Button { detail = tx } label: {
+                                VStack(alignment:.leading,spacing:2) {
+                                    TransactionRow(tx:tx)
+                                    if tx.type == .transfer {
+                                        Text(tx.targetAccountId == accountID ? "转入" : "转出")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }.contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .billSwipeActions(tx,editing:$editingBill,model:model)
+                        }
+                    } header: { Text(date.formatted(date:.abbreviated,time:.omitted)) }
+                }
+            }
+        }
+    }
+
     var body: some View {
         List {
             if let summary {
-                Section {
-                    AccountRow(summary: summary, compact: false, hideAmounts: hidden)
-                        .id(tintRevision)
-                        .listRowInsets(EdgeInsets())
-                    let month = transactions.filter { Calendar.current.isDate($0.occurredDate, equalTo: Date(), toGranularity: .month) }
-                    let amounts = month.map(delta)
-                    LabeledContent("本月流入", value: MoneyFormat.display(amounts.filter { $0 > 0 }.reduce(0, +), hidden: hidden))
-                    LabeledContent("本月流出", value: MoneyFormat.display(-amounts.filter { $0 < 0 }.reduce(0, +), hidden: hidden))
-                }
-                if !hidden && !transactions.isEmpty {
+                Section { overview(summary) }
+                if !hidden && historyState == .loaded && !transactions.isEmpty {
                     Section("近六个月余额") {
                         MonthlyChart(values: balances(summary.currentBalanceCents), selection: $selection)
                     }
                 }
-                Section {
+                DisclosureGroup("账户管理") {
                     if !hidden {
                         NavigationLink("校准余额") { CalibrateBalance(summary: summary) }
                     }
@@ -470,28 +525,13 @@ private struct AccountDetails: View {
                     }
                     Button("归档账户") { archive = true }
                 }
-                Section("账户流水") {
-                    if transactions.isEmpty { Text("暂无流水").foregroundStyle(.secondary) }
-                    ForEach(transactions) { tx in
-                        Button { detail = tx } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                TransactionRow(tx: tx)
-                                HStack {
-                                    Text(tx.occurredDate.formatted(date: .abbreviated, time: .shortened))
-                                    if tx.type == .transfer {
-                                        Text(tx.targetAccountId == accountID ? "转入" : "转出")
-                                    }
-                                }
-                                .font(.caption).foregroundStyle(.secondary)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .billSwipeActions(tx, editing: $editingBill, model: model)
-                    }
-                }
+                history
+            } else {
+                Text("此账户已不在当前账本中").foregroundStyle(.secondary)
             }
         }
+        .listSectionSpacing(14)
+        .contentMargins(.top,8,for:.scrollContent)
         .confirmationDialog("仅在本机隐藏账户，停止自动匹配并移出资产总计。保留历史流水。", isPresented: $archive, titleVisibility: .visible) {
             Button("归档") {
                 WalletPrefs.setArchived(true, id: accountID)
@@ -503,7 +543,7 @@ private struct AccountDetails: View {
         .navigationTitle("账户详情")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) { Button("编辑") { edit = true } }
+            ToolbarItem(placement: .primaryAction) { Button("编辑") { edit = true }.disabled(summary == nil) }
         }
         .safeAreaInset(edge:.top,spacing:0) {
             Button { dismiss() } label: {
@@ -519,15 +559,22 @@ private struct AccountDetails: View {
         }
         .sheet(item: $detail) { BillPager($0,in:transactions) }
         .sheet(item: $editingBill) { EditTransactionSheet(tx: $0) }
-        .task(id: model.dataRevision) {
+        .task(id:[model.dataRevision,retry]) {
+            if transactions.isEmpty || historyState == .failed { historyState = .loading }
             do {
                 let id = accountID
                 let ledger = model.scope
                 let rows = try await Task.detached(priority: .userInitiated) {
                     try DatabaseManager.shared.fetchTransactions(scope: ledger, accountID: id)
                 }.value
-                if !Task.isCancelled { transactions = rows }
-            } catch { model.problem = error.localizedDescription }
+                guard !Task.isCancelled else { return }
+                transactions = rows
+                historyState = .loaded
+            } catch {
+                guard !Task.isCancelled else { return }
+                historyState = .failed
+                model.problem = error.localizedDescription
+            }
         }
     }
 }
@@ -598,33 +645,23 @@ private struct AddAccountSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if choice != .pocket {
-                    Button {
-                        choice = .pocket
-                        if name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { name = Account.pocketName }
-                    } label: {
-                        Label("支付宝小荷包",systemImage:"bag.fill").foregroundStyle(.primary)
-                    }.accessibilityHint("使用小荷包预设")
+                Section {
+                    WalletField(title:"账户名称",text:$name,prompt:"必填",numeric:false)
+                    if viewModel.scope == .all {
+                        Picker("可见范围", selection: $scope) {
+                            Text("家庭共享").tag(AccountScope.shared)
+                            Text("仅自己可见").tag(AccountScope.private)
+                        }
+                    } else { LabeledContent("账本",value:viewModel.scope.rawValue) }
+                    AccountChoicePicker(choice:$choice,name:$name,keywords:$keywordsText)
+                    WalletField(title:"期初余额（元）",text:$initialText)
                 }
-                TextField("账户名称", text: $name)
-                if viewModel.scope == .all {
-                Picker("可见范围", selection: $scope) {
-                    Text("双方共享").tag(AccountScope.shared)
-                    Text("仅自己可见").tag(AccountScope.private)
-                }
-                } else { LabeledContent("账本",value:viewModel.scope.rawValue) }
-                AccountChoicePicker(choice:$choice,name:$name,keywords:$keywordsText)
-                TextField("期初余额（元）", text: $initialText)
-                    .keyboardType(.decimalPad)
-                if choice == .pocket {
-                    Text("手动记录余额，不会连接支付宝。付款方式写明「小荷包」时才匹配此账户。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                } else {
-                    TextField("自动识别关键词（逗号分隔，如 8821,小荷包）", text: $keywordsText)
-                }
+                AccountMatching(choice:choice,keywords:$keywordsText)
                 WalletColorPicker(selection:$tint)
             }
-            .navigationTitle(choice == .pocket ? "添加支付宝小荷包" : "新增账户")
+            .navigationTitle("新建账户")
+            .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
             .ledgerAlert(viewModel)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -660,6 +697,26 @@ private struct AddAccountSheet: View {
     }
 }
 
+private struct AccountMatching: View {
+    let choice: AccountChoice
+    @Binding var keywords: String
+    var body: some View {
+        Section {
+            if choice == .pocket {
+                LabeledContent("匹配付款方式",value:Account.pocketName)
+            } else {
+                WalletField(title:"识别关键词",text:$keywords,prompt:"选填",numeric:false)
+            }
+        } footer: {
+            if choice == .pocket {
+                Text("余额需手动记录，不会连接支付宝。付款方式注明「小荷包」时才匹配。")
+            } else {
+                Text("自动记账时按关键词匹配账户。可填卡号后四位，多个关键词用逗号分隔。")
+            }
+        }
+    }
+}
+
 private struct AddSavingsGoalSheet: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
@@ -677,14 +734,13 @@ private struct AddSavingsGoalSheet: View {
                 if viewModel.scope == .all {
                     Picker("账本",selection:$personal) { Text("家庭").tag(false); Text("我的").tag(true) }.pickerStyle(.segmented)
                 }
-                TextField("目标名称", text: $name)
-                TextField("目标金额（元）", text: $targetText)
-                    .keyboardType(.decimalPad)
-                TextField("当前已存（元）", text: $initialText)
-                    .keyboardType(.decimalPad)
-                TextField("预期达成时间（可选，如：2026年底）", text: $deadlineText)
+                WalletField(title:"目标名称",text:$name,prompt:"必填",numeric:false)
+                WalletField(title:"目标金额（元）",text:$targetText)
+                WalletField(title:"已存金额（元）",text:$initialText)
+                WalletField(title:"计划完成时间",text:$deadlineText,prompt:"选填",numeric:false)
             }
-            .navigationTitle(local ? "新建个人存钱目标" : "新建家庭存钱目标")
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle(viewModel.scope == .all ? "新建存钱目标" : local ? "新建个人存钱目标" : "新建家庭存钱目标")
             .navigationBarTitleDisplayMode(.inline)
             .ledgerAlert(viewModel)
             .toolbar {
@@ -725,9 +781,8 @@ private struct ContributeGoalSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("存入「\(goal.name)」") {
-                    TextField("本次存入金额（元）", text: $amountText)
-                        .keyboardType(.decimalPad)
+                Section(goal.name) {
+                    WalletField(title:"存入金额（元）",text:$amountText)
                 }
             }
             .navigationTitle("存一笔")
@@ -769,23 +824,19 @@ private struct EditAccountSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("账户名称", text: $name)
+                    WalletField(title:"账户名称",text:$name,prompt:"必填",numeric:false)
                     Picker("可见范围", selection: $scope) {
-                        Text("仅自己可见（私密）").tag(AccountScope.private)
-                        Text("双方共享（家庭同步）").tag(AccountScope.shared)
+                        Text("仅自己可见").tag(AccountScope.private)
+                        Text("家庭共享").tag(AccountScope.shared)
                     }
                     AccountChoicePicker(choice:$choice,name:$name,keywords:$keywordsText)
                     if hidden {
                         LabeledContent("期初余额", value: "¥****")
                     } else {
-                        TextField("期初余额（元）", text: $initialText).keyboardType(.decimalPad)
-                    }
-                    if choice == .pocket {
-                        LabeledContent("支付方式",value:Account.pocketName)
-                    } else {
-                        TextField("自动识别关键词（如 4 位尾号）", text: $keywordsText)
+                        WalletField(title:"期初余额（元）",text:$initialText)
                     }
                 }
+                AccountMatching(choice:choice,keywords:$keywordsText)
                 WalletColorPicker(selection:$tint)
 
                 Section {
@@ -808,6 +859,7 @@ private struct EditAccountSheet: View {
             .ledgerAlert(viewModel)
             .navigationTitle("编辑账户")
             .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }

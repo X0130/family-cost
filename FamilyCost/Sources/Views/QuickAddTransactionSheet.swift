@@ -305,18 +305,21 @@ struct QuickAddTransactionSheet: View {
                 HStack {
                     Image(systemName:"waveform").foregroundStyle(.red).symbolEffect(.variableColor.iterative)
                     Text(voice.phase == .requesting ? "正在请求权限…" : voice.phase == .finishing ? "正在识别…" :
-                         voice.partial.isEmpty ? "请说，例如给宠物洗澡花了45元" : voice.partial)
+                         voice.partial.isEmpty ? "请说出事项和金额" : voice.partial)
                     Spacer()
                     Button("取消") { cancelVoice() }.buttonStyle(.borderless)
                 }.font(.subheadline)
             } else {
                 HStack {
-                    TextField("早餐15，午饭35，下午咖啡18",text:phraseText,axis:.vertical).lineLimit(1...4)
+                    TextField("事项和金额，多笔用逗号分隔",text:phraseText,axis:.vertical).lineLimit(1...4)
                     Button("识别") { fillSentence() }.buttonStyle(.borderless).disabled(sentence.isEmpty)
                 }
                 if !parsedSentence.isEmpty && parsedSentence == sentence {
-                    Label(recognizedLine,systemImage:"checkmark.circle.fill")
-                        .font(.subheadline.weight(.medium)).foregroundStyle(.tint)
+                    Label {
+                        Text(recognizedLine).foregroundStyle(.secondary).monospacedDigit()
+                    } icon: {
+                        Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityLabel("已识别")
+                    }.font(.subheadline)
                 }
                 if let old = beforeVoice, old != currentDraft, old != baseline {
                     Button("恢复语音输入前的内容") { cancelVoice() }.font(.subheadline).buttonStyle(.borderless)
@@ -336,14 +339,14 @@ struct QuickAddTransactionSheet: View {
                             assistantHint = "已采用千问建议"
                         }.buttonStyle(.bordered)
                     } else if !categoryFixed && suggestionSource.isEmpty {
-                        Button(classifying ? "千问分类中…" : "请千问建议分类") { refine() }
+                        Button(classifying ? "正在获取分类建议…" : "获取千问分类建议") { refine() }
                             .buttonStyle(.borderless).disabled(classifying || !safeLabel)
                     }
                 }
             }
         } footer: {
             if handsFree && voice.active {
-                Text("单笔收支识别清楚后将倒数 4 秒入账。")
+                Text("单笔收支识别清楚后，倒计时 4 秒自动入账。")
             } else if RemoteAIClassifier.isEnabled && !voice.active {
                 Text("语音在本机转写。千问仅接收去掉金额后的商户或事项，可能消耗百炼额度。")
             }
@@ -420,15 +423,9 @@ struct QuickAddTransactionSheet: View {
             List {
                 ForEach(scopedPresets) { entry in
                     Button { loadPreset(entry) } label: {
-                        HStack {
-                            VStack(alignment:.leading,spacing:4) {
-                                Text(entry.title).font(.headline)
-                                Text(entry.type.displayName + (entry.note.isEmpty ? "" : " · " + entry.note))
-                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            Spacer()
-                            Text(MoneyFormat.yuan(fromCents:MoneyFormat.expressionCents(entry.amount) ?? 0)).monospacedDigit()
-                        }
+                        EntryReviewLine(title: entry.title,
+                            detail: entry.type.displayName + (entry.note.isEmpty ? "" : " · " + entry.note),
+                            amount: MoneyFormat.yuan(fromCents: MoneyFormat.expressionCents(entry.amount) ?? 0))
                     }.buttonStyle(.plain)
                     .swipeActions {
                         Button("删除",role:.destructive) { storePresets(presets.filter { $0.id != entry.id }) }
@@ -437,7 +434,7 @@ struct QuickAddTransactionSheet: View {
             }
             .overlay {
                 if scopedPresets.isEmpty {
-                    ContentUnavailableView("还没有模板",systemImage:"bookmark",description:Text("填写一笔账单后点「存为模板」。模板仅存本机，不保存照片和时间。"))
+                    ContentUnavailableView("暂无记账模板",systemImage:"bookmark",description:Text("填好账单后，在顶部菜单选择「存为模板」。模板只存本机，不保存照片和时间。"))
                 }
             }
             .navigationTitle(isFamily ? "家庭记账模板" : "我的记账模板").navigationBarTitleDisplayMode(.inline)
@@ -717,9 +714,10 @@ struct QuickAddTransactionSheet: View {
             HStack {
                 Text("手续费")
                     .foregroundStyle(Color.secondary)
-                TextField("0.00（可选）", text: $feeText)
+                TextField("0.00", text: $feeText)
                     .keyboardType(.decimalPad)
-                    .multilineTextAlignment(.trailing)
+                    .monospacedDigit().multilineTextAlignment(.trailing)
+                    .accessibilityLabel("手续费，选填")
             }
         } else if type == .refund {
             refundField

@@ -29,24 +29,20 @@ struct AskLedger: View {
                 }.pickerStyle(.segmented)
                 }
                 Section {
-                    TextField("问一笔消费或收支", text: $input, axis: .vertical).lineLimit(1...3)
+                    TextField("上周打车花了多少？", text: $input, axis: .vertical).lineLimit(1...3)
                     HStack {
-                        Button("本机查账") { submit() }
-                        Spacer()
                         if RemoteAIClassifier.isEnabled {
-                            Button(interpreting ? "正在理解…" : "千问理解问题") { consent = true }
+                            Button(interpreting ? "解析中…" : "用千问解析") { consent = true }
+                                .buttonStyle(.borderless).foregroundStyle(.secondary)
                         }
+                        Spacer()
+                        Button("本机查账") { submit() }.buttonStyle(.borderedProminent)
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || interpreting)
+                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || interpreting || loading)
                     if !queryHint.isEmpty { Text(queryHint).font(.footnote).foregroundStyle(.secondary) }
                 } footer: {
-                    Text("仅查所选账本。默认本月，可说今天、昨天、本周、上周、上月、今年或去年。按分类、商户和备注等匹配，金额在本机汇总。")
+                    Text("默认查本月，金额在本机汇总。")
                 }
-                Button("这个月为什么比上个月多花了钱？") {
-                    input = "这个月为什么比上个月多花了钱？"
-                    question = input
-                }.font(.subheadline)
                 if asksWhy { MonthlyComparison(scope:scope,month:Date()) }
                 if loading { ProgressView() }
                 if !failure.isEmpty { Text(failure).foregroundStyle(.secondary) }
@@ -92,9 +88,17 @@ struct AskLedger: View {
                         }
                     }
                 }
-                Section("试试这样问") {
-                    ForEach(["这个月外卖花了多少钱","上个月餐饮花了多少","今年收入多少","上周打车花了多少"], id: \.self) { value in
-                        Button(value) { input = value; submit() }
+                if question.isEmpty && !loading {
+                    Section("常用查询") {
+                        ForEach(["这个月外卖花了多少钱","上个月餐饮花了多少","今年收入多少","这个月比上个月多花在哪"], id: \.self) { value in
+                            Button { input = value; question = value } label: {
+                                HStack {
+                                    Text(value).foregroundStyle(.primary)
+                                    Spacer()
+                                    Image(systemName:"arrow.up.left").font(.footnote).foregroundStyle(.secondary)
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
                     }
                 }
             }
@@ -128,6 +132,7 @@ struct AskLedger: View {
             let ledger = scope
             guard !text.isEmpty && !asksWhy else { loading = false; answer = nil; failure = ""; return }
             loading = true
+            answer = nil
             failure = ""
             do {
                 let value = try await Task.detached { try SpokenLedger.query(text, scope: ledger) }.value
@@ -168,17 +173,17 @@ struct MonthlyReview: View {
                 Text("记下第一笔后生成月报").foregroundStyle(.secondary)
             } else {
                 if let top = leaders.first {
-                    Label("支出最多的是\(BillCategory.find(top.key).name)，共 \(MoneyFormat.yuan(fromCents: top.value))", systemImage: "chart.pie")
+                    LabeledContent("支出最多 · " + BillCategory.find(top.key).name,value:MoneyFormat.ledgerAmount(top.value))
                 }
                 if let previous {
-                    Text("较上月\(currentMonth ? "同期" : "")\(net >= previous ? "多" : "少")花 \(MoneyFormat.yuan(fromCents: abs(net - previous)))")
+                    LabeledContent(currentMonth ? "较上月同期" : "较上月",value: net == previous ? "持平" : MoneyFormat.yuan(fromCents:net-previous,signed:true))
                 }
                 if let peak = rows.filter({ $0.type == .expense }).max(by: { $0.amountCents < $1.amountCents }) {
-                    Text("最大一笔 · \(peak.merchant)  \(MoneyFormat.yuan(fromCents: peak.amountCents))").font(.subheadline)
+                    LabeledContent("最大一笔 · " + peak.merchant,value:MoneyFormat.ledgerAmount(peak.amountCents))
                 }
                 if !flagged.isEmpty {
                     NavigationLink(value: BillBreakdown.large(threshold)) {
-                        Label("\(flagged.count) 笔大额支出待留意", systemImage: "exclamationmark.circle")
+                        LabeledContent("大额支出",value:"\(flagged.count) 笔")
                     }
                 }
                 DisclosureGroup("大额提醒 · 单笔满 \(threshold) 元") {
@@ -186,7 +191,7 @@ struct MonthlyReview: View {
                 }
                 if !leaders.isEmpty && RemoteAIClassifier.isEnabled {
                     Button { confirm = true } label: {
-                        Label(requesting ? "正在解读…" : "请千问解读支出结构", systemImage: "sparkles")
+                        Label(requesting ? "正在分析…" : "用千问分析分类占比", systemImage: "chart.pie")
                     }.disabled(requesting)
                     if !explanation.isEmpty { Text(explanation).font(.subheadline) }
                 }

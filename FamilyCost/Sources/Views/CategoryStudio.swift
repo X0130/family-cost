@@ -48,22 +48,31 @@ struct CategoryStudio: View {
         let pinned = CategoryPrefs.list(CategoryPrefs.pinKey(family))
         let hidden = CategoryPrefs.list("hidden")
         List {
-            Picker("收支",selection:$income) { Text("支出").tag(false); Text("收入").tag(true) }.pickerStyle(.segmented)
-            if model.scope == .all {
-                Picker("常用与预算",selection:$choice) { Text("家庭").tag(true); Text("我的").tag(false) }.pickerStyle(.segmented)
+            VStack(spacing: 10) {
+                Picker("收支",selection:$income) { Text("支出").tag(false); Text("收入").tag(true) }.pickerStyle(.segmented)
+                if model.scope == .all {
+                    Picker("常用与预算",selection:$choice) { Text("家庭").tag(true); Text("我的").tag(false) }.pickerStyle(.segmented)
+                }
             }
+            .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             Section {
+                if rows.isEmpty && !query.isEmpty {
+                    ContentUnavailableView.search(text: query).listRowBackground(Color.clear)
+                }
                 ForEach(rows) { item in
+                    let customColor = CategoryPrefs.store.integer(forKey: "fc15_color_" + item.id)
                     Button { picked = item } label: {
-                        HStack {
-                            Image(systemName:item.symbol).foregroundStyle(item.tint).frame(width:30)
+                        HStack(spacing: 10) {
+                            Image(systemName:item.symbol)
+                                .foregroundStyle((1...CategoryPrefs.colors.count).contains(customColor) ? item.tint : Color.secondary)
+                                .frame(width: 26).accessibilityHidden(true)
                             Text(item.name).foregroundStyle(.primary)
-                            if hidden.contains(item.id) { Image(systemName:"eye.slash").foregroundStyle(.secondary) }
+                            if hidden.contains(item.id) { Image(systemName:"eye.slash").foregroundStyle(.secondary).accessibilityLabel("已隐藏") }
                             Spacer()
-                            if CategoryPrefs.limit(family,item.id) > 0 { Image(systemName:"chart.pie") }
-                            if pinned.contains(item.id) { Image(systemName:"pin.fill") }
-                            Image(systemName:"chevron.right").font(.caption).foregroundStyle(.tertiary)
-                        }
+                            if CategoryPrefs.limit(family,item.id) > 0 { Image(systemName:"chart.pie").foregroundStyle(.secondary).accessibilityLabel("已设预算") }
+                            if pinned.contains(item.id) { Image(systemName:"pin.fill").foregroundStyle(.secondary).accessibilityLabel("已置顶") }
+                            Image(systemName:"chevron.right").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
+                        }.contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }.onMove { offsets, index in
                     var ids = rows.map(\.id)
@@ -74,12 +83,13 @@ struct CategoryStudio: View {
                     CategoryPrefs.save(ids.filter { pinned.contains($0) } + pinned.filter { !keys.contains($0) },pinKey)
                     rev += 1
                 }.moveDisabled(!query.isEmpty)
-            } header: { Text("点分类调整 · 编辑时可拖动排序") }
+            }
         }
+        .listSectionSpacing(12)
         .searchable(text:$query,prompt:"搜索分类")
         .navigationTitle("分类与预算")
-        .toolbar { EditButton(); Button { add = true } label: { Image(systemName:"plus") } }
-        .sheet(isPresented:$add) { CategoryPicker(kind:income ? .income : .expense) { _ in rev += 1 } }
+        .toolbar { EditButton(); Button { add = true } label: { Label("新增分类", systemImage: "plus") } }
+        .sheet(isPresented:$add) { CategoryPicker(kind:income ? .income : .expense, createOnly: true) { _ in rev += 1 } }
         .sheet(item:$picked) { item in CategoryOptions(item:item,family:family) }
     }
 }
@@ -116,13 +126,19 @@ private struct CategoryOptions: View {
                 Section(family ? "家庭账本" : "我的账本") {
                     Toggle("优先显示在常用分类",isOn:toggle(CategoryPrefs.pinKey(family)))
                     if item.type == .expense {
-                        TextField("每月预算 · 不限请留空",text:$budget).keyboardType(.decimalPad)
+                        LabeledContent("每月预算（元）") {
+                            TextField("不限", text: $budget).keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing).monospacedDigit()
+                                .accessibilityHint("留空表示不限")
+                        }
                     }
                 }
                 Section("两个账本共用") {
                     Toggle("从记账选项中隐藏",isOn:toggle("hidden"))
                     if custom {
-                        TextField("名称",text:$name)
+                        LabeledContent("名称") {
+                            TextField("分类名称", text: $name).multilineTextAlignment(.trailing)
+                        }
                         Picker("图标",selection:$symbol) {
                             ForEach(CategoryCatalog.symbols.indices,id:\.self) { i in Image(systemName:CategoryCatalog.symbols[i]).tag(i) }
                         }
@@ -133,11 +149,12 @@ private struct CategoryOptions: View {
                 }
                 Section {
                     Button("合并到其他分类") { merging = true }
-                    if custom { Button("删除分类，历史账单移入其他",role:.destructive) { target = fallback; confirm = true } }
-                } footer: { Text("合并影响两个账本的历史记录、商户规则和固定支出。系统分类合并后隐藏，已有目标预算优先保留。") }
+                    if custom { Button("删除分类，账单移至「\(BillCategory.find(fallback).name)」",role:.destructive) { target = fallback; confirm = true } }
+                } footer: { Text("合并会更改两个账本的历史账单、商户规则和固定支出，保留目标分类已有的预算。系统分类合并后会隐藏。") }
                 if !errorText.isEmpty { Text(errorText).foregroundStyle(.red) }
             }
             .navigationTitle(item.name)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完成") {
                 if custom && (name.trimmingCharacters(in:.whitespacesAndNewlines) != item.name || CategoryCatalog.symbols[symbol] != item.symbol) {
                     target = ""; confirm = true

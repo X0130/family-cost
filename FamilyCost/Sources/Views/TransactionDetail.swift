@@ -57,7 +57,47 @@ struct TransactionDetail: View {
                     apply(next)
                 }.disabled(entry.id == id || (current.type == .transfer && entry.id == (target ? current.accountId : current.targetAccountId)))
             }
-        } label: { LabeledContent(title,value:display + "  ﹀") }.buttonStyle(.borderless)
+        } label: { menuRow(title, value: display) }.buttonStyle(.borderless)
+    }
+
+    private func menuRow(_ title: String, value: String) -> some View {
+        LabeledContent(title) {
+            HStack(spacing: 6) {
+                Text(value).multilineTextAlignment(.trailing)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+        }
+        .foregroundStyle(.primary)
+        .contentShape(Rectangle())
+    }
+
+    private var summary: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(current.merchant.isEmpty ? current.type.displayName : current.merchant)
+                .font(.headline).foregroundStyle(.secondary)
+            Button { action = .amount } label: {
+                HStack(spacing: 10) {
+                    Text(current.amountLabel(hidden: hidden && !previewAmount))
+                        .simultaneousGesture(LongPressGesture(minimumDuration: 0.35)
+                            .sequenced(before: DragGesture(minimumDistance: 0))
+                            .updating($previewAmount) { phase, value, _ in
+                                if case .second(true, _) = phase { value = true }
+                            })
+                        .font(.system(.largeTitle, design: .rounded, weight: .semibold).monospacedDigit())
+                        .lineLimit(1).minimumScaleFactor(0.5)
+                    Image(systemName: "pencil").font(.body).foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("修改" + current.type.displayName + "金额")
+            .accessibilityValue(current.amountLabel(hidden: hidden && !previewAmount))
+            .accessibilityHint(hidden ? "按住查看，松开隐藏" : "")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
+        .listRowBackground(Color.clear)
     }
 
     private enum Action: String, Identifiable {
@@ -72,32 +112,13 @@ struct TransactionDetail: View {
     var body: some View {
         NavigationStack {
             List {
-                VStack(spacing: 8) {
-                    Image(systemName: BillCategory.find(current.categoryId).symbol)
-                        .font(.title2).foregroundStyle(.tint)
-                        .frame(width: 54, height: 54)
-                        .background(Color.accentColor.opacity(0.12), in: Circle())
-                    Text(current.merchant).font(.title3.weight(.medium))
-                    Button { action = .amount } label: {
-                        HStack {
-                            Text(current.amountLabel(hidden:hidden && !previewAmount))
-                                .simultaneousGesture(LongPressGesture(minimumDuration:0.35).sequenced(before:DragGesture(minimumDistance:0))
-                                    .updating($previewAmount) { phase,value,_ in if case .second(true,_) = phase { value = true } })
-                                .font(.largeTitle.bold().monospacedDigit()).minimumScaleFactor(0.5).lineLimit(1)
-                            Image(systemName:"pencil").font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }.buttonStyle(.plain)
+                summary
+                Section {
                     DatePicker("交易时间",selection:Binding(get:{ current.occurredDate },set:{ date in
                         var next = current
                         next.occurredAt = Int64(date.timeIntervalSince1970)
                         if next.occurredAt != current.occurredAt { apply(next) }
-                    }),in: ...max(Date(),current.occurredDate)).labelsHidden()
-                }
-                .frame(maxWidth: .infinity)
-                .multilineTextAlignment(.center)
-                .listRowBackground(Color.clear)
-
-                Section {
+                    }),in: ...max(Date(),current.occurredDate))
                     if current.type == .transfer || current.refundOf != nil {
                         LabeledContent("分类", value: current.type == .transfer ? "账户互转" : BillCategory.find(current.categoryId).name + " · 跟随原单")
                     } else {
@@ -121,12 +142,7 @@ struct TransactionDetail: View {
                                 Label(current.isFamilyBill ? "我的 · 从家庭账本移除" : "我的", systemImage: current.isFamilyBill ? "person" : "checkmark")
                             }.disabled(!current.isFamilyBill)
                         } label: {
-                            HStack {
-                                Text("账本").foregroundStyle(Color.primary)
-                                Spacer()
-                                Label(current.isFamilyBill ? "家庭" : "我的", systemImage: current.isFamilyBill ? "house.fill" : "person.fill")
-                                Image(systemName:"chevron.up.chevron.down").font(.caption)
-                            }.contentShape(Rectangle())
+                            menuRow("账本", value: current.isFamilyBill ? "家庭" : "我的")
                         }.buttonStyle(.borderless)
                     } else { LabeledContent("账本",value:(current.isFamilyBill ? "家庭" : "我的") + " · 跟随原单") }
                     LabeledContent("付款人", value: current.paidByName)
@@ -137,7 +153,7 @@ struct TransactionDetail: View {
                         LabeledContent("支付方式", value: current.paymentLabel)
                     }
                     if current.feeCents > 0 {
-                        LabeledContent("手续费", value: MoneyFormat.display(current.feeCents, hidden: hidden))
+                        LabeledContent("手续费", value: MoneyFormat.display(current.feeCents, hidden: hidden)).monospacedDigit()
                     }
                     if !current.eventTag.isEmpty { LabeledContent("专项", value: current.eventTag) }
                     if editingNote {
@@ -153,8 +169,9 @@ struct TransactionDetail: View {
                         }.buttonStyle(.borderless)
                     } else {
                         Button { noteDraft = current.note; editingNote = true } label: {
-                            LabeledContent("备注",value:current.note.isEmpty ? "添加备注" : hidden ? "已隐藏" : current.note)
-                        }.buttonStyle(.borderless)
+                            LabeledContent("备注",value:current.note.isEmpty ? "添加" : hidden ? "已隐藏" : current.note)
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
                     }
                 }
                 if !hidden { BillMedia(tx: current) }
@@ -165,7 +182,7 @@ struct TransactionDetail: View {
                             if !current.partnerComment.isEmpty { Text(current.partnerComment) }
                         }
                         HStack {
-                            TextField("添加留言（可选）", text: $comment)
+                            TextField("留言（选填）", text: $comment, axis: .vertical).lineLimit(1...4)
                             Button("标为已阅") {
                                 model.acknowledgeTransaction(current, comment: comment)
                                 if model.problem == nil { comment = "" }
@@ -180,15 +197,17 @@ struct TransactionDetail: View {
                         Button { action = .refund } label: { Label("关联退款", systemImage: "arrow.uturn.backward") }
                     }
                     NavigationLink { ChangeLog(id: current.id) } label: { Label("修改记录", systemImage: "clock.arrow.circlepath") }
-                    Button("删除账单", role: .destructive) { deleting = true }
-                }
+                }.tint(.primary)
+                Section { Button("删除账单", role: .destructive) { deleting = true } }
             }
+            .listSectionSpacing(14)
+            .contentMargins(.top, 12, for: .scrollContent)
             .sensoryFeedback(.success, trigger: current.categoryId)
             .sensoryFeedback(.selection, trigger: current.ledgerId)
             .navigationTitle("账单详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.tint(.primary) }
                 ToolbarItem(placement: .primaryAction) { Button("编辑") { action = .edit } }
             }
             .confirmationDialog("删除这笔账单？", isPresented: $deleting, titleVisibility: .visible) {
@@ -265,6 +284,7 @@ struct EditTransactionSheet: View {
                     LabeledContent("金额") {
                         TextField(hidden ? "留空保留原金额" : MoneyFormat.yuan(fromCents: original.amountCents), text: $amountInput)
                             .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                            .font(.title3.weight(.semibold).monospacedDigit()).minimumScaleFactor(0.75)
                     }
                     DatePicker("交易时间", selection: Binding(get: { draft.occurredDate }, set: {
                         draft.occurredAt = Int64($0.timeIntervalSince1970)
@@ -278,12 +298,14 @@ struct EditTransactionSheet: View {
                     if draft.type == .transfer {
                         LabeledContent("手续费") {
                             TextField(hidden ? "留空保留原值" : MoneyFormat.yuan(fromCents: original.feeCents), text: $feeInput)
-                                .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                                .keyboardType(.decimalPad).multilineTextAlignment(.trailing).monospacedDigit()
                         }
                     }
                 }
                 Section {
-                    TextField("商户", text: $draft.merchant)
+                    LabeledContent("商户") {
+                        TextField("商户名称", text: $draft.merchant).multilineTextAlignment(.trailing)
+                    }
                     if draft.refundOf == nil && draft.type != .transfer {
                         CategoryButton(kind: draft.type, value: draft.categoryId) { draft.categoryId = $0 }
                     }
@@ -300,21 +322,19 @@ struct EditTransactionSheet: View {
                         ForEach(BillCategory.presetEventTags, id: \.self) { Text($0).tag($0) }
                     }
                 }
-                Section("备注") {
-                    TextField("添加备注", text: $draft.note, axis: .vertical).lineLimit(2...6)
+                Section {
+                    TextField("备注", text: $draft.note, axis: .vertical).lineLimit(2...6)
                 }
                 if shouldLearn {
                     Section {
-                        Toggle("记住这个商户的分类和账本", isOn: $remember)
-                    } footer: {
-                        Text("以后自动识别到这个商户时，优先使用这里的分类和账本。")
+                        Toggle("下次优先使用这个商户的分类和账本", isOn: $remember)
                     }
                 }
             }
             .navigationTitle("编辑账单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.tint(.primary) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") {
                         if draft.isFamilyBill && !original.isFamilyBill { confirmSharing = true }
@@ -359,19 +379,42 @@ struct BillList: View {
     @State private var detail: TransactionRecord?
     @State private var editing: TransactionRecord?
 
-    var body: some View {
-        List(records) { tx in
-            Button { detail = tx } label: {
-                VStack(alignment: .leading) {
-                    TransactionRow(tx: tx)
-                    Text(tx.occurredDate.formatted(date: .abbreviated, time: .shortened))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                .contentShape(Rectangle())
+    private struct Day: Identifiable {
+        let id: String
+        let date: Date
+        var rows: [TransactionRecord]
+    }
+
+    // Some callers rank by amount. Keep that order and the original pager sequence.
+    private var days: [Day] {
+        let calendar = Calendar.current
+        var result = [Day]()
+        for tx in records {
+            let day = calendar.startOfDay(for: tx.occurredDate)
+            if result.last?.date != day {
+                result.append(Day(id: tx.id, date: day, rows: [tx]))
+            } else {
+                result[result.count - 1].rows.append(tx)
             }
-            .buttonStyle(.plain)
-            .billSwipeActions(tx, editing: $editing, model: model)
         }
+        return result
+    }
+
+    var body: some View {
+        List(days) { day in
+            Section {
+                ForEach(day.rows) { tx in
+                    Button { detail = tx } label: { TransactionRow(tx: tx).contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                        .billSwipeActions(tx, editing: $editing, model: model)
+                }
+            } header: {
+                if day.date.formatted(.dateTime.month().day()) != title || !Calendar.current.isDate(day.date, equalTo: Date(), toGranularity: .year) {
+                    Text(day.date.formatted(date: .abbreviated, time: .omitted))
+                }
+            }
+        }
+        .listSectionSpacing(12)
         .overlay {
             if records.isEmpty {
                 ContentUnavailableView("暂无符合条件的账单", systemImage: "receipt")

@@ -59,6 +59,7 @@ struct MerchantBadge: View {
 }
 
 struct PhotoInput: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     var label: String
     var size = 2000
     var receive: (Data) -> Void
@@ -66,13 +67,16 @@ struct PhotoInput: View {
     @State private var camera = false
     @State private var error = ""
     var body: some View {
-        HStack {
-            PhotosPicker(selection: $picked, matching: .images) { Label(label, systemImage: "photo") }
-            Spacer()
-            if size > 200 && UIImagePickerController.isSourceTypeAvailable(.camera) {
-                Button { camera = true } label: { Label("拍照", systemImage: "camera") }
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+        layout {
+            PhotosPicker(selection: $picked, matching: .images) {
+                Label(label, systemImage: "photo").frame(minHeight: 44)
             }
-        }.buttonStyle(.borderless)
+            if size > 200 && UIImagePickerController.isSourceTypeAvailable(.camera) {
+                if !typeSize.isAccessibilitySize { Spacer() }
+                Button { camera = true } label: { Label("拍照", systemImage: "camera").frame(minHeight: 44) }
+            }
+        }.buttonStyle(.borderless).tint(.primary)
         .fullScreenCover(isPresented: $camera) {
             ReceiptCamera { image in
                 camera = false
@@ -118,37 +122,59 @@ private struct ReceiptCamera: UIViewControllerRepresentable {
     }
 }
 
+private struct ReceiptPreview: View {
+    let image: UIImage
+    @State private var zoom = false
+    @State private var scale: CGFloat = 1
+
+    var body: some View {
+        Button { scale = 1; zoom = true } label: {
+            Image(uiImage: image).resizable().scaledToFit()
+                .frame(maxWidth: .infinity, maxHeight: 160)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("查看附件")
+        .sheet(isPresented: $zoom) {
+            NavigationStack {
+                GeometryReader { proxy in
+                    ScrollView([.horizontal, .vertical]) {
+                        Image(uiImage: image).resizable().scaledToFit()
+                            .frame(width: proxy.size.width * scale)
+                            .frame(minHeight: proxy.size.height)
+                            .accessibilityLabel("账单附件")
+                    }
+                }
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(scale == 1 ? "放大" : "缩小") { scale = scale == 1 ? 2.5 : 1 }.tint(.primary)
+                    }
+                    ToolbarItem(placement: .confirmationAction) { Button("完成") { zoom = false } }
+                }
+            }
+        }
+    }
+}
+
 struct BillMedia: View {
     let tx: TransactionRecord
     @AppStorage("fc_logo_revision") private var version = 0
     @State private var attachment: Data?
     @State private var failure = ""
-    @State private var zoom = false
-    @State private var scale: CGFloat = 1
     var body: some View {
         Section {
             DisclosureGroup("附件和商户图标" + (attachment == nil ? "" : " · 1 张")) {
                 if let attachment, let image = UIImage(data: attachment) {
-                    Button { zoom = true } label: { Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 200) }
-                        .buttonStyle(.borderless)
-                        .sheet(isPresented: $zoom) {
-                            NavigationStack {
-                                ScrollView([.horizontal,.vertical]) {
-                                    Image(uiImage: image).resizable().scaledToFit().frame(width: 320 * scale)
-                                }
-                                .toolbar {
-                                    Button(scale == 1 ? "放大" : "缩小") { scale = scale == 1 ? 2.5 : 1 }
-                                    Button("完成") { zoom = false }
-                                }
-                            }
-                        }
+                    ReceiptPreview(image: image)
                     Button("移除附件", role: .destructive) { write(nil, logo: false) }.buttonStyle(.borderless)
                 } else { PhotoInput(label: "添加附件") { write($0, logo: false) } }
                 PhotoInput(label: "设置商户图标", size: 128) { write($0, logo: true) }
                 if LocalMedia.data(tx.merchant, logo: true) != nil {
                     Button("恢复分类图标") { write(nil, logo: true) }.buttonStyle(.borderless)
                 }
-                Text("同名商户共用图标。照片仅在本机，不随家庭同步或 JSON 备份。删除账单时保留照片供恢复。").font(.footnote).foregroundStyle(.secondary)
+                Text("同名商户共用图标。照片只存本机，不同步给家人，也不含在 JSON 备份中。删除账单后仍保留照片供恢复。")
+                    .font(.footnote).foregroundStyle(.secondary)
                 if !failure.isEmpty { Text(failure).foregroundStyle(.red) }
             }
         }.task(id: tx.id) { attachment = LocalMedia.data(tx.id) }
@@ -172,27 +198,12 @@ struct ScanPanel: View {
     @State private var store = ""
     var body: some View {
         Section {
-            PhotoInput(label: photo == nil ? "扫描小票或添加附件" : "更换附件") { photo = $0 }
-            if photo != nil {
-                if busy { ProgressView("本机识别中") }
-                if !lines.isEmpty {
-                    DisclosureGroup("核对小票 · \(lines.count) 行") {
-                        TextField("商户", text: $store)
-                        TextField("实付金额", text: $price).keyboardType(.decimalPad)
-                        Button("填入商户和金额") { fill(store, price) }.disabled((MoneyFormat.parse(price) ?? 0) <= 0).buttonStyle(.borderless)
-                        ForEach(lines.indices, id: \.self) { i in
-                            let text = lines[i]
-                            Button(text) {
-                                if let amount = ReceiptTotals.price(text) { price = amount }
-                                else { store = text }
-                            }.font(.caption).buttonStyle(.borderless)
-                        }
-                    }
-                }
-                if !error.isEmpty { Text(error).font(.footnote) }
-                Text("点识别行可选金额或商户，保存后附图仅留在本机。").font(.caption).foregroundStyle(.secondary)
-                Button("不附照片", role: .destructive) { photo = nil }.buttonStyle(.borderless)
-            }
+            if let photo, let image = UIImage(data: photo) { ReceiptPreview(image: image) }
+            PhotoInput(label: photo == nil ? "从相册选取" : "更换照片") { photo = $0 }
+            if busy { ProgressView("正在识别小票…") }
+            if !error.isEmpty { Text(error).font(.footnote).foregroundStyle(.secondary) }
+        } footer: {
+            Text("照片只存本机，不同步给家人。")
         }.task(id: photo) {
             lines = []; error = ""; busy = false
             guard let data = photo else { return }
@@ -206,6 +217,38 @@ struct ScanPanel: View {
                 if result.isEmpty { error = "未识别出文字，可手动记账并保留照片。" }
             } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
             if !Task.isCancelled { busy = false }
+        }
+        if photo != nil && !lines.isEmpty {
+            Section("核对小票") {
+                LabeledContent("商户") {
+                    TextField("商户名称", text: $store, axis: .vertical)
+                        .lineLimit(1...3).multilineTextAlignment(.trailing)
+                }
+                LabeledContent("实付金额") {
+                    TextField("0.00", text: $price).keyboardType(.decimalPad)
+                        .font(.headline.monospacedDigit()).multilineTextAlignment(.trailing)
+                }
+                Button("填入商户和金额") { fill(store, price) }
+                    .disabled((MoneyFormat.parse(price) ?? 0) <= 0)
+                DisclosureGroup("识别原文") {
+                    Text("点选一行可替换商户或金额。").font(.footnote).foregroundStyle(.secondary)
+                    ForEach(lines.indices, id: \.self) { index in
+                        let text = lines[index]
+                        let amount = ReceiptTotals.price(text)
+                        Button {
+                            if let amount { price = amount } else { store = text }
+                        } label: {
+                            Text(text).font(.subheadline).multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(amount == nil ? "填入商户" : "填入实付金额")
+                    }
+                }
+            }
+        }
+        if photo != nil {
+            Section { Button("移除照片", role: .destructive) { photo = nil } }
         }
     }
 }

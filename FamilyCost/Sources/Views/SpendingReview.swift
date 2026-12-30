@@ -77,7 +77,7 @@ struct SpendingReview: View {
                         if applied { Label("预算已更新", systemImage: "checkmark.circle") }
                     } else { Text("请填写低于建议预算的有效金额") }
                 } else {
-                    Text("前三个月都记有正净支出后提供预算建议，避免用空白月份低估开销。").font(.footnote)
+                    Text("连续三个月净支出为正后，可估算月预算。").font(.footnote).foregroundStyle(.secondary)
                 }
                 if scope != .personal {
                     let large = rows.filter { $0.isFamilyBill && $0.type == .expense && $0.amountCents >= threshold * 100 }
@@ -112,7 +112,7 @@ struct SpendingReview: View {
         return Group {
             if let last = samples.first, !last.isEmpty, !deltas.isEmpty {
                 ReviewAction(title: "请千问分析增支", purpose: "change", amounts: Dictionary(uniqueKeysWithValues: deltas))
-                Text(isNow ? "比上月同期多花在哪" : "比上月多花在哪").font(.headline)
+                Text(isNow ? "较上月同期增加" : "较上月增加").font(.subheadline.weight(.medium))
                 ForEach(Array(deltas.prefix(3)), id: \.0) { entry in
                     NavigationLink(value: BillBreakdown.category(entry.0)) {
                         LabeledContent(BillCategory.find(entry.0).name, value: "+" + money(entry.1))
@@ -174,7 +174,7 @@ private struct ReviewAction: View {
         let positive = amounts.filter { $0.value > 0 }
         if RemoteAIClassifier.isEnabled && !positive.isEmpty {
             Button { confirm = true } label: {
-                Label(waiting ? "分析中…" : title, systemImage: "sparkles")
+                Label(waiting ? "分析中…" : title, systemImage: "chart.bar")
             }.disabled(waiting)
                 .confirmationDialog("仅向千问发送前五项分类和占比，不含金额、流水、照片、姓名或备注。需要新版 NAS 服务，可能消耗百炼额度。", isPresented: $confirm, titleVisibility: .visible) {
                     Button("发送分类占比") {

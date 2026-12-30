@@ -47,7 +47,7 @@ struct LedgerHomeView: View {
     @State private var chosen: Date?
     @State private var refund: TransactionRecord?
     @State private var previousNet: Int?
-    @GestureState private var reveal = false
+    @Environment(\.ledgerAccent) private var accent
     @AppStorage("fc15_mask_names") private var hideNames = false
     @State private var collapsed = false
     @State private var dayDetail: Date?
@@ -200,9 +200,7 @@ struct LedgerHomeView: View {
     private var filters: some View {
         Menu {
             Button { selecting = true } label: { Label("批量选择", systemImage: "checkmark.circle") }
-            Button { hideAmounts.toggle() } label: {
-                Label(hideAmounts ? "显示金额" : "隐藏金额", systemImage: hideAmounts ? "eye.slash" : "eye")
-            }
+                .disabled(results.isEmpty)
             Divider()
             Picker("时间", selection: $range) {
                 ForEach(SearchRange.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -226,6 +224,8 @@ struct LedgerHomeView: View {
             if filtering { Button("清除筛选", action: clearFilters) }
         } label: {
             Image(systemName: filtering ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                .foregroundStyle(filtering ? accent : Color.secondary)
+                .frame(width:44,height:44).contentShape(Rectangle())
         }
         .accessibilityLabel("筛选与批量操作")
     }
@@ -331,7 +331,7 @@ struct LedgerHomeView: View {
                 ContentUnavailableView {
                     Label(filtering ? "没有匹配的账单" : "本月还没有账单", systemImage: filtering ? "magnifyingglass" : "receipt")
                 } description: {
-                    Text(filtering ? "试试其他关键词或扩大时间范围" : "点下方加号记一笔，或长按说「早餐花了 12 元」")
+                    Text(filtering ? "换个关键词或扩大时间范围" : "轻点 ＋ 记账，长按说出账单")
                 } actions: {
                     if filtering { Button("清除筛选", action: clearFilters) }
                 }
@@ -347,18 +347,18 @@ struct LedgerHomeView: View {
                             .transition(reduceMotion ? .identity : .opacity)
                     }
                 } header: {
-                    HStack {
-                        Text(Calendar.current.isDateInToday(day) ? "今天" : Calendar.current.isDateInYesterday(day) ? "昨天" : day.formatted(.dateTime.month().day().weekday()))
-                        Spacer()
-                        let net = items.reduce(0) { $0 + $1.netCost }
-                        Button { dayDetail = day } label: {
+                    let net = items.reduce(0) { $0 + $1.netCost }
+                    Button { dayDetail = day } label: {
+                        HStack(spacing:6) {
+                            Text(Calendar.current.isDateInToday(day) ? "今天" : Calendar.current.isDateInYesterday(day) ? "昨天" : day.formatted(.dateTime.month().day().weekday()))
+                                .fontWeight(.medium).foregroundStyle(.primary)
+                            Spacer(minLength:4)
                             HStack(spacing:4) {
                                 Text(net == 0 ? "\(items.count) 笔" : "净支出 " + money(net)).monospacedDigit()
                                 Image(systemName:"chevron.right").font(.caption2)
-                            }.frame(minHeight:36).contentShape(Rectangle())
-                        }.buttonStyle(.plain).disabled(selecting).accessibilityHint("查看当天明细")
-                    }
-                    .textCase(nil)
+                            }.foregroundStyle(.secondary)
+                        }.frame(minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(selecting).accessibilityHint("查看当天明细").textCase(nil)
                 }
             }
         }
@@ -373,7 +373,7 @@ struct LedgerHomeView: View {
     private func billBackground(_ tx:TransactionRecord) -> some View {
         let highlighted = viewModel.entryNotice?.rows.contains { $0.id == tx.id } == true
         return Color(uiColor:.secondarySystemGroupedBackground)
-            .overlay(Color.accentColor.opacity(highlighted ? 0.11 : 0))
+            .overlay(accent.opacity(highlighted ? 0.09 : 0))
             .animation(reduceMotion ? nil : .easeOut(duration:0.2),value:highlighted)
     }
 
@@ -392,13 +392,13 @@ struct LedgerHomeView: View {
     }
 
     private func money(_ cents: Int) -> String {
-        MoneyFormat.display(cents, hidden: hideAmounts)
+        MoneyFormat.ledgerAmount(cents, hidden: hideAmounts)
     }
 
     private func summary(_ rows: [TransactionRecord]) -> some View {
         let expense = rows.reduce(0) { $0 + $1.netCost }
         let income = rows.filter { $0.type == .income }.reduce(0) { $0 + $1.amountCents }
-        return VStack(alignment: .leading, spacing: 9) {
+        return VStack(alignment: .leading, spacing: 6) {
             if filtering {
                 HStack {
                     Text([chosen?.formatted(.dateTime.month().day()) ?? range.rawValue, BillCategory.all.first { $0.id == filterCategoryId }?.name ?? "",
@@ -408,25 +408,19 @@ struct LedgerHomeView: View {
                 }
                 .font(.subheadline)
             }
-            HStack {
+            HStack(spacing: 0) {
                 Text(filtering ? "\(rows.count) 笔 · 净支出" : "月净支出").font(.subheadline)
-                Button { hideAmounts.toggle() } label: {
-                    Image(systemName: hideAmounts ? "eye.slash" : "eye").frame(width: 44, height: 32)
-                }.buttonStyle(.borderless).accessibilityLabel(hideAmounts ? "显示金额" : "隐藏金额")
                 Spacer()
-                if !selecting { filters.buttonStyle(.borderless).frame(minWidth: 40, minHeight: 36) }
-                Button("多选") { selecting = true }.font(.subheadline).buttonStyle(.borderless)
-                    .disabled(rows.isEmpty || selecting)
+                Button { hideAmounts.toggle() } label: {
+                    Image(systemName: hideAmounts ? "eye.slash" : "eye").frame(width: 44, height: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel(hideAmounts ? "显示金额" : "隐藏金额")
+                if !selecting { filters.buttonStyle(.plain) }
             }.foregroundStyle(.secondary)
-            Text(MoneyFormat.display(expense,hidden:hideAmounts && !reveal))
-                .font(.system(size:40,weight:.bold,design:.rounded).monospacedDigit())
+            PeekMoney(cents:expense,hidden:hideAmounts)
+                .font(.system(.largeTitle,design:.rounded,weight:.bold).monospacedDigit())
                 .minimumScaleFactor(0.55).lineLimit(1)
                 .contentTransition(.numericText())
                 .animation(reduceMotion ? nil : .snappy, value: expense)
-                .simultaneousGesture(LongPressGesture(minimumDuration:0.35).sequenced(before:DragGesture(minimumDistance:0))
-                    .updating($reveal) { state, active, _ in
-                        if case .second(true, _) = state { active = true }
-                    })
             if showChange, !filtering, !hideAmounts, let previousNet {
                 let difference = expense - previousNet
                 Label("较上月同期" + (difference > 0 ? "多 " : difference < 0 ? "少 " : "") + (difference == 0 ? "持平" : money(abs(difference))),
@@ -491,7 +485,7 @@ struct LedgerHomeView: View {
         Button { moveCandidate = tx } label: {
             Label(tx.isFamilyBill ? "转入个人" : "转入家庭", systemImage: "arrow.left.arrow.right")
         }
-        .tint(.teal)
+        .tint(.gray)
     }
 }
 
@@ -523,9 +517,9 @@ extension TransactionRecord {
     func amountLabel(hidden: Bool) -> String {
         if hidden { return "¥****" }
         switch type {
-        case .expense: return "-\(formattedAmount)"
-        case .transfer: return "⇄ \(formattedAmount)"
-        case .income, .refund: return "+\(formattedAmount)"
+        case .expense: return "−" + MoneyFormat.ledgerAmount(amountCents)
+        case .transfer: return "⇄ " + MoneyFormat.ledgerAmount(amountCents)
+        case .income, .refund: return "+" + MoneyFormat.ledgerAmount(amountCents)
         }
     }
 }
@@ -549,6 +543,7 @@ extension BillCategory {
 
 struct TransactionRow: View {
     @Environment(\.ledgerAccent) private var accent
+    @Environment(\.dynamicTypeSize) private var typeSize
     @EnvironmentObject private var model: AppViewModel
     @AppStorage("fc15_mask_names") private var maskNames = false
     let tx: TransactionRecord
@@ -556,7 +551,14 @@ struct TransactionRow: View {
 
     var body: some View {
         let category = BillCategory.find(tx.categoryId)
-        HStack(spacing: 12) {
+        let title = maskNames || tx.merchant.isEmpty ? category.name : tx.merchant
+        let subtitle = !maskNames && !hidden && !tx.note.isEmpty && tx.note != title ? tx.note : category.name
+        let who = tx.isFamilyBill ? tx.paidByName : (model.scope == .all ? "个人" : "")
+        let info = [tx.type == .refund ? "退款" : "", subtitle, who].filter { !$0.isEmpty && $0 != title }
+        let stacked = typeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment:.leading,spacing:6)) : AnyLayout(HStackLayout(spacing:12))
+        layout {
+            HStack(spacing:12) {
             MerchantBadge(tx: tx)
                 .overlay(alignment: .bottomTrailing) {
                     if tx.isFamilyBill {
@@ -567,16 +569,16 @@ struct TransactionRow: View {
                 }
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(maskNames ? category.name : tx.merchant).font(.body.weight(.medium)).lineLimit(1)
+                    Text(title).font(.body.weight(.medium)).lineLimit(stacked ? 2 : 1)
                     if tx.needsReview { Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).accessibilityLabel("待确认") }
                 }
-                let subtitle = !maskNames && !hidden && !tx.note.isEmpty ? tx.note : category.name
-                let who = tx.isFamilyBill ? tx.paidByName : (model.scope == .all ? "个人" : "")
-                let detail = [tx.type == .refund ? "退款" : "", subtitle, who].filter { !$0.isEmpty }.joined(separator:" · ")
-                Text(detail).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                if !info.isEmpty {
+                    Text(info.joined(separator:" · ")).font(.footnote).foregroundStyle(.secondary).lineLimit(stacked ? 2 : 1)
+                }
             }
-            Spacer(minLength: 4)
-            VStack(alignment: .trailing, spacing: 6) {
+            }
+            if !stacked { Spacer(minLength:0) }
+            VStack(alignment: stacked ? .leading : .trailing, spacing: 4) {
                 Text(tx.amountLabel(hidden: hidden))
                     .font(.body.weight(.semibold).monospacedDigit())
                     .foregroundStyle(!hidden && (tx.type == .income || tx.type == .refund) ? accent : Color.primary)
@@ -643,7 +645,6 @@ private struct PendingReviewSheet: View {
                                     reviews += 1
                                 }
                                 .buttonStyle(.borderedProminent)
-                                .tint(.teal)
                                 .font(.caption.weight(.semibold))
 
                                 Button(isFamily ? "切至个人" : "转入家庭") {

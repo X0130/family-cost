@@ -12,8 +12,8 @@ struct CategoryButton: View {
             HStack {
                 Text("分类").foregroundStyle(.primary)
                 Spacer()
-                Label(item.name,systemImage:item.symbol).foregroundStyle(.primary)
-                Image(systemName:"chevron.right").font(.footnote).foregroundStyle(.tertiary)
+                Text(item.name).multilineTextAlignment(.trailing)
+                Image(systemName:"chevron.right").font(.footnote).foregroundStyle(.tertiary).accessibilityHidden(true)
             }.contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -26,9 +26,11 @@ struct CategoryButton: View {
 
 struct CategoryPicker: View {
     @Environment(\.ledgerAccent) private var accent
+    @ScaledMetric(relativeTo: .caption) private var columnWidth: CGFloat = 72
     let kind: TransactionType
     var current = ""
     var recent: [TransactionRecord] = []
+    var createOnly = false
     let pick: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
@@ -52,13 +54,16 @@ struct CategoryPicker: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) {
-                    Button(adding ? "返回" : "取消") { if adding { adding = false } else { dismiss() } }
+                    Button(adding && !createOnly ? "返回" : "取消") {
+                        if adding && !createOnly { adding = false } else { dismiss() }
+                    }.tint(.primary)
                 }
                 ToolbarItem(placement:.confirmationAction) {
-                    if adding { Button("添加并选用", action: create).disabled(name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty) }
+                    if adding { Button(createOnly ? "添加" : "添加并选用", action: create).disabled(name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty) }
                     else { Button { startAdding() } label: { Label("新增分类",systemImage:"plus") } }
                 }
             }
+            .onAppear { if createOnly && !adding { startAdding() } }
         }
     }
 
@@ -72,7 +77,8 @@ struct CategoryPicker: View {
         return ScrollView {
             LazyVStack(alignment: .leading,spacing: 18) {
                 if text.isEmpty {
-                    grid("常用", CategoryPrefs.ordered(BillCategory.common(for:type,recent:recent)))
+                    let common = CategoryPrefs.ordered(BillCategory.common(for:type,recent:recent))
+                    if !common.isEmpty { grid("常用", common) }
                     if !user.isEmpty { grid("自定义", user) }
                     ForEach(CategoryPrefs.ordered(roots,includeHidden:true)) { root in
                         let items = CategoryPrefs.ordered([root] + BillCategory.children.filter { $0.parentID == root.id })
@@ -87,21 +93,25 @@ struct CategoryPicker: View {
 
     private func grid(_ title: String, _ items: [BillCategory]) -> some View {
         VStack(alignment:.leading,spacing:10) {
-            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-            LazyVGrid(columns:[GridItem(.adaptive(minimum: 72), spacing: 8)],spacing:8) {
+            if items.count != 1 || items.first?.name != title {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            LazyVGrid(columns:[GridItem(.adaptive(minimum: max(68, columnWidth)), spacing: 8)],spacing:4) {
                 ForEach(items) { item in
                     let chosen = item.id == current
                     Button { pick(item.id); dismiss() } label: {
                         VStack(spacing:6) {
                             Image(systemName:item.symbol).font(.title3).foregroundStyle(chosen ? accent : Color.secondary)
-                            Text(item.name).font(.caption).lineLimit(2).minimumScaleFactor(0.8)
-                        }.padding(.horizontal,3).frame(maxWidth:.infinity,minHeight:68)
+                            Text(item.name).font(.caption.weight(chosen ? .semibold : .regular))
+                                .multilineTextAlignment(.center)
+                        }.padding(.horizontal,3).padding(.vertical,6).frame(maxWidth:.infinity,minHeight:64)
                             .foregroundStyle(.primary)
-                            .background(chosen ? accent.opacity(0.11) : Color(.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:15))
+                            .background(chosen ? accent.opacity(0.11) : Color.clear,in:RoundedRectangle(cornerRadius:12))
                             .overlay {
-                                if chosen { RoundedRectangle(cornerRadius:15).strokeBorder(accent,lineWidth:1.5) }
+                                if chosen { RoundedRectangle(cornerRadius:12).strokeBorder(accent,lineWidth:1.5) }
                             }
-                    }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected : [])
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel(item.name).accessibilityAddTraits(chosen ? .isSelected : [])
                 }
             }
         }
@@ -110,12 +120,12 @@ struct CategoryPicker: View {
     private var form: some View {
         Form {
             Section {
-                TextField("分类名，例如周末露营",text:$name)
+                TextField("分类名称",text:$name)
                 Picker("所属分组",selection:$parent) {
                     ForEach(roots) { group in Label(group.name,systemImage:group.symbol).tag(group.id) }
                 }.pickerStyle(.menu)
             } footer: {
-                Text("最多 16 个字符。用于家庭账单时，分类名和图标会随这笔账单共享。")
+                Text("名称最多 16 个字符。家庭账单会共享分类名称和图标。")
             }
             Section("图标") {
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:44))],spacing:10) {
@@ -123,8 +133,9 @@ struct CategoryPicker: View {
                         Button { icon = i } label: {
                             Image(systemName:CategoryCatalog.symbols[i]).frame(width:44,height:44)
                                 .foregroundStyle(icon == i ? accent : Color.primary)
-                                .background(icon == i ? accent.opacity(0.12) : Color(.tertiarySystemFill), in:Circle())
+                                .background(icon == i ? accent.opacity(0.12) : Color.clear, in:Circle())
                                 .overlay { if icon == i { Circle().strokeBorder(accent,lineWidth:1.5) } }
+                                .contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityAddTraits(icon == i ? .isSelected : [])
                     }
                 }

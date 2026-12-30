@@ -2,6 +2,7 @@ import SwiftUI
 
 struct BudgetMeter: View {
     @Environment(\.ledgerAccent) private var accent
+    @Environment(\.dynamicTypeSize) private var typeSize
     let limit: Int
     let spent: Int
     let month: Date
@@ -11,18 +12,26 @@ struct BudgetMeter: View {
         let left = limit - spent
         let cal = Calendar.current
         let remaining = (cal.range(of:.day,in:.month,for:month)?.count ?? 1) - cal.component(.day,from:Date()) + 1
-        VStack(alignment:.leading,spacing:10) {
-            HStack {
-                Text(left < 0 ? "超出预算" : "预算剩余").foregroundStyle(.secondary)
-                PeekMoney(cents:abs(left),hidden:hidden).bold().foregroundStyle(left < 0 ? Color.red : .primary)
-                Spacer()
-                if left >= 0 && cal.isDate(month,equalTo:Date(),toGranularity:.month) {
-                    Text("每天可用 " + MoneyFormat.display(left/max(1,remaining),hidden:hidden)).foregroundStyle(.secondary)
-                }
-            }.font(.footnote.monospacedDigit())
+        let stacked = typeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment:.leading,spacing:4)) : AnyLayout(HStackLayout(spacing:8))
+        let ratio = max(0,Double(spent)/Double(max(limit,1)))
+        VStack(alignment:.leading,spacing:8) {
+            layout {
+                Text(left < 0 ? "超出预算" : "预算剩余")
+                if !stacked { Spacer(minLength:0) }
+                PeekMoney(cents:abs(left),hidden:hidden).fontWeight(.medium).foregroundStyle(left < 0 ? Color.orange : .primary)
+            }.font(.body.monospacedDigit())
             if !hidden {
-                ProgressView(value:min(1,max(0,Double(spent)/Double(limit))))
+                ProgressView(value:min(1,ratio))
                     .tint(left < 0 ? Color.orange : accent)
+                    .accessibilityHidden(true)
+                layout {
+                    Text("已用 " + ratio.formatted(.percent.precision(.fractionLength(0))))
+                    if left >= 0 && cal.isDate(month,equalTo:Date(),toGranularity:.month) {
+                        if !stacked { Spacer(minLength:0) }
+                        Text("每天可用 " + MoneyFormat.ledgerAmount(left/max(1,remaining)))
+                    }
+                }.font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
             }
         }.padding(.vertical,4)
     }
@@ -36,7 +45,7 @@ struct MonthlyComparison: View {
     @State private var lines: [String] = []
     @State private var totals: [TransactionRecord] = []
     var body: some View {
-        Section("支出变化 · 本机分析") {
+        Section("支出变化") {
             if hidden { Label("显示金额后查看",systemImage:"eye.slash") }
             else {
                 ForEach(lines.indices,id:\.self) { i in

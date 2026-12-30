@@ -22,48 +22,93 @@ struct FamilyActivity: View {
     private func money(_ value:Int) -> String { MoneyFormat.display(value,hidden:hidden) }
     var body: some View {
         List {
-            Section("需要确认 · 近 90 天") {
-                if pending.isEmpty { Label("没有待确认的家庭大额支出",systemImage:"checkmark.circle") }
-                ForEach(pending) { row in
-                    Button { detail = row } label: { TransactionRow(tx:row) }.buttonStyle(.plain)
-                }
-                Text("打开账单标为已阅或留言。待确认账单已计入支出。").font(.caption)
-            }
-            Section("上周家庭周报 · " + title) {
-                LabeledContent("净支出",value:money(sum(lastWeek)))
-                LabeledContent("比前一周变化",value:MoneyFormat.display(sum(lastWeek)-sum(weekBefore),hidden:hidden,signed:true))
-                if !lastWeek.isEmpty {
-                    let members = Dictionary(grouping:lastWeek,by:\.paidByMemberId)
-                    ForEach(members.keys.sorted(),id:\.self) { id in
-                        let list = members[id] ?? []
-                        LabeledContent(list.first?.paidByName ?? "家人",value:money(sum(list)))
-                    }
-                    NavigationLink("周报明细") { BillList(title:"上周家庭账单",records:lastWeek) }
-                }
-                Toggle("每周一早上 9 点提醒查看",isOn:$weekly).onChange(of:weekly) { updateReminder() }
-            }
-            NavigationLink { Wishes() } label: { Label("共同心愿清单",systemImage:"heart.fill") }
-            Section("成员动态") {
-                ForEach(Array(recent.prefix(25))) { row in
-                    Button { detail = row } label: {
-                        VStack(alignment:.leading) {
-                            TransactionRow(tx:row)
-                            if !row.partnerComment.isEmpty && !hidden { Text(row.partnerAckBy + " · " + row.partnerComment).font(.caption).foregroundStyle(.secondary) }
+            if title.isEmpty {
+                if message.isEmpty { ProgressView("正在读取家庭账单") }
+            } else {
+                if !pending.isEmpty {
+                    Section {
+                        ForEach(pending) { row in
+                            Button { detail = row } label: { TransactionRow(tx: row) }.buttonStyle(.plain)
                         }
-                    }.buttonStyle(.plain)
+                    } header: {
+                        Text("近 90 天有 \(pending.count) 笔大额支出待确认")
+                    } footer: {
+                        Text("账单已计入支出。打开后可标为已阅或给家人留言。")
+                    }
+                }
+                weeklyReport
+            }
+            if !message.isEmpty { Text(message).font(.footnote) }
+            Section {
+                NavigationLink { Wishes() } label: { Label("家庭心愿清单", systemImage: "heart") }
+                DisclosureGroup("本机偏好") {
+                    Toggle("列表隐藏商户和备注", isOn: $mask)
+                    Toggle("记住我在账单详情中修改的分类", isOn: $learn)
+                    Toggle("家人留言提醒", isOn: $comments).onChange(of: comments) {
+                        if comments { Task { if !(await permission()) { comments = false } } }
+                    }
+                    Text("仅在本机生效，不影响其他成员。").font(.footnote).foregroundStyle(.secondary)
                 }
             }
-            Section("本机偏好 · 不影响其他成员") {
-                Toggle("列表隐藏商户和备注",isOn:$mask)
-                Toggle("记住本人在详情中修改的商户分类",isOn:$learn)
-                Toggle("家人留言提醒",isOn:$comments).onChange(of:comments) {
-                    if comments { Task { if !(await permission()) { comments = false } } }
+            if !recent.isEmpty {
+                Section("成员动态") {
+                    ForEach(Array(recent.prefix(25))) { row in
+                        Button { detail = row } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                TransactionRow(tx: row)
+                                if !row.partnerComment.isEmpty && !hidden {
+                                    Text(row.partnerAckBy + "：" + row.partnerComment)
+                                        .font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                        }.buttonStyle(.plain)
+                    }
                 }
-                if !message.isEmpty { Text(message).font(.footnote) }
             }
-        }.navigationTitle("家庭动态与周报")
-        .task(id:model.dataRevision) { await load() }
-        .sheet(item:$detail) { BillPager($0,in:pending) }
+        }
+        .navigationTitle("家庭动态与周报")
+        .task(id: model.dataRevision) { await load() }
+        .sheet(item: $detail) { BillPager($0, in: pending) }
+    }
+
+    private var weeklyReport: some View {
+        let total = sum(lastWeek)
+        let change = MoneyFormat.display(total - sum(weekBefore), hidden: hidden, signed: true)
+        let members = Dictionary(grouping: lastWeek, by: \.paidByMemberId)
+        return Section {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("上周净支出").font(.subheadline).foregroundStyle(.secondary)
+                Text(money(total))
+                    .font(.title.weight(.semibold)).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.6).privacySensitive()
+                Text("比前一周 \(change)").font(.subheadline).monospacedDigit()
+                    .foregroundStyle(.secondary).privacySensitive()
+            }
+            .padding(.vertical, 5)
+            .accessibilityElement(children: .combine)
+            ForEach(members.keys.sorted(), id: \.self) { id in
+                let rows = members[id] ?? []
+                LabeledContent {
+                    Text(money(sum(rows))).monospacedDigit().privacySensitive()
+                } label: {
+                    HStack(spacing: 10) {
+                        let name = rows.first?.paidByName ?? "家人"
+                        MemberAvatar(member: id, name: name, size: 26)
+                        Text(name)
+                    }
+                }
+            }
+            if !lastWeek.isEmpty {
+                NavigationLink { BillList(title: "上周家庭账单", records: lastWeek) } label: {
+                    LabeledContent("周报明细", value: "\(lastWeek.count) 笔")
+                }
+            }
+            Toggle("每周一上午 9 点提醒", isOn: $weekly).onChange(of: weekly) { updateReminder() }
+        } header: {
+            Text(title)
+        } footer: {
+            if pending.isEmpty { Text("近 90 天没有待确认的大额支出。") }
+        }
     }
     private func load() async {
         var c = Calendar.current
@@ -111,14 +156,22 @@ struct LocalChecks: View {
     @State private var suspects = [TransactionRecord]()
     @State private var errors = [TransactionRecord]()
     var body: some View {
-        DisclosureGroup("订阅识别与异常核对") {
-            ForEach(recurring,id:\.self) { name in
-                Label(name + " · 连续三个月同额",systemImage:"calendar.badge.clock").font(.subheadline)
+        DisclosureGroup("订阅与异常账单") {
+            ForEach(recurring, id: \.self) { name in
+                LabeledContent(name, value: "连续三个月同额").font(.subheadline)
             }
-            if !suspects.isEmpty { NavigationLink("疑似重复 · \(suspects.count) 笔") { BillList(title:"相近时间同额",records:suspects) } }
-            if !errors.isEmpty { NavigationLink("分类与历史习惯不同 · \(errors.count) 笔") { BillList(title:"待核对分类",records:errors) } }
-            if recurring.isEmpty && suspects.isEmpty && errors.isEmpty { Text("暂未发现需要核对的项目").font(.footnote) }
-            Text("按商户、账本、付款人和金额在本机比对。提示不会自动改账。").font(.caption).foregroundStyle(.secondary)
+            if !suspects.isEmpty {
+                NavigationLink { BillList(title: "相近时间同额", records: suspects) } label: {
+                    LabeledContent("疑似重复", value: "\(suspects.count) 笔")
+                }
+            }
+            if !errors.isEmpty {
+                NavigationLink { BillList(title: "待核对分类", records: errors) } label: {
+                    LabeledContent("与常用分类不同", value: "\(errors.count) 笔")
+                }
+            }
+            if recurring.isEmpty && suspects.isEmpty && errors.isEmpty { Text("没有需要核对的账单").foregroundStyle(.secondary) }
+            Text("在本机按商户、账本、付款人和金额比对，不会自动改账。").font(.footnote).foregroundStyle(.secondary)
         }.task(id:"\(date)-\(scope.rawValue)-\(model.dataRevision)") {
             let c = Calendar.current
             guard let range = c.dateInterval(of:.month,for:date), let start = c.date(byAdding:.month,value:-2,to:range.start) else { return }
@@ -155,8 +208,8 @@ struct Wishes: View {
     @State private var name = ""
     var body: some View {
         List {
-            Section("与家庭共享") {
-                TextField("例如 一起去看海",text:$name)
+            Section("与家人共享") {
+                TextField("新心愿，例如一起去看海", text: $name)
                 Button("添加心愿") {
                     let wish = SavingsGoal(id:"wish_" + UUID().uuidString,name:String(name.trimmingCharacters(in:.whitespacesAndNewlines).prefix(50)),targetCents:0,currentCents:0,deadlineText:"",isDeleted:false,updatedAt:Int64(Date().timeIntervalSince1970))
                     save(wish)
@@ -170,7 +223,9 @@ struct Wishes: View {
                     next.updatedAt = max(wish.updatedAt+1,Int64(Date().timeIntervalSince1970))
                     save(next)
                 } label: {
-                    Label(wish.name,systemImage:wish.deadlineText.isEmpty ? "circle" : "checkmark.circle.fill")
+                    Label(wish.name, systemImage: wish.deadlineText.isEmpty ? "circle" : "checkmark.circle.fill")
+                        .foregroundStyle(wish.deadlineText.isEmpty ? Color.primary : Color.secondary)
+                        .accessibilityValue(wish.deadlineText.isEmpty ? "未实现" : "已实现")
                         .strikethrough(!wish.deadlineText.isEmpty)
                 }.swipeActions(allowsFullSwipe:false) { Button("删除",role:.destructive) { model.deleteSavingsGoal(wish) } }
             }

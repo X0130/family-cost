@@ -46,6 +46,7 @@ struct YieldHistory: Codable, Equatable {
 struct ReturnChart: View {
     let history: YieldHistory
     let currency: PortfolioCurrency
+    @Environment(\.ledgerAccent) private var accent
     @State private var days = 7
     var body: some View {
         let points = history.series(days).compactMap { point -> YieldHistory.Sample? in
@@ -53,27 +54,36 @@ struct ReturnChart: View {
             return YieldHistory.Sample(date:point.date,sum:NSDecimalNumber(decimal:converted).doubleValue,percent:point.percent)
         }
         Picker("收益区间",selection:$days) {
-            Text("日").tag(1)
-            Text("周").tag(7)
-            Text("月").tag(30)
-            Text("年").tag(365)
+            Text("今日").tag(1)
+            Text("7 天").tag(7)
+            Text("30 天").tag(30)
+            Text("365 天").tag(365)
         }.pickerStyle(.segmented)
         if let last = points.last {
-            LabeledContent("区间累计盈亏",value:String(format:"%+.2f",last.sum) + " " + currency.code)
-            if let rate = last.percent, rate.isFinite { LabeledContent("估算收益率",value:String(format:"%+.2f%%",rate)) }
+            VStack(spacing:6) {
+                LabeledContent("累计盈亏") {
+                    Text(String(format:"%+.2f",last.sum) + " " + currency.code)
+                        .font(.body.weight(.semibold)).foregroundStyle(.primary)
+                }
+                if let rate = last.percent, rate.isFinite {
+                    LabeledContent("收益率",value:String(format:"%+.2f%%",rate)).font(.subheadline)
+                }
+            }.monospacedDigit()
             Chart {
                 RuleMark(y:.value("基准",0)).foregroundStyle(.secondary.opacity(0.25))
                 ForEach(points,id:\.date) { point in
-                LineMark(x:.value("时间",point.date),y:.value("累计盈亏",point.sum)).foregroundStyle(Color.accentColor)
-                if points.count < 30 {
-                    PointMark(x:.value("时间",point.date),y:.value("累计盈亏",point.sum)).foregroundStyle(Color.accentColor)
-                }
+                    LineMark(x:.value("时间",point.date),y:.value("累计盈亏",point.sum)).foregroundStyle(accent)
+                    if points.count < 30 {
+                        PointMark(x:.value("时间",point.date),y:.value("累计盈亏",point.sum)).foregroundStyle(accent)
+                    }
                 }
             }.frame(height:142)
-            Text("共 \(points.count) 个本机采样点。按记录到的每日估算盈亏累计，收益率按日复合，缺失日期不补算。未包含交易费用和清仓项目。")
+            Text("按本机记录累计盈亏，收益率按日复合。缺失日期不补算，不含交易费用和已清仓项目。")
                 .font(.caption).foregroundStyle(.secondary)
+        } else if currency.usd && currency.book.fx?.valid != true {
+            Text("缺少汇率，暂时无法换算美元收益。").font(.footnote).foregroundStyle(.secondary)
         } else {
-            Text("等待可比较的行情。打开账户页后逐步积累，缺失日期不补算。").font(.footnote).foregroundStyle(.secondary)
+            Text("这段时间暂无可比较的报价。打开账户页可记录行情。").font(.footnote).foregroundStyle(.secondary)
         }
     }
 }
@@ -98,13 +108,11 @@ struct QuoteLimit: View {
         if let data = try? JSONEncoder().encode(values) { rules = data }
     }
     private var currentRule: Rule? { Self.decode(rules)[kind.rawValue] }
-    private var title: String {
-        let prefix = kind.label + " · "
-        guard let rule = currentRule else { return prefix + "未设置" }
+    private func threshold(_ rule:Rule) -> String {
         let direction = rule.above ? "≥ " : "≤ "
         let value = NSDecimalNumber(decimal:rule.value).stringValue
         let status = rule.hit ? " · 已触发" : ""
-        return prefix + direction + value + " 元" + status
+        return direction + value + " 元" + status
     }
     private func enable() {
         guard let number = MarketMath.number(input) else { hint = "请填写有效单价"; return }
@@ -131,11 +139,13 @@ struct QuoteLimit: View {
                 Text("涨至").tag(true)
                 Text("跌至").tag(false)
             }.pickerStyle(.segmented)
-            TextField("人民币 / " + kind.unit,text:$input).keyboardType(.decimalPad)
+            WalletField(title:"单价（元/" + kind.unit + "）",text:$input,prompt:"0")
             actions
             if !hint.isEmpty { Text(hint).font(.caption).foregroundStyle(.secondary) }
         } label: {
-            Text(title)
+            LabeledContent {
+                if let rule = currentRule { Text(threshold(rule)).font(.subheadline.monospacedDigit()) }
+            } label: { Text(kind.label) }
         }
         .onAppear {
             if let rule = currentRule {

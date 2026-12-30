@@ -86,18 +86,22 @@ struct BillPager: View {
     }
 }
 
-struct PeekMoney: View {
-    let cents: Int
-    let hidden: Bool
-    @GestureState private var reveal = false
-    private var displayedAmount: String {
-        if hidden && !reveal { return "¥****" }
+// Group display values only. Editable amounts and export values keep their raw format.
+extension MoneyFormat {
+    static func ledgerAmount(_ cents: Int, hidden: Bool = false) -> String {
+        guard !hidden else { return "¥****" }
         let value = Decimal(cents.magnitude) / 100
         let digits = value.formatted(.number.locale(Locale(identifier:"zh_CN")).precision(.fractionLength(2)))
         return (cents < 0 ? "-¥" : "¥") + digits
     }
+}
+
+struct PeekMoney: View {
+    let cents: Int
+    let hidden: Bool
+    @GestureState private var reveal = false
     var body: some View {
-        Text(displayedAmount)
+        Text(MoneyFormat.ledgerAmount(cents, hidden:hidden && !reveal))
             .simultaneousGesture(LongPressGesture(minimumDuration:0.35).sequenced(before:DragGesture(minimumDistance:0))
                 .updating($reveal) { stage,state,_ in if case .second(true,_) = stage { state = true } })
             .accessibilityHint(hidden ? "按住查看，松开隐藏" : "")

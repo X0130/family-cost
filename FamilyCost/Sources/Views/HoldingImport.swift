@@ -46,23 +46,32 @@ struct HoldingImport: View {
                         LabeledContent("更新账本",value:shared ? "家庭" : "我的")
                     }
                     PhotosPicker(selection:$photo,matching:.images,preferredItemEncoding:.current) {
-                        Label(lines.isEmpty ? "选择持仓截图" : "重新选择截图",systemImage:"photo.on.rectangle")
-                            .frame(maxWidth:.infinity,minHeight:40)
+                        HStack {
+                            if reading {
+                                ProgressView().controlSize(.small)
+                                Text("正在识别持仓")
+                            } else {
+                                Label(lines.isEmpty ? "选择持仓截图" : "更换截图",systemImage:"photo")
+                            }
+                        }.frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
                     }.disabled(reading || hidden)
-                    if reading { ProgressView("正在本机识别持仓…") }
-                    if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(.orange) }
+                    if !message.isEmpty {
+                        Label(message,systemImage:"exclamationmark.circle").font(.footnote).foregroundStyle(.secondary)
+                    }
                 } footer: {
-                    Text("选择包含币种和数量的余额列表。仅在设备上识别，原图不会上传或存入账本。")
+                    if lines.isEmpty {
+                        Text("币种和数量需在同一行。只在本机识别，原图不会上传或存入账本。")
+                    }
                 }
                 if !lines.isEmpty && !hidden {
                     Section {
                         ForEach($lines) { $line in
                             ImportBalanceRow(line:$line)
                         }
-                    } header: { Text("核对持仓 · " + String(lines.count) + " 项") }
+                    } header: { Text("核对持仓") }
                     footer: {
-                        Text("按截图数量替换，未选中或未识别的持仓保持原样。不同账本需分别导入。" +
-                             (shared ? "确认后所选持仓会同步给家人。" : "仅更新本机个人持仓。"))
+                        Text("只替换选中持仓的数量，其他持仓不变。" +
+                             (shared ? "更改会同步给家人。" : "仅更新本机个人持仓。"))
                     }
                 }
             }
@@ -98,7 +107,7 @@ struct HoldingImport: View {
                     let result = try await Task.detached(priority:.userInitiated) { try HoldingVision.recognize(raw) }.value
                     guard !Task.isCancelled else { return }
                     matches = result
-                    if matches.isEmpty { message = "未找到清晰的币种和同一行的数量，请使用原始余额截图。" }
+                    if matches.isEmpty { message = "未识别到持仓，请换一张完整的余额截图。" }
                     else { prepare() }
                 } catch { message = "无法识别，请换一张清晰的持仓截图。" }
             }
@@ -108,22 +117,28 @@ struct HoldingImport: View {
 
 private struct ImportBalanceRow: View {
     @Binding var line: HoldingImportLine
+    @Environment(\.ledgerAccent) private var accent
+    @Environment(\.dynamicTypeSize) private var type
     var body: some View {
-        VStack(alignment:.leading,spacing:6) {
-            HStack {
+        let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:4)) : AnyLayout(HStackLayout(spacing:8))
+        VStack(alignment:.leading,spacing:4) {
+            layout {
                 Button { line.enabled.toggle() } label: {
-                    Image(systemName:line.enabled ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(line.enabled ? Color.teal : Color.secondary)
-                        .font(.title2).frame(width:40,height:44)
+                    HStack(spacing:8) {
+                        Image(systemName:line.enabled ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(line.enabled ? accent : Color.secondary).font(.title3)
+                        Text(line.kind.label).font(.body.weight(.medium)).foregroundStyle(.primary)
+                    }.frame(minHeight:44).contentShape(Rectangle())
                 }.buttonStyle(.borderless)
                  .accessibilityLabel((line.enabled ? "取消选择 " : "选择 ") + line.kind.label)
-                InvestmentIcon(kind:line.kind,size:23)
-                Text(line.kind.label).font(.headline)
-                Spacer(minLength:4)
-                TextField("数量",text:$line.units).keyboardType(.decimalPad)
-                    .monospacedDigit().multilineTextAlignment(.trailing)
-                    .onChange(of:line.units) { line.enabled = !line.unchanged }
-                    .accessibilityLabel(line.kind.label + " 数量")
+                 .accessibilityAddTraits(line.enabled ? .isSelected : [])
+                HStack(spacing:5) {
+                    TextField("数量",text:$line.units).keyboardType(.decimalPad)
+                        .monospacedDigit().multilineTextAlignment(.trailing)
+                        .onChange(of:line.units) { line.enabled = !line.unchanged }
+                        .accessibilityLabel(line.kind.label + " 数量（" + line.kind.unit + "）")
+                    Text(line.kind.unit).font(.footnote).foregroundStyle(.secondary)
+                }
             }
             if line.options.count > 1 {
                 Picker("更新哪笔",selection:$line.chosen) {
@@ -133,15 +148,16 @@ private struct ImportBalanceRow: View {
                     }
                 }.pickerStyle(.menu)
             }
-            if let item = line.original {
-                Text(line.unchanged ? "与现有数量一致" : "原持仓 " + item.units + " 枚")
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            } else if line.options.isEmpty {
-                Text("新增持仓").font(.caption).foregroundStyle(.teal)
-            }
             if line.enabled && !line.canApply {
                 Text(line.unchanged ? "数量未变，请取消勾选" : line.options.count > 1 && line.chosen == nil ? "请选择一笔持仓" : "数量需大于零，最多 8 位小数")
                     .font(.caption).foregroundStyle(.orange)
+            } else if let item = line.original {
+                Text(line.unchanged ? "数量未变" : "原持仓 " + item.units + " " + line.kind.unit)
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .frame(maxWidth:.infinity,alignment:.trailing)
+            } else if line.options.isEmpty && line.enabled {
+                Text("新增持仓").font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth:.infinity,alignment:.trailing)
             }
         }
     }

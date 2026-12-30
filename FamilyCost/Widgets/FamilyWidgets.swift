@@ -51,7 +51,7 @@ struct BudgetWidget: Widget {
                 .containerBackground(.background, for: .widget)
         }
         .configurationDisplayName(Text(style == "Assets" ? "资产概览" : style == "Mini" ? "极简记账" : "今日消费"))
-        .description(Text(style == "Assets" ? "最近估值、今日理财盈亏与日内变化。在外观与偏好中启用金额。" : style == "Mini" ? "今日消费，轻点记一笔。" : "今日消费、本月净支出和预算剩余。"))
+        .description(Text(style == "Assets" ? "净资产估值、今日理财盈亏和日内变化。金额默认隐藏，可在「外观与偏好」中开启。" : style == "Mini" ? "查看今日消费，轻点记一笔。" : "今日消费、本月净支出和剩余预算。"))
         .supportedFamilies(style == "Today" ? [.systemSmall,.systemMedium,.accessoryCircular,.accessoryRectangular] : [.systemSmall,.systemMedium])
     }
 }
@@ -60,12 +60,15 @@ struct BudgetFace: View {
     @Environment(\.widgetFamily) private var family
     let entry: Snapshot
     let style: String
-    private var title:String {
-        if let value = entry.amounts { return value.ledger + (style == "Assets" ? " · 净资产估值" : " · 今日消费") }
-        return style == "Assets" ? "净资产估值" : "今日消费"
+    private var title: String {
+        let metric = style == "Assets" ? "净资产估值" : "今日消费"
+        guard let value = entry.amounts else { return metric }
+        return value.ledger + " " + metric
     }
-    private var plus:some View {
-        Image(systemName:"plus.circle.fill").font(.title3).foregroundStyle(.teal)
+
+    private var plus: some View {
+        Image(systemName: "plus.circle")
+            .font(.title3.weight(.medium))
             .widgetAccentable().accessibilityLabel("记一笔")
     }
     @ViewBuilder private var accessory:some View {
@@ -79,7 +82,7 @@ struct BudgetFace: View {
                 HStack(spacing:4) {
                     Text(title).font(.caption.weight(.medium))
                     Spacer(minLength:2)
-                    Image(systemName:"plus.circle.fill").accessibilityLabel("记一笔")
+                    Image(systemName: "plus.circle").accessibilityLabel("记一笔")
                 }
                 if let value = entry.amounts {
                     Text(value.spent).font(.headline.bold()).privacySensitive()
@@ -87,54 +90,69 @@ struct BudgetFace: View {
             }
         }
     }
-    private func secondary(_ title:String,_ amount:String) -> some View {
-        HStack(spacing:5) {
+
+    private func secondary(_ title: String, _ amount: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
             Text(title).font(.caption2).foregroundStyle(.secondary)
-            Spacer(minLength:1)
-            Text(amount).font(.caption.weight(.semibold)).privacySensitive()
+            Spacer(minLength: 0)
+            Text(amount).font(.caption.weight(.medium)).privacySensitive()
+        }.accessibilityElement(children: .combine)
+    }
+
+    private func details(_ value: WidgetAmounts) -> some View {
+        VStack(spacing: family == .systemMedium ? 10 : 5) {
+            if style == "Assets" {
+                secondary("今日盈亏", value.net)
+                secondary("日内变化", value.monthly)
+            } else {
+                secondary("月净支出", value.net)
+                secondary(value.hasBudget ? "预算剩余" : "预算", value.hasBudget ? value.monthly : "未设置")
+            }
         }
     }
-    @ViewBuilder private var home:some View {
-        VStack(alignment:.leading,spacing:5) {
-            HStack(spacing:4) {
-                Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Spacer(minLength:0)
-                plus
+
+    private func total(_ amount: String, size: CGFloat) -> some View {
+        Text(amount)
+            .font(.system(size: size, weight: .semibold))
+            .monospacedDigit()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .privacySensitive()
+    }
+
+    private var home: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                if style != "Mini" || entry.amounts == nil { plus }
             }
             if let value = entry.amounts {
-                let label = value.hasBudget ? "预算剩余" : "本月净支出"
                 if style == "Mini" {
-                    Spacer()
-                    Text(value.spent).font(.system(size:32,weight:.bold,design:.rounded)).privacySensitive()
-                    Spacer()
-                    Label("记一笔",systemImage:"square.and.pencil").font(.subheadline.bold()).foregroundStyle(.teal)
-                } else if style == "Assets" {
-                    Text(value.spent).font(.system(size:25,weight:.bold,design:.rounded)).privacySensitive()
-                    Spacer(minLength:0)
-                    secondary("今日盈亏",value.net)
-                    secondary("日内变化",value.monthly)
+                    Spacer(minLength: 0)
+                    total(value.spent, size: family == .systemMedium ? 38 : 30)
+                    Spacer(minLength: 0)
+                    Label("记一笔", systemImage: "plus.circle")
+                        .font(.subheadline.weight(.medium)).widgetAccentable()
                 } else if family == .systemMedium {
-                    HStack(spacing:16) {
-                        Text(value.spent).font(.system(size:30,weight:.bold,design:.rounded))
-                            .frame(maxWidth:.infinity,alignment:.leading).privacySensitive()
-                        Divider().frame(height:62)
-                        VStack(spacing:10) {
-                            secondary("月净支出",value.net)
-                            secondary(value.hasBudget ? label : "预算",value.hasBudget ? value.monthly : "未设置")
-                        }.frame(maxWidth:.infinity)
-                    }.frame(maxHeight:.infinity)
+                    HStack(spacing: 14) {
+                        total(value.spent, size: 30)
+                        Divider().frame(height: 52)
+                        details(value).frame(maxWidth: .infinity)
+                    }.frame(maxHeight: .infinity)
                 } else {
-                    Text(value.spent).font(.system(size:26,weight:.bold,design:.rounded)).privacySensitive()
-                    Spacer(minLength:0)
-                    secondary("月净支出",value.net)
-                    secondary(value.hasBudget ? label : "预算",value.hasBudget ? value.monthly : "未设置")
+                    total(value.spent, size: 26)
+                    Spacer(minLength: 0)
+                    details(value)
                 }
             } else {
-                Text("—").font(.title.bold())
-                Text(entry.sharedContainer ? "打开应用更新" : "未连接共享数据").font(.caption).foregroundStyle(.secondary)
+                Text("—").font(.title.weight(.semibold))
+                Text(entry.sharedContainer ? "打开应用更新" : "未连接共享数据")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-        }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
+
     var body: some View {
         Group {
             if family == .accessoryCircular || family == .accessoryRectangular { accessory }

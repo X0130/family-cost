@@ -269,7 +269,7 @@ struct InvestmentPage: View {
                 if !hidden {
                     DisclosureGroup("到价提醒") {
                         ForEach(InvestmentKind.quoted,id:\.self) { kind in QuoteLimit(kind:kind) }
-                        Text("仅在应用内成功刷新有效行情时检查。达到阈值后提醒一次，回到阈值另一侧后重新启用。").font(.caption).foregroundStyle(.secondary)
+                        Text("仅在应用内成功刷新行情时检查。到价提醒一次，价格回到设定值另一侧后可再次提醒。").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 DisclosureGroup("盈亏与估值说明") {
@@ -295,10 +295,14 @@ struct InvestmentPage: View {
                 }
             }
         }
+        .listSectionSpacing(14)
+        .contentMargins(.top,8,for:.scrollContent)
         .contentMargins(.bottom,90,for:.scrollContent)
+        .scrollDismissesKeyboard(.interactively)
         .modifier(LedgerWidth())
         .ledgerAlert(model)
         .navigationTitle("理财账户")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement:.topBarTrailing) {
                 Button { adding = true } label: { Image(systemName:"plus") }.accessibilityLabel("添加理财持仓")
@@ -569,18 +573,19 @@ struct HoldingEditor: View {
                             draft.manual = ""
                         }
                     }
-                    if draft.kind == .other { TextField("产品名称",text:$draft.name) }
-                    field("数量（\(draft.kind.unit)）",$draft.units)
+                    if draft.kind == .other { WalletField(title:"产品名称",text:$draft.name,prompt:"必填",numeric:false) }
+                    WalletField(title:"数量（\(draft.kind.unit)）",text:$draft.units,prompt:"0")
                     if draft.kind == .other {
-                        field("当前单价（元）",$draft.manual)
-                        field("总成本（元）",$draft.basis)
+                        WalletField(title:"当前单价（元）",text:$draft.manual)
+                        WalletField(title:"总成本（元）",text:$draft.basis)
                     }
                 } footer: {
                     if let hint { Text(hint) }
                     else { Text("保存后计入净资产，不会从现金账户自动扣款。") }
                 }
-                if !failure.isEmpty { Text(failure).foregroundStyle(.orange) }
-            }.navigationTitle(original == nil ? "添加理财持仓" : "编辑理财持仓").navigationBarTitleDisplayMode(.inline)
+                if !failure.isEmpty { Label(failure,systemImage:"exclamationmark.circle").font(.footnote).foregroundStyle(.red) }
+            }.navigationTitle(original == nil ? "添加持仓" : "编辑持仓").navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
@@ -592,8 +597,5 @@ struct HoldingEditor: View {
             }
             .confirmPositionMove($confirmMove,shared:shared,save:save)
         }
-    }
-    private func field(_ label:String,_ input:Binding<String>) -> some View {
-        HStack { Text(label); Spacer(); TextField("0",text:input).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
     }
 }

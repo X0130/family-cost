@@ -50,6 +50,7 @@ struct HomePreferences: View {
                                 .overlay { if theme == i { Image(systemName: "checkmark").foregroundStyle(.white) } }
                                 .frame(maxWidth: .infinity, minHeight: 44)
                         }.buttonStyle(.plain).accessibilityLabel(["松绿","海蓝","靛紫","玫瑰","橙色"][i])
+                            .accessibilityAddTraits(theme == i ? .isSelected : [])
                     }
                 }
                 if UIApplication.shared.supportsAlternateIcons {
@@ -67,22 +68,23 @@ struct HomePreferences: View {
                     }
                 }
                 Toggle("显示商户图标", isOn: $icons)
-                Toggle("根据历史推荐分类和账户", isOn: $suggest)
             }
             if WidgetStore.defaults != nil {
-                Section("桌面小组件") {
-                    WidgetOptions(style:"Mini",title:"极简版")
-                    WidgetOptions(style:"Today",title:"实用版")
-                    WidgetOptions(style:"Assets",title:"资产版")
-                    Text("各款分别设置。应用锁或全局隐藏金额优先。资产版使用最近估值，日内变化相对当天首次显示金额时的快照。").font(.caption).foregroundStyle(.secondary)
+                Section {
+                    WidgetOptions(style:"Mini",title:"极简记账")
+                    WidgetOptions(style:"Today",title:"今日消费")
+                    WidgetOptions(style:"Assets",title:"资产概览")
+                } header: { Text("桌面小组件") } footer: {
+                    Text("应用锁和全局隐藏优先。资产按最近估值显示，日内变化以当天首次显示金额时为准。")
                 }.onChange(of:budget) { WidgetSnapshot.refresh(scope:model.scope) }
             }
-            Section("首页显示") {
+            Section("记账与首页") {
+                Toggle("根据历史推荐分类和账户", isOn: $suggest)
                 Toggle("预算进度",isOn:$showBudget)
                 Toggle("常用账单",isOn:$showPins)
                 Toggle("与上月同期对比",isOn:$showChange)
             }
-            Section("首页顺序 · 拖动调整") {
+            Section("首页顺序") {
                 ForEach(HomeLayout.sections(order), id: \.self) { key in
                     Text(key == "常用" ? "常用账单" : key == "预算" ? "预算进度" : "收支摘要")
                 }.onMove { source, destination in
@@ -148,7 +150,7 @@ struct CalendarPanel: View {
                     }
                 }
             }
-        } label: { Label("账单日历", systemImage: "calendar") }
+        } label: { Label(month.formatted(.dateTime.year().month(.wide)), systemImage: "calendar") }
     }
 }
 

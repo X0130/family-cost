@@ -1,5 +1,29 @@
 import SwiftUI
 
+struct EntryReviewLine: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let title: String
+    let detail: String
+    let amount: String
+
+    var body: some View {
+        let stacked = typeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
+                             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
+        layout {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.body.weight(.medium)).lineLimit(stacked ? nil : 2)
+                Text(detail).font(.footnote).foregroundStyle(.secondary).lineLimit(stacked ? nil : 2)
+            }
+            if !stacked { Spacer(minLength: 0) }
+            Text(amount).font(.body.weight(.semibold).monospacedDigit())
+                .lineLimit(1).minimumScaleFactor(0.65).layoutPriority(1)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
 struct RefundOptions: View {
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
@@ -22,33 +46,39 @@ struct RefundOptions: View {
                 Button {
                     selection = ""
                     dismiss()
-                } label: { Label("不关联原单", systemImage:selection.isEmpty ? "checkmark.circle.fill" : "minus.circle") }
-                Section("可退款消费 · 最近优先") {
+                } label: {
+                    HStack {
+                        Text("不关联原单")
+                        Spacer()
+                        if selection.isEmpty { Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityHidden(true) }
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityAddTraits(selection.isEmpty ? .isSelected : [])
+                Section("可退款的消费") {
                     let rows = matches
-                    if rows.isEmpty { Text("没有可退款的匹配消费").foregroundStyle(.secondary) }
+                    if rows.isEmpty {
+                        Text(search.isEmpty ? "暂无可退款的消费" : "没有符合条件的消费").foregroundStyle(.secondary)
+                    }
                     ForEach(rows) { row in
                         Button {
                             selection = row.id
                             dismiss()
                         } label: {
                             HStack {
-                                VStack(alignment:.leading,spacing:4) {
-                                    Text(row.merchant).font(.headline)
-                                    Text(row.occurredDate.formatted(date:.numeric,time:.omitted) + " · " + row.paymentLabel)
-                                        .font(.caption).foregroundStyle(.secondary)
+                                EntryReviewLine(title: row.merchant,
+                                    detail: row.occurredDate.formatted(date: .numeric, time: .omitted) + " · " + row.paymentLabel,
+                                    amount: "可退 " + MoneyFormat.display(remaining[row.id] ?? 0, hidden: hidden))
+                                if selection == row.id {
+                                    Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityHidden(true)
                                 }
-                                Spacer()
-                                Text("可退 " + MoneyFormat.display(remaining[row.id] ?? 0,hidden:hidden))
-                                    .font(.subheadline.monospacedDigit())
-                                if selection == row.id { Image(systemName:"checkmark").foregroundStyle(.tint) }
-                            }.lineLimit(1).minimumScaleFactor(0.75).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityAddTraits(selection == row.id ? .isSelected : [])
                     }
                 }
             }
             .navigationTitle("关联原消费").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } } }
-            .searchable(text:$search,placement:.navigationBarDrawer(displayMode:.always),prompt:"商户、分类、金额或备注")
+            .searchable(text:$search,placement:.navigationBarDrawer(displayMode:.always),
+                        prompt: hidden ? "商户、分类或备注" : "商户、分类、金额或备注")
         }
     }
 }

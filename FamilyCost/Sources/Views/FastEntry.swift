@@ -140,17 +140,31 @@ struct BillNumberEditor: View {
     @State private var failure = ""
     private var cents: Int { MoneyFormat.expressionCents(input) ?? 0 }
     var body: some View {
-        VStack(spacing:16) {
-            HStack { Button("取消") { dismiss() }; Spacer(); Text("修改金额").font(.headline); Spacer(); Button("清空") { input = "" } }
-            Text(input.isEmpty ? "¥ 0.00" : "¥ " + input).font(.largeTitle.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.4)
-            if input.contains("+") || input.contains("-") { Text("合计 " + MoneyFormat.yuan(fromCents:cents)) }
-            if !failure.isEmpty { Text(failure).foregroundStyle(.red).font(.caption) }
-            CashPad(text:$input,enabled:cents > 0) {
-                var draft = original
-                draft.amountCents = cents
-                if submit(draft) { dismiss() } else { failure = "金额未更新，请核对已关联退款或重新打开账单" }
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    let amount = input.isEmpty ? "0.00" : MoneyFormat.groupedExpression(input)
+                    Text("¥ " + amount)
+                        .font(amount.count > 16 ? .title3.weight(.semibold) : .system(.largeTitle, design: .rounded, weight: .semibold))
+                        .monospacedDigit().lineLimit(amount.count > 16 ? nil : 1).minimumScaleFactor(0.4)
+                    if (input.contains("+") || input.contains("-")), let total = MoneyFormat.expressionCents(input) {
+                        Text("合计 " + MoneyFormat.yuan(fromCents: total)).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    if !failure.isEmpty { Text(failure).foregroundStyle(.red).font(.footnote) }
+                    CashPad(text:$input,enabled:cents > 0) {
+                        var draft = original
+                        draft.amountCents = cents
+                        if submit(draft) { dismiss() } else { failure = "金额未更新，请核对已关联退款或重新打开账单" }
+                    }
+                }.padding()
             }
-        }.padding().background { CashPadBackdrop() }.presentationDetents([.medium,.large])
+            .scrollBounceBehavior(.basedOnSize)
+            .background { CashPadBackdrop() }
+            .navigationTitle("修改金额").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.tint(.primary) }
+            }
+        }.presentationDetents([.medium,.large])
             .presentationDragIndicator(.visible)
     }
 }
@@ -176,6 +190,7 @@ struct ParsedBatch: Identifiable {
 }
 
 struct BatchPreview: View {
+    @Environment(\.ledgerAccent) private var accent
     let batch: ParsedBatch
     let finished: () -> Void
     @EnvironmentObject private var model: AppViewModel
@@ -189,21 +204,22 @@ struct BatchPreview: View {
             List {
                 if let first = batch.rows.first {
                     Text((first.isFamilyBill ? "家庭账本 · 家人可见" : "我的账本") + " · " + first.paymentLabel)
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 }
                 ForEach(batch.rows) { row in
+                    let included = !skip.contains(row.id)
                     Button {
                         if !skip.insert(row.id).inserted { skip.remove(row.id) }
                     } label: {
-                        HStack {
-                            Image(systemName:skip.contains(row.id) ? "circle" : "checkmark.circle.fill")
-                            VStack(alignment:.leading) {
-                                Text(row.merchant)
-                                Text(BillCategory.find(row.categoryId).name + " · " + row.occurredDate.formatted(date:.abbreviated,time:.omitted)).font(.caption)
-                            }
-                            Spacer()
-                            Text(row.amountLabel(hidden:MoneyFormat.isHidden))
-                        }
-                    }
+                        HStack(spacing: 12) {
+                            Image(systemName: included ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(included ? accent : Color.secondary).accessibilityHidden(true)
+                            EntryReviewLine(title: row.merchant,
+                                detail: BillCategory.find(row.categoryId).name + " · " + row.occurredDate.formatted(date: .abbreviated, time: .omitted),
+                                amount: row.amountLabel(hidden: MoneyFormat.isHidden))
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityAddTraits(included ? .isSelected : [])
                 }
                 if !errorText.isEmpty { Text(errorText).foregroundStyle(.red) }
                 Button("确认记入 \(selected.count) 笔") {
@@ -218,7 +234,8 @@ struct BatchPreview: View {
                         finished()
                     } catch { errorText = error.localizedDescription; busy = false }
                 }.disabled(busy || selected.isEmpty)
-            }.navigationTitle("核对多笔收支").toolbar { Button("返回") { dismiss() } }
+            }.navigationTitle("核对收支").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("返回") { dismiss() }.tint(.primary) } }
         }
     }
 }

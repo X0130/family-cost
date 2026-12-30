@@ -51,8 +51,10 @@ struct WalletColorPicker: View {
             DisclosureGroup {
                 swatches
             } label: {
-                LabeledContent("账户图标颜色") {
-                    Circle().fill(current?.color ?? Color.secondary).frame(width:16,height:16)
+                LabeledContent("图标颜色") {
+                    if let current, !current.id.isEmpty {
+                        Circle().fill(current.color).frame(width:16,height:16).accessibilityHidden(true)
+                    }
                     Text(current?.title ?? "自动")
                 }
                 .accessibilityHint("仅在本机显示")
@@ -70,7 +72,8 @@ struct WalletColorPicker: View {
                     ZStack {
                         Circle().fill(option.color).frame(width:32,height:32)
                         if option.id.isEmpty {
-                            Image(systemName:"wand.and.stars").foregroundStyle(.white)
+                            Text("自动").font(.caption2.weight(.medium)).foregroundStyle(.white)
+                                .lineLimit(1).minimumScaleFactor(0.6).frame(width:30)
                         } else if chosen {
                             Image(systemName:"checkmark").font(.body.bold()).foregroundStyle(.white)
                         }

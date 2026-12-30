@@ -22,7 +22,7 @@ struct SpendingDashboard: View {
     private let calendar = Calendar.current
     private var total: Int { rows.reduce(0) { $0 + $1.netCost } }
     private var limit: Int { scope == .family ? familyLimit : scope == .personal ? personal : 0 }
-    private func money(_ value:Int) -> String { MoneyFormat.yuan(fromCents:value) }
+    private func money(_ value:Int) -> String { MoneyFormat.ledgerAmount(value) }
     private var parts: [CostPart] {
         Dictionary(grouping:rows,by:\.costCategory).compactMap { key, records -> CostPart? in
             let value = records.reduce(0) { $0 + $1.netCost }
@@ -37,44 +37,34 @@ struct SpendingDashboard: View {
     }
     var body: some View {
         let _ = revision
-        let used = Set(rows.filter { $0.type == .expense || $0.feeCents > 0 }.map { calendar.startOfDay(for:$0.occurredDate) }).count
-        Section("本月节奏") {
-            NavigationLink(value:BillBreakdown.net) {
-            HStack(spacing:20) {
+        let list = parts
+        if !list.isEmpty { breakdown(list) }
+        if limit > 0 || !rows.isEmpty || scope != .all {
+            Section {
                 if limit > 0 {
-                    let progress = max(0,Double(total)/Double(limit))
-                    ZStack {
-                        Circle().stroke(Color.secondary.opacity(0.13),lineWidth:10)
-                        Circle().trim(from:0,to:CGFloat(min(1,progress)))
-                            .stroke(progress > 1 ? Color.orange : accent,style:StrokeStyle(lineWidth:10,lineCap:.round))
-                            .rotationEffect(.degrees(-90)).animation(.snappy,value:progress)
-                        Text(String(format:"%.0f%%",progress*100)).font(.headline.monospacedDigit()).minimumScaleFactor(0.5).lineLimit(1)
-                    }.frame(width:80,height:80).accessibilityLabel("预算使用率")
-                }
-                VStack(alignment:.leading,spacing:7) {
-                    Text("无消费 \(max(0,elapsed-used)) 天").font(.headline)
-                    if elapsed > 0 { Text("日均净支出 " + money(total/elapsed)) }
-                    if yearMonth.contains(Date()) && limit > 0 {
-                        Text("含今天日均可用 " + money(max(0,limit-total)/max(1,days-elapsed+1))).foregroundStyle(.tint)
+                    NavigationLink(value:BillBreakdown.net) {
+                        BudgetMeter(limit:limit,spent:total,month:date,hidden:false)
                     }
-                }.font(.subheadline.monospacedDigit())
-            }.padding(.vertical,8)
-            }
-            if limit > 0 {
-                NavigationLink(value:BillBreakdown.net) {
-                    LabeledContent(total > limit ? "超出预算" : "剩余预算",value:money(abs(limit-total)))
                 }
+                if !rows.isEmpty && elapsed > 0 {
+                    let used = Set(rows.filter { $0.type == .expense || $0.feeCents > 0 }.map { calendar.startOfDay(for:$0.occurredDate) }).count
+                    DisclosureGroup {
+                        LabeledContent("无消费天数",value:"\(max(0,elapsed-used)) 天")
+                        if yearMonth.contains(Date()) && total > 0 {
+                            LabeledContent("按日均估算月底支出",value:money(Int(Double(total)*Double(days)/Double(elapsed))))
+                        }
+                    } label: {
+                        LabeledContent("日均净支出",value:money(total/elapsed))
+                    }
+                }
+                if scope != .all { categoryLimits }
             }
-            if yearMonth.contains(Date()) && elapsed > 0 && total > 0 {
-                LabeledContent("按日均推算月底支出",value:money(Int(Double(total)*Double(days)/Double(elapsed))))
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            if scope != .all { categoryLimits }
         }
-        if !parts.isEmpty { sectors }
-        Section {
-            ConsumptionMap(rows:rows,anchor:date)
-            Ranking(rows:rows)
+        if rows.contains(where:{ $0.netCost != 0 }) {
+            Section {
+                ConsumptionMap(rows:rows,anchor:date)
+                Ranking(rows:rows)
+            }
         }
     }
     @ViewBuilder private var categoryLimits: some View {
@@ -103,51 +93,86 @@ struct SpendingDashboard: View {
         }
         return list.first
     }
-    private var sectors: some View {
-        let list = parts
-        let selected = category(at:angle,in:list)
-        return Section("净支出去向") {
-            let wide = sizeClass == .regular && typeSize <= .xLarge
-            HStack(spacing:24) {
-                Chart(list) { item in
-                SectorMark(angle:.value("净支出",item.amount),innerRadius:.ratio(0.66),angularInset:1.5)
-                    .cornerRadius(4)
-                    .foregroundStyle(selected?.id == item.id ? accent : Color.secondary.opacity(item.amount > total / 10 ? 0.52 : 0.32))
-                    .accessibilityLabel(Text(item.title))
-                    .accessibilityValue(Text(money(item.amount)))
-            }
-            .chartLegend(.hidden).chartAngleSelection(value:$angle)
-            .onChange(of:angle) { _,value in
-                guard let value, let item = category(at:value,in:list) else { return }
-                angle = nil
-                openCategory(item.id)
-            }
-            .chartBackground { _ in
-                if let selected {
-                    VStack { Text(selected.title).font(.subheadline); Text(money(selected.amount)).font(.headline.monospacedDigit()) }
-                        .frame(maxWidth:126,maxHeight:.infinity).lineLimit(1).minimumScaleFactor(0.6)
-                        .allowsHitTesting(false)
-                }
-                }.frame(height:wide ? 250 : 210)
-                if wide {
-                    VStack(alignment:.leading,spacing:0) {
-                        ForEach(Array(list.prefix(5))) { part in
-                            Button { openCategory(part.id) } label: {
-                                HStack {
-                                    Text(part.title).lineLimit(1)
-                                    Spacer()
-                                    Text(money(part.amount)).fontWeight(.medium).monospacedDigit()
-                                    Image(systemName:"chevron.right").font(.caption2).foregroundStyle(.secondary)
-                                }.frame(minHeight:44).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
+    private func breakdown(_ list: [CostPart]) -> some View {
+        let wide = sizeClass == .regular && typeSize <= .xLarge
+        let sum = list.reduce(0) { $0 + $1.amount }
+        let count = wide ? 5 : 3
+        return Section("支出去向") {
+            if wide {
+                HStack(spacing:32) {
+                    donut(list).frame(maxWidth:250)
+                    VStack(spacing:12) {
+                        ForEach(list.prefix(count)) { part in
+                            categoryButton(part, sum:sum, first:part.id == list.first?.id)
                         }
-                    }.frame(maxWidth:.infinity)
+                    }
+                }.padding(.vertical,6)
+            } else {
+                ForEach(list.prefix(count)) { part in
+                    categoryButton(part, sum:sum, first:part.id == list.first?.id)
                 }
             }
-            if let selected {
-                NavigationLink("查看「\(selected.title)」明细",value:BillBreakdown.category(selected.id))
+            if list.count > count {
+                DisclosureGroup("其余 \(list.count-count) 个分类") {
+                    ForEach(list.dropFirst(count)) { part in
+                        categoryButton(part, sum:sum, first:false)
+                    }
+                }
+            }
+            if !wide && list.count > 1 {
+                DisclosureGroup("占比图") { donut(list) }
             }
         }
+    }
+
+    private func categoryButton(_ part: CostPart, sum: Int, first: Bool) -> some View {
+        let ratio = Double(part.amount)/Double(max(sum,1))
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:4)) : AnyLayout(HStackLayout(spacing:8))
+        return Button { openCategory(part.id) } label: {
+            VStack(alignment:.leading,spacing:8) {
+                layout {
+                    HStack(spacing:8) {
+                        Text(part.title).font(.body).lineLimit(2)
+                        Text(ratio.formatted(.percent.precision(.fractionLength(0...1))))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    if !typeSize.isAccessibilitySize { Spacer(minLength:0) }
+                    HStack(spacing:6) {
+                        Text(money(part.amount)).font(.body.weight(.medium).monospacedDigit())
+                            .lineLimit(1).minimumScaleFactor(0.67)
+                        Image(systemName:"chevron.right").font(.caption2).foregroundStyle(.secondary)
+                    }.layoutPriority(1)
+                }
+                ProgressView(value:ratio).tint(first ? accent : Color.secondary.opacity(0.58))
+                    .accessibilityHidden(true)
+            }.frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityHint("查看分类明细")
+    }
+
+    private func donut(_ list: [CostPart]) -> some View {
+        let selected = category(at:angle,in:list)
+        return Chart(list) { item in
+            SectorMark(angle:.value("净支出",item.amount),innerRadius:.ratio(0.68),angularInset:1.5)
+                .cornerRadius(3)
+                .foregroundStyle(selected?.id == item.id ? accent : Color.secondary.opacity(0.42))
+                .accessibilityLabel(Text(item.title))
+                .accessibilityValue(Text(money(item.amount)))
+        }
+        .chartLegend(.hidden).chartAngleSelection(value:$angle)
+        .onChange(of:angle) { _,value in
+            guard let value, let item = category(at:value,in:list) else { return }
+            angle = nil
+            openCategory(item.id)
+        }
+        .chartBackground { _ in
+            if let selected {
+                VStack(spacing:3) {
+                    Text(selected.title).font(.footnote).foregroundStyle(.secondary)
+                    Text(money(selected.amount)).font(.headline.monospacedDigit())
+                }.frame(maxWidth:112).lineLimit(1).minimumScaleFactor(0.65)
+                    .allowsHitTesting(false)
+            }
+        }.frame(height:210)
     }
 }
 
@@ -163,7 +188,7 @@ private struct ConsumptionMap: View {
         let daily = Dictionary(grouping:rows.filter { $0.netCost != 0 },by:{ c.startOfDay(for:$0.occurredDate) })
         let totals = daily.mapValues { $0.reduce(0) { $0 + $1.netCost } }
         let peak = max(1,totals.values.max() ?? 0)
-        DisclosureGroup("消费热力图") {
+        DisclosureGroup("消费日历") {
             LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:7),spacing:4) {
                 ForEach(["一","二","三","四","五","六","日"],id:\.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
                 ForEach(0..<(n+pad),id:\.self) { i in
@@ -180,7 +205,7 @@ private struct ConsumptionMap: View {
                     }
                 }
             }
-            Text("颜色越深，净支出越高。点日期核对明细。").font(.caption)
+            Text("颜色越深，净支出越高").font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -191,7 +216,7 @@ private struct Ranking: View {
         let bills = Dictionary(grouping:rows.filter { $0.netCost != 0 },by:\.merchant)
         let sums = bills.mapValues { $0.reduce(0) { $0 + $1.netCost } }
         let keys = sums.keys.filter { sums[$0,default:0] > 0 }.sorted { sums[$0,default:0] > sums[$1,default:0] }
-        DisclosureGroup("商户排行榜") {
+        DisclosureGroup("按商户查看") {
             ForEach(Array(keys.prefix(10)),id:\.self) { name in
                 NavigationLink(value:BillBreakdown.merchant(name)) {
                     LabeledContent(name,value:MoneyFormat.yuan(fromCents:sums[name] ?? 0))

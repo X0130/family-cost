@@ -6,6 +6,7 @@ struct PositionPanel: View {
     @ObservedObject var quotes: WalletQuotes
     @EnvironmentObject private var model: AppViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.ledgerAccent) private var accent
     @State private var adding = true
     @State private var delta = ""
     @State private var newCost = ""
@@ -40,49 +41,61 @@ struct PositionPanel: View {
         NavigationStack {
             Form {
                 Section {
+                    VStack(alignment:.leading,spacing:6) {
+                        Text("当前市值 · " + currency.code).font(.subheadline).foregroundStyle(.secondary)
+                        if let amount = currency.value(item) {
+                            Text(currency.display(amount)).font(.system(.title,design:.rounded,weight:.semibold).monospacedDigit())
+                                .lineLimit(1).minimumScaleFactor(0.55)
+                        } else {
+                            Text("待估值").font(.title3.weight(.medium))
+                        }
+                        Text(quotes.timestamp(row)).font(.caption).foregroundStyle(.secondary)
+                    }.padding(.vertical,4)
+                    LabeledContent("持仓数量",value:item.units + " " + item.kind.unit).monospacedDigit()
                     PositionOwner(shared:$shared)
-                    LabeledContent("持仓数量",value:item.units + " " + item.kind.unit)
-                    if let amount = currency.value(item) {
-                        LabeledContent("当前市值 · " + currency.code,value:currency.display(amount))
-                    }
+                } footer: {
+                    Text((shared ? "家庭成员可见。" : "仅保存在本机。") + (moving ? "仅转移持仓时，数量可留空。" : ""))
+                }
+                Section {
                     Picker("操作",selection:$adding) {
                         Text("增持").tag(true)
                         Text("减持").tag(false)
                     }.pickerStyle(.segmented)
-                    HStack {
-                        Text(adding ? "增加数量" : "减少数量")
-                        TextField("0",text:$delta).multilineTextAlignment(.trailing).keyboardType(.decimalPad)
-                        Text(item.kind.unit).foregroundStyle(.secondary)
-                    }
+                    WalletField(title:(adding ? "增持数量" : "减持数量") + "（" + item.kind.unit + "）",text:$delta,prompt:"0")
                     if item.kind == .other {
-                        TextField("调整后剩余持仓的总成本（元）",text:$newCost).keyboardType(.decimalPad)
+                        WalletField(title:"调整后持仓总成本（元）",text:$newCost)
                     }
                     if let next {
-                        LabeledContent("调整后",value:next + " " + item.kind.unit).foregroundStyle(.tint)
+                        LabeledContent("调整后持仓") {
+                            Text(next + " " + item.kind.unit).font(.body.weight(.semibold).monospacedDigit()).foregroundStyle(.primary)
+                        }
                     } else if !delta.isEmpty {
                         Text(adding ? "数量须大于零，最多 8 位小数。" : "请填写小于持仓的正数。清仓请左滑持仓并选择移除。")
                             .font(.footnote).foregroundStyle(.orange)
                     }
-                    if !error.isEmpty { Text(error).foregroundStyle(.red) }
-                } footer: {
-                    Text((shared ? "家庭成员可见。" : "仅保存在本机。") + "只切换账本时，数量留空即可。")
+                    if !error.isEmpty { Label(error,systemImage:"exclamationmark.circle").font(.footnote).foregroundStyle(.red) }
                 }
-                Section("收益走势 · 估算") { ReturnChart(history:quotes.yields[row.markKey] ?? YieldHistory(),currency:currency) }
-                Section { DisclosureGroup(currency.code + " 单价 · 本机采样") { trend } }
+                Section("收益走势（估算）") { ReturnChart(history:quotes.yields[row.markKey] ?? YieldHistory(),currency:currency) }
+                Section { DisclosureGroup("单价走势 · " + currency.code + "/" + item.kind.unit) { trend } }
                 Section {
                     ForEach(Array((item.movements ?? []).enumerated()),id:\.offset) { _,event in
-                        VStack(alignment:.leading,spacing:4) {
-                            let buying = (Decimal(string:event.after) ?? 0) > (Decimal(string:event.before) ?? 0)
-                            let action = buying ? "增持 " : "减持 "
-                            let prefix = event.before.isEmpty ? "初始持仓 " : action + event.before + " → "
+                        let buying = (Decimal(string:event.after) ?? 0) > (Decimal(string:event.before) ?? 0)
+                        let action = event.before.isEmpty ? "初始持仓" : (buying ? "增持" : "减持")
+                        let prefix = event.before.isEmpty ? "" : event.before + " → "
+                        LabeledContent {
                             Text(prefix + event.after + " " + event.kind.unit)
-                                .font(.body.monospacedDigit())
-                            Text(Date(timeIntervalSince1970:TimeInterval(event.time)).formatted(date:.abbreviated,time:.shortened))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
+                                .font(.subheadline.monospacedDigit()).foregroundStyle(.primary)
+                                .multilineTextAlignment(.trailing)
+                        } label: {
+                            VStack(alignment:.leading,spacing:4) {
+                                Text(action)
+                                Text(Date(timeIntervalSince1970:TimeInterval(event.time)).formatted(date:.abbreviated,time:.shortened))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }.accessibilityElement(children:.combine)
                     }
-                    if (item.movements ?? []).isEmpty { Text("此后调整的数量会记录在这里。").foregroundStyle(.secondary) }
-                } header: { Text("数量变动 · 最近 24 次") }
+                    if (item.movements ?? []).isEmpty { Text("暂无变动").foregroundStyle(.secondary) }
+                } header: { Text((item.movements?.count ?? 0) >= 24 ? "数量变动 · 最近 24 次" : "数量变动") }
             }
             .navigationTitle(item.title).navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -128,13 +141,13 @@ struct PositionPanel: View {
                            value:String(format:"%+.2f%%",rate))
             Chart(samples,id:\.date) { point in
                 let value = NSDecimalNumber(decimal:currency.fromYuan(point.price) ?? point.price).doubleValue
-                LineMark(x:.value("日期",point.date),y:.value("单价",value))
-                PointMark(x:.value("日期",point.date),y:.value("单价",value))
+                LineMark(x:.value("日期",point.date),y:.value("单价",value)).foregroundStyle(accent)
+                PointMark(x:.value("日期",point.date),y:.value("单价",value)).foregroundStyle(accent)
             }.chartYScale(domain:.automatic(includesZero:false)).frame(height:132)
-            Text("有报价的 \(samples.count) 天，每天保留最后一次记录。涨跌幅按图中首末两个采样点计算。")
+            Text("取本机每日最后一次报价，涨跌幅按首末两次报价计算。")
                 .font(.footnote).foregroundStyle(.secondary)
         } else {
-            Text("至少需要两天的记录。打开账户页后会逐日积累，缺失的报价不会补填。").font(.footnote).foregroundStyle(.secondary)
+            Text("打开账户页记录报价，满两天后显示走势。缺失日期不补算。").font(.footnote).foregroundStyle(.secondary)
         }
     }
 }

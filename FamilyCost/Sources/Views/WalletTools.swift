@@ -63,6 +63,25 @@ struct BalanceSummary: View {
     }
 }
 
+// Keep the field name and units visible after a value is entered.
+struct WalletField: View {
+    let title: String
+    @Binding var text: String
+    var prompt = "0.00"
+    var numeric = true
+
+    var body: some View {
+        LabeledContent(title) {
+            TextField(title,text:$text,prompt:Text(prompt))
+                .keyboardType(numeric ? .decimalPad : .default)
+                .font(numeric ? .body.monospacedDigit() : .body)
+                .multilineTextAlignment(.trailing)
+                .foregroundStyle(.primary)
+                .frame(minWidth:78)
+        }
+    }
+}
+
 struct CalibrateBalance: View {
     let summary: AccountBalanceSummary
     @EnvironmentObject private var model: AppViewModel
@@ -79,18 +98,29 @@ struct CalibrateBalance: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("账面余额", value: MoneyFormat.yuan(fromCents: summary.currentBalanceCents))
-                TextField("实际余额（元）", text: $input).keyboardType(.decimalPad)
-                Toggle("负余额 / 欠款", isOn: $negative)
+                LabeledContent("账面余额", value: MoneyFormat.yuan(fromCents: summary.currentBalanceCents)).monospacedDigit()
+                WalletField(title:"实际余额（元）",text:$input)
+                Toggle("负余额或欠款", isOn: $negative)
                 if let target {
-                    LabeledContent("校准差额", value: MoneyFormat.yuan(fromCents: target - summary.currentBalanceCents, signed: true))
+                    LabeledContent("校准差额") {
+                        Text(MoneyFormat.yuan(fromCents:target-summary.currentBalanceCents,signed:true))
+                            .font(.body.weight(.medium).monospacedDigit()).foregroundStyle(.primary)
+                    }
                 }
+            } header: {
+                Text(summary.account.name)
             } footer: {
-                Text("调整期初余额和历史余额曲线，不计入收支。共享账户会同步给家人。")
+                Text("校准会调整期初余额和历史余额，不计入收支。" + (summary.account.scope == .shared ? "更改会同步给家人。" : ""))
             }
-            Button("校准余额") { confirm = true }.disabled(target == nil || target == summary.currentBalanceCents)
         }
         .navigationTitle("校准余额")
+        .navigationBarTitleDisplayMode(.inline)
+        .scrollDismissesKeyboard(.interactively)
+        .toolbar {
+            ToolbarItem(placement:.confirmationAction) {
+                Button("校准") { confirm = true }.disabled(target == nil || target == summary.currentBalanceCents)
+            }
+        }
         .confirmationDialog("确认调整「\(summary.account.name)」的期初余额？", isPresented: $confirm, titleVisibility: .visible) {
             Button("确认校准") {
                 guard let target else { return }
@@ -161,24 +191,36 @@ struct CardDates: View {
             Section {
                 picker("账单日", day: $bill)
                 picker("还款日", day: $due)
-            } footer: { Text("本机在当天上午 9 点提醒。29 至 31 日遇短月按月末计算，安排未来 12 个自然月。请以发卡行实际日期为准。") }
-            Button("保存提醒") {
-                saving = true
-                Task {
-                    do {
-                        try await CardReminder.schedule(account.id, bill: bill, due: due)
-                        UserDefaults.standard.set(bill, forKey: "bill-" + account.id)
-                        UserDefaults.standard.set(due, forKey: "due-" + account.id)
-                        dismiss()
-                    } catch { model.problem = error.localizedDescription }
-                    saving = false
-                }
-            }.disabled(saving)
+            } header: {
+                Text(account.name)
+            } footer: {
+                Text("本机在当天上午 9 点提醒。选择 29 至 31 日时，短月按月末提醒，仅安排未来 12 个自然月。请以发卡行日期为准。")
+            }
         }
+        .disabled(saving)
         .navigationTitle("信用卡提醒")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement:.confirmationAction) {
+                if saving { ProgressView().accessibilityLabel("正在保存提醒") }
+                else { Button("保存",action:save) }
+            }
+        }
         .onAppear {
             bill = UserDefaults.standard.integer(forKey: "bill-" + account.id)
             due = UserDefaults.standard.integer(forKey: "due-" + account.id)
+        }
+    }
+    private func save() {
+        saving = true
+        Task {
+            do {
+                try await CardReminder.schedule(account.id, bill: bill, due: due)
+                UserDefaults.standard.set(bill, forKey: "bill-" + account.id)
+                UserDefaults.standard.set(due, forKey: "due-" + account.id)
+                dismiss()
+            } catch { model.problem = error.localizedDescription }
+            saving = false
         }
     }
 }
@@ -189,13 +231,13 @@ struct DepositShares: View {
     private var estimate: String? {
         guard goal.targetCents > goal.currentCents else { return nil }
         let dated = goal.deposits.filter { $0.recordedAt != nil }.sorted { ($0.recordedAt ?? 0) < ($1.recordedAt ?? 0) }
-        guard let start = dated.first?.recordedAt, dated.count > 1 else { return "有两次带日期的存入且满一周后估算完成时间" }
+        guard let start = dated.first?.recordedAt, dated.count > 1 else { return nil }
         let elapsed = Date().timeIntervalSince1970 - start
         let amount = dated.dropFirst().reduce(0) { $0 + $1.cents }
-        guard elapsed >= 604800, amount > 0 else { return "至少观察一周后估算完成时间" }
+        guard elapsed >= 604800, amount > 0 else { return nil }
         let remaining = elapsed * Double(goal.targetCents-goal.currentCents) / Double(amount)
         guard remaining < 3155760000 else { return nil }
-        return "按已记录的存入速度，预计 " + Date().addingTimeInterval(remaining).formatted(.dateTime.year().month().day()) + " 达成"
+        return "按当前进度，预计 " + Date().addingTimeInterval(remaining).formatted(.dateTime.year().month().day()) + " 达成"
     }
     var body: some View {
         let entries = goal.deposits
@@ -210,14 +252,15 @@ struct DepositShares: View {
                         MemberAvatar(member: id, name: name, size: 24)
                         Text(name)
                         Spacer()
-                        Text(MoneyFormat.display(sum, hidden: hidden))
                         if !hidden {
                             Text((Double(sum) / Double(goal.currentCents)).formatted(.percent.precision(.fractionLength(0))))
+                                .foregroundStyle(.secondary)
                         }
-                    }
+                        Text(MoneyFormat.display(sum, hidden: hidden)).fontWeight(.medium)
+                    }.monospacedDigit()
                 }
+                if previous > 0 { LabeledContent("此前已存", value: MoneyFormat.display(previous, hidden: hidden)).monospacedDigit() }
                 if !hidden, let estimate = estimate { Text(estimate).foregroundStyle(.secondary) }
-                if previous > 0 { LabeledContent("此前已存", value: MoneyFormat.display(previous, hidden: hidden)) }
             }.font(.footnote)
         }
     }
