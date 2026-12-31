@@ -350,7 +350,7 @@ enum CaptureParser {
         return String(s[range])
     }
     private static func cents(_ s: String) -> Int? {
-        guard let value = Int(s.filter { $0.isNumber }), (1..<1_000_000_000_000).contains(value) else { return nil }
+        guard let value = Int(s.filter { $0.isASCII && $0.isNumber }), (1..<1_000_000_000_000).contains(value) else { return nil }
         return value
     }
     private static func isLoan(_ text:String) -> Bool {
@@ -390,7 +390,8 @@ enum CaptureParser {
         let labeledDate = find(#"还款日[:|]*"# + datePattern,in:all)
         let near = String(all[(all.range(of:value)?.upperBound ?? all.endIndex)...].prefix(36))
         guard let date = find(datePattern,in:labeledDate ?? near) else { return nil }
-        let ymd = date.split { !$0.isNumber }.compactMap { Int($0) }
+        // OCR may use the Chinese numeral 一 as a dash. Character.isNumber also accepts it.
+        let ymd = date.split { !$0.isASCII || !$0.isNumber }.compactMap { Int($0) }
         let c = Calendar.current
         guard ymd.count == 3, let due = c.date(from:DateComponents(year:ymd[0],month:ymd[1],day:ymd[2])),
               [c.component(.year,from:due),c.component(.month,from:due),c.component(.day,from:due)] == ymd else { return nil }

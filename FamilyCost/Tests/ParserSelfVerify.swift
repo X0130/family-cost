@@ -231,13 +231,21 @@ struct ParserSelfVerify {
               payments[2].bill.paymentMethod == "余额宝" else { fatalError("payment feed grouping") }
         let loan = capture(["我的贷款","最近应还（元）O最近还款日","1，234·562029.02.21","未还本金总计：99，999·00",
                             "场景消费贷","最近应还(元):1,234.56最近还款日:2029一02一21"])
-        guard case let .loan(plan) = CaptureParser.parse(loan), plan.cents == 123456,
-              plan.principal == 9999900, Calendar.current.component(.day,from:plan.due) == 21,
-              case .unreadable = CaptureParser.parse(capture(["我的贷款","未还本金 99,999.00","最近还款日 2029-02-21"])),
-              case .unreadable = CaptureParser.parse(capture(["我的贷款","最近应还(元):121.00","最近还款日 2029-02-30"])),
-              case .unreadable = CaptureParser.parse(capture(["支付消息","测试","10:30","付款失败","¥22.00","红包10元"])),
-              case .unreadable = CaptureParser.parse(capture(["支付消息","商店","10:30","付款成功","你有最高10元红包待领取"])) else {
-            fatalError("unsafe screenshot draft")
+        guard case let .loan(plan) = CaptureParser.parse(loan) else { fatalError("combined loan rows") }
+        precondition(plan.cents == 123456, "next payment")
+        precondition(plan.principal == 9999900, "reference balance")
+        precondition(Calendar.current.component(.day,from:plan.due) == 21, "OCR date separators")
+        let dateOnly = capture(["最近应还(元):1,234.56最近还款日:2029一02一21"])
+        guard case .loan = CaptureParser.parse(dateOnly) else { fatalError("Chinese dash separator") }
+        let topOnly = capture(["最近应还（元）O最近还款日","1，234·562029.02.21","未还本金总计：99，999·00"])
+        guard case .loan = CaptureParser.parse(topOnly) else { fatalError("side by side amount and date") }
+        for (index, invalid) in [
+            ["我的贷款","未还本金 99,999.00","最近还款日 2029-02-21"],
+            ["我的贷款","最近应还(元):121.00","最近还款日 2029-02-30"],
+            ["支付消息","测试","10:30","付款失败","¥22.00","红包10元"],
+            ["支付消息","商店","10:30","付款成功","你有最高10元红包待领取"]
+        ].enumerated() {
+            guard case .unreadable = CaptureParser.parse(capture(invalid)) else { fatalError("unsafe draft \(index)") }
         }
         for action in ["转入成功","转出成功","转账成功"] {
             let single = capture(["支付宝小荷包",action,"¥3.50","付款方式 余额宝"])
