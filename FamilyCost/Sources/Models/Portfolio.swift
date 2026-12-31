@@ -38,6 +38,34 @@ struct Holding: Identifiable, Codable, Equatable {
     var basis = ""
     var manual = ""
     var movements: [PositionChange]?
+    var latestMovement: PositionChange? {
+        movements?.filter { $0.kind == kind }.max { $0.time < $1.time }
+    }
+    func usableMark(_ stored:DayMark?) -> DayMark? {
+        guard let stored, let event = latestMovement else { return stored }
+        let changed = Date(timeIntervalSince1970:TimeInterval(event.time))
+        if stored.anchor >= changed || (stored.appliedMovement == event.time && stored.observed >= changed) {
+            return stored
+        }
+        // Keep gains legitimately earned on the old quantity while the first
+        // post-adjustment tick is pending. Never carry a pre-purchase baseline.
+        guard stored.observed < changed, MarketMath.number(event.before) == stored.units else { return nil }
+        return stored
+    }
+
+    func updatedMark(_ stored:DayMark?,price:Decimal,quantity:Decimal,at date:Date,historical:DayMark?) -> DayMark? {
+        let movement = latestMovement
+        if let movement, date.timeIntervalSince1970 < TimeInterval(movement.time) { return nil }
+        var mark = usableMark(stored) ?? DayMark(price:price,units:quantity,at:date)
+        guard date >= mark.observed else { return nil }
+        mark.record(price:price,units:quantity,at:date)
+        if mark.anchor == mark.observed, mark.change == 0, let historical, historical.observed == date,
+           historical.anchor.timeIntervalSince1970 >= TimeInterval(movement?.time ?? 0) {
+            mark = historical
+        }
+        mark.appliedMovement = movement?.time
+        return mark
+    }
     func value(_ prices: PriceBook) -> Int? {
         guard let quantity = MarketMath.number(units), let price = kind == .other ? MarketMath.number(manual) : prices.price(kind) else { return nil }
         return MarketMath.cents(quantity * price)
@@ -55,6 +83,7 @@ struct Holding: Identifiable, Codable, Equatable {
 struct MarketTick: Codable {
     enum Feed: String, Codable {
         case coinGecko = "CoinGecko", coinbase = "Coinbase", coinPaprika = "CoinPaprika"
+        case coinLore = "CoinLore", coinLoreHistory = "CoinLore 历史"
     }
     let symbol: String
     let currency: String
@@ -88,6 +117,21 @@ struct ReferenceFX: Codable {
 struct PriceBook: Codable {
     var ticks = [String:MarketTick]()
     var fx: ReferenceFX?
+    // Optional for pre-existing caches. Points are in USD and contain no account data.
+    var intraday: [String:[PricePoint]]?
+
+    func reference(_ item:Holding,now:Date = Date(),calendar:Calendar = .current) -> PricePoint? {
+        let key = item.kind.rawValue
+        guard item.kind.coinID != nil, let tick = ticks[key], tick.valid(for:item.kind,now:now),
+              calendar.isDate(tick.updatedAt,inSameDayAs:now), tick.updatedAt <= now else { return nil }
+        let start = calendar.startOfDay(for:now)
+        // Don't attribute changes before adding this position or adjusting its size.
+        let changed = item.latestMovement?.time ?? 0
+        let earliest = max(start,Date(timeIntervalSince1970:TimeInterval(changed)))
+        return intraday?[key]?.first {
+            $0.date >= earliest && $0.date < tick.updatedAt && $0.price > 0 && $0.price < 1_000_000_000
+        }
+    }
     @discardableResult
     mutating func merge(_ tick: MarketTick?, for kind: InvestmentKind, now: Date = Date()) -> Bool {
         guard let tick, tick.valid(for:kind,now:now) else { return false }
@@ -189,6 +233,7 @@ struct PortfolioCurrency {
         // Manual assets are recorded in yuan. All market instruments are quoted in USD.
         if kind != .other {
             guard let tick = book.ticks[kind.rawValue], tick.valid(for:kind,now:now) else { return "暂无报价" }
+            if tick.feed == .coinLoreHistory { return "延迟报价" }
             if initial || failed.contains(kind.rawValue) { return "上次缓存" }
             if now.timeIntervalSince(tick.updatedAt) > MarketFeed.freshFor { return "延迟报价" }
         }
@@ -199,6 +244,23 @@ struct PortfolioCurrency {
         guard usd else { return amount }
         guard let fx = book.fx, fx.valid else { return nil }
         return amount / fx.rate
+    }
+    // With no FX, never treat a saved CNY mark as dollars. A USD pair can
+    // still be measured directly without changing the ledger's CNY history.
+    var nativeUSD: Bool { usd && book.fx?.valid != true }
+    func dailyMark(_ row:LedgerHolding,stored:DayMark?,now:Date = Date()) -> DayMark? {
+        if !nativeUSD, let local = row.item.usableMark(stored), local.result(on:now) != nil { return local }
+        guard let base = book.reference(row.item,now:now),
+              let quote = book.ticks[row.item.kind.rawValue],
+              let units = MarketMath.number(row.item.units) else { return nil }
+        let multiplier:Decimal
+        if nativeUSD { multiplier = 1 }
+        else if let fx = book.fx, fx.valid { multiplier = fx.rate }
+        else { return nil }
+        var mark = DayMark(price:base.price * multiplier,units:units,at:base.date)
+        mark.record(price:quote.price * multiplier,units:units,at:quote.updatedAt)
+        mark.historicalBase = true
+        return mark.result(on:now) == nil ? nil : mark
     }
     func price(_ kind:InvestmentKind) -> Decimal? {
         guard usd else { return book.price(kind) }
@@ -262,10 +324,13 @@ struct PortfolioGain {
         guard !marks.isEmpty else { return nil }
         count = marks.count
         change = marks.reduce(Decimal(0)) { $0 + $1.change }
-        guard let converted = currency.fromYuan(change < 0 ? -change : change),
+        let magnitude = change < 0 ? -change : change
+        guard let converted = currency.nativeUSD ? magnitude : currency.fromYuan(magnitude),
               let cents = MarketMath.cents(converted) else { return nil }
-        if cents == 0, change != 0 {
-            amount = (change > 0 ? "涨 <" : "跌 <") + currency.symbol + "0.01"
+        if converted > 0, converted < Decimal(1)/1_000_000 {
+            amount = (change > 0 ? "涨 <" : "跌 <") + currency.symbol + "0.000001"
+        } else if converted > 0, converted < Decimal(1)/100 {
+            amount = (change > 0 ? "+" : "-") + currency.symbol + converted.formatted(.number.precision(.fractionLength(2...6)))
         } else {
             amount = currency.display(change < 0 ? -cents : cents,signed:true)
         }
@@ -273,7 +338,10 @@ struct PortfolioGain {
         let base = capital.reduce(Decimal(0),+)
         if capital.count == count, capital.allSatisfy({ $0 > 0 }), base > 0 {
             let rate = NSDecimalNumber(decimal:change * 100 / base).doubleValue
-            percent = rate.isFinite && (rate == 0 || abs(rate) >= 0.005) ? String(format:"%+.2f%%",rate) : ""
+            if rate == 0 { percent = "0.00%" }
+            else if rate.isFinite, abs(rate) >= 0.005 { percent = String(format:"%+.2f%%",rate) }
+            else if rate.isFinite, abs(rate) >= 0.00005 { percent = String(format:"%+.4f%%",rate) }
+            else { percent = "" }
         } else { percent = "" }
     }
 }
@@ -295,7 +363,7 @@ struct PortfolioSummary {
         var comparable = [DayMark]()
         let amounts = rows.map { row -> Int? in
             guard let value = currency.value(row.item) else { return nil }
-            if let mark = marks[row.markKey], mark.result(on:now) != nil {
+            if let mark = currency.dailyMark(row,stored:marks[row.markKey],now:now) {
                 comparable.append(mark)
             }
             return value

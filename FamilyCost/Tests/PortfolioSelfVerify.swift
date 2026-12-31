@@ -39,6 +39,7 @@ struct PortfolioSelfVerify {
         }
         precondition(book.total(rows) == 5332158)
         verifyCoverage(rows,book:book)
+        try await verifyDailyReference()
         try await verifyProgressiveRefresh()
         let usd = PortfolioCurrency(usd:true,book:book)
         precondition(usd.value(rows[0]) == 617284)
@@ -119,9 +120,113 @@ struct PortfolioSelfVerify {
         tiny.record(price:1,units:tiny.units,at:later)
         precondition(PortfolioGain([tiny],currency:cny)?.amount == "¥0.00")
         tiny.record(price:Decimal(99)/100,units:tiny.units,at:later.addingTimeInterval(60))
-        precondition(PortfolioGain([tiny],currency:cny)?.amount == "跌 <¥0.01")
+        precondition(PortfolioGain([tiny],currency:cny)?.amount == "-¥0.0001")
         precondition(cny.unitPrice(Decimal(12)/100000) != nil)
         print("PASS: partial prices and daily returns, subset rate, first tick, sub-cent, missing FX and recovery")
+    }
+
+    static func verifyDailyReference() async throws {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let live = Date().addingTimeInterval(-15)
+        let stamp = ISO8601DateFormatter().string(from:live)
+        let prices = """
+        {"data":{
+         "tether":{"id":"518","symbol":"USDT","nameid":"tether","prices":{"USD":"0.9999"}},
+         "opengradient":{"id":"182971","symbol":"OPG","nameid":"opengradient","prices":{"USD":"0.141"}},
+         "bitcoin":{"id":"90","symbol":"BTC","nameid":"bitcoin","prices":{"USD":"12345.123456789"}},
+         "ethereum":{"id":"80","symbol":"ETH","nameid":"ethereum","prices":{"USD":null}},
+         "binance-coin":{"id":"999","symbol":"BNB","nameid":"binance-coin","prices":{"USD":"101"}}},
+         "meta":{"synced_at":"\(stamp)","vs":["USD"]}}
+        """
+        let quotes = try decoder.decode(MarketFeed.LorePrices.self,from:Data(prices.utf8))
+        precondition(quotes.tick(.ethereum) == nil && quotes.tick(.bnb) == nil)
+        precondition(quotes.tick(.bitcoin)?.price == Decimal(string:"12345.123456789"))
+        precondition(quotes.tick(.opg)?.feed == .coinLore && quotes.tick(.usdt)?.price == Decimal(string:"0.9999"))
+        let result = await MarketFeed.refresh(PriceBook(),needsFX:false,batch:{ nil },direct:{ quotes },
+            history:{ nil },primary:{ _ in nil },alternate:{ _ in nil })
+        precondition(result.errors == Set(["XAU","BNB","ETH"]) && result.book.ticks["OPG"]?.price == Decimal(string:"0.141"))
+
+        let midnight = Calendar.current.startOfDay(for:Date(timeIntervalSince1970:1700000000))
+        let now = midnight.addingTimeInterval(10 * 3600)
+        let start = Int(now.timeIntervalSince1970) - 86400
+        let tether = Array(repeating:"1",count:48).joined(separator:",")
+        let opg = Array(repeating:"0.14",count:48).joined(separator:",")
+        let raw = """
+        {"start_at":\(start),"interval_seconds":1800,"currency":"usd","period":"24h",
+          "data":{"tether":{"id":"518","prices":[\(tether)]},
+                  "opengradient":{"id":"182971","prices":[\(opg)]},
+                  "bitcoin":{"id":"unrelated","prices":[\(tether)]}}}
+        """
+        let chart = try decoder.decode(MarketFeed.LoreHistory.self,from:Data(raw.utf8))
+        precondition(chart.points(.bitcoin,now:now).isEmpty)
+        precondition(chart.points(.usdt,now:now.addingTimeInterval(86400)).isEmpty)
+        var book = PriceBook(fx:ReferenceFX(date:"2023-11-14",base:"USD",quote:"CNY",rate:7))
+        for kind in [InvestmentKind.usdt,.opg] {
+            let tick = MarketTick(symbol:kind.rawValue,currency:"USD",price:quotes.tick(kind)!.price,
+                                  updatedAt:now,feed:.coinLore)
+            precondition(book.merge(tick,for:kind,now:now))
+        }
+        let rows = [LedgerHolding(item:Holding(kind:.usdt,units:"10"),shared:true),
+                    LedgerHolding(item:Holding(kind:.opg,units:"0.1"),shared:false)]
+        let first = DayMark(price:7,units:10,at:now)
+        let stored = [rows[0].markKey:first]
+        func summary(_ usd:Bool) -> PortfolioSummary {
+            PortfolioSummary(rows:rows,incomplete:false,currency:PortfolioCurrency(usd:usd,book:book),marks:stored,now:now)
+        }
+        precondition(summary(true).gain == nil)
+        book.intraday = ["USDT":chart.points(.usdt,now:now),"OPG":chart.points(.opg,now:now)]
+        let usd = PortfolioCurrency(usd:true,book:book)
+        let cny = PortfolioCurrency(usd:false,book:book)
+        let usdtMark = usd.dailyMark(rows[0],stored:first,now:now)!
+        let opgMark = usd.dailyMark(rows[1],stored:nil,now:now)!
+        precondition(usdtMark.historicalBase == true && usdtMark.anchor == midnight)
+        precondition(PortfolioGain([usdtMark],currency:usd)?.amount == "-$0.001")
+        precondition(PortfolioGain([opgMark],currency:usd)?.amount == "+$0.0001")
+        precondition(summary(true).gain?.amount == "-$0.0009" && summary(false).gain?.amount == "-¥0.0063")
+        precondition(!summary(true).partialGain && summary(true).gain?.count == 2)
+        precondition(usd.display(summary(true).value!) == "$10.01" && cny.display(summary(false).value!) == "¥70.09")
+        precondition(book.total(rows.map(\.item)) == summary(false).value)
+        var moved = rows[1].item
+        func movement(_ date:Date) -> PositionChange {
+            PositionChange(time:Int64(date.timeIntervalSince1970),before:"0.05",after:"0.1",kind:.opg)
+        }
+        moved.movements = [movement(midnight.addingTimeInterval(70))]
+        precondition(book.reference(moved,now:now)?.date == midnight.addingTimeInterval(1800))
+        moved.movements = [movement(now.addingTimeInterval(-5))]
+        precondition(book.reference(moved,now:now) == nil)
+        precondition(moved.updatedMark(nil,price:1,quantity:1,at:now.addingTimeInterval(-45),historical:nil) == nil)
+        let adjusted = moved.updatedMark(nil,price:1,quantity:1,at:now,historical:opgMark)
+        precondition(adjusted?.result(on:now) == nil)
+        var bought = Holding(kind:.opg,units:"2")
+        let purchase = now.addingTimeInterval(900)
+        bought.movements = [PositionChange(time:Int64(purchase.timeIntervalSince1970),before:"",after:"2",kind:.opg)]
+        let cached = DayMark(price:50,units:2,at:now)
+        precondition(bought.updatedMark(nil,price:50,quantity:2,at:now,historical:nil) == nil)
+        let post = now.addingTimeInterval(1200)
+        let clean = bought.updatedMark(cached,price:60,quantity:2,at:post,historical:nil)
+        precondition(clean?.anchor == post && clean?.result(on:post) == nil)
+        var invalid = cached
+        invalid.record(price:60,units:2,at:post)
+        precondition(bought.usableMark(invalid) == nil)
+        let next = post.addingTimeInterval(60)
+        let earned = bought.updatedMark(clean,price:61,quantity:2,at:next,historical:nil)
+        precondition(earned?.result(on:next) == 200)
+        bought.units = "3"
+        bought.movements?.insert(PositionChange(time:Int64(next.timeIntervalSince1970)+10,before:"2",after:"3",kind:.opg),at:0)
+        precondition(bought.updatedMark(earned,price:61,quantity:3,at:next,historical:nil) == nil)
+        let scaled = bought.updatedMark(earned,price:62,quantity:3,at:next.addingTimeInterval(30),historical:nil)
+        precondition(bought.usableMark(scaled)?.result(on:next) == 400 && scaled?.units == 3)
+        print("PASS: pre-purchase and pre-adjustment cache rejection, old quantity gains retained")
+        precondition(book.reference(rows[0].item,now:now.addingTimeInterval(86400)) == nil)
+        var actual = DayMark(price:6,units:10,at:midnight.addingTimeInterval(-900))
+        actual.record(price:7,units:10,at:now)
+        precondition(usd.dailyMark(rows[0],stored:actual,now:now) == actual)
+        let roundTrip = try JSONDecoder().decode(PriceBook.self,from:JSONEncoder().encode(book))
+        precondition(roundTrip.reference(rows[0].item,now:now)?.date == midnight)
+        book.fx = nil
+        precondition(summary(true).gain?.amount == "-$0.0009" && summary(false).gain == nil)
+        print("PASS: CoinLore USD identity, USDT and OPG first-tick earnings, intraday changes, CNY isolation and FX outage")
     }
 
     private actor Updates {
@@ -140,7 +245,7 @@ struct PortfolioSelfVerify {
         book.ticks["USDT"] = batch["tether"]?.tick(for:.usdt)
         book.ticks["BNB"] = MarketTick(symbol:"BNB",currency:"USD",price:420,updatedAt:date)
         let log = Updates()
-        let result = await MarketFeed.refresh(book,needsFX:false,batch:{ batch },primary:{ kind in
+        let result = await MarketFeed.refresh(book,needsFX:false,batch:{ batch },direct:{ nil },history:{ nil },primary:{ kind in
             guard kind == .ethereum || kind == .usdt else { return nil }
             return MarketTick(symbol:kind.rawValue,currency:"USD",price:kind == .usdt ? 1 : 2000,
                               updatedAt:date.addingTimeInterval(15))

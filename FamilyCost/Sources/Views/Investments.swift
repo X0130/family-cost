@@ -2,16 +2,21 @@ import SwiftUI
 
 struct QuoteSample: Equatable {
     let key: String
+    let item: Holding
     let price: Decimal
     let units: Decimal
     let time: Date?
+    let historical: DayMark?
     static func capture(_ rows:[LedgerHolding],book:PriceBook,active:Bool) -> [QuoteSample] {
         guard active else { return [] }
+        let currency = PortfolioCurrency(usd:false,book:book)
+        let now = Date()
         return rows.compactMap { row in
             let item = row.item
             guard let amount = MarketMath.number(item.units),
                   let value = item.kind == .other ? MarketMath.number(item.manual) : book.price(item.kind) else { return nil }
-            return QuoteSample(key:row.markKey,price:value,units:amount,time:book.ticks[item.kind.rawValue]?.updatedAt)
+            return QuoteSample(key:row.markKey,item:item,price:value,units:amount,time:book.ticks[item.kind.rawValue]?.updatedAt,
+                               historical:currency.dailyMark(row,stored:nil,now:now))
         }
     }
 }
@@ -42,8 +47,8 @@ final class WalletQuotes: ObservableObject {
         for sample in QuoteSample.capture(rows,book:book,active:true) {
             let date = sample.time ?? now
             guard date <= now.addingTimeInterval(60), Calendar.current.isDate(date,inSameDayAs:now) else { continue }
-            var mark = next[sample.key] ?? DayMark(price:sample.price,units:sample.units,at:date)
-            mark.record(price:sample.price,units:sample.units,at:date)
+            guard let mark = sample.item.updatedMark(next[sample.key],price:sample.price,quantity:sample.units,
+                                                    at:date,historical:sample.historical) else { continue }
             next[sample.key] = mark
             gains[sample.key,default:YieldHistory()].append(mark)
             let point = PricePoint(date:date,price:sample.price)
@@ -67,7 +72,7 @@ final class WalletQuotes: ObservableObject {
     }
 
     func today(_ row:LedgerHolding,currency:PortfolioCurrency) -> PortfolioGain? {
-        guard let mark = marks[row.markKey], mark.result(on:Date()) != nil else { return nil }
+        guard let mark = currency.dailyMark(row,stored:marks[row.markKey]) else { return nil }
         return PortfolioGain([mark],currency:currency)
     }
     @Published private(set) var busy = false
@@ -182,8 +187,10 @@ struct InvestmentLink: View {
     @Binding var showing: Bool
     @ObservedObject var quotes: WalletQuotes
     @AppStorage("fc_hide_amounts") private var hidden = false
+    @AppStorage("portfolio.display.usd") private var usd = false
     var body: some View {
-        let result = quotes.summary(portfolio)
+        let result = quotes.summary(portfolio,usd:usd)
+        let currency = PortfolioCurrency(usd:usd,book:quotes.book)
         Button { showing = true } label: {
             HStack(spacing:10) {
                 Image(systemName:"chart.line.uptrend.xyaxis").foregroundStyle(LedgerPalette.apricot).accessibilityHidden(true)
@@ -191,14 +198,15 @@ struct InvestmentLink: View {
                     if !hidden, result.count > 0 || result.incomplete {
                         VStack(alignment:.trailing,spacing:3) {
                             if let amount = result.value {
-                                Text(MoneyFormat.yuan(fromCents:amount)).fontWeight(.medium).foregroundStyle(.primary)
+                                Text(currency.display(amount)).fontWeight(.medium).foregroundStyle(.primary)
                                 if let gain = result.gain {
                                     HStack(spacing:4) {
                                         Text(result.partialGain ? "今日（部分）" : "今日").foregroundStyle(.secondary)
                                         Text(gain.amount).foregroundStyle(LedgerPalette.market(gain.change))
                                     }.font(.caption)
                                 } else {
-                                    Text("今日盈亏待更新").font(.caption).foregroundStyle(.secondary)
+                                    Text(currency.nativeUSD && portfolio.items.contains(where:{ $0.kind.coinID != nil })
+                                         ? "等待可比美元报价" : "今日盈亏待更新").font(.caption).foregroundStyle(.secondary)
                                 }
                             } else {
                                 Text("待估值").foregroundStyle(.secondary)
@@ -213,7 +221,7 @@ struct InvestmentLink: View {
                                 Text("部分持仓读取失败").font(.caption).foregroundStyle(.secondary)
                             } else if result.partialValue {
                                 Text("\(result.totals.count)/\(result.count) 笔已估值").font(.caption).foregroundStyle(.secondary)
-                            } else if let note = quotes.quoteNote(portfolio,usd:false) {
+                            } else if let note = quotes.quoteNote(portfolio,usd:usd) {
                                 Text(note).font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -291,6 +299,8 @@ struct InvestmentPage: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Link("Data provided by CoinGecko",destination:URL(string:"https://www.coingecko.com/en/api")!)
                         .font(.caption)
+                    Link("美元行情与日内参考价由 CoinLore 提供",destination:URL(string:"https://www.coinlore.com/")!)
+                        .font(.caption)
                 }
                 if !hidden {
                     DisclosureGroup("到价提醒") {
@@ -299,17 +309,19 @@ struct InvestmentPage: View {
                     }
                 }
                 DisclosureGroup("盈亏与估值说明") {
-                    Text("今日盈亏按本机记录的人民币单价估算，起点为昨日最后一次报价，缺失时用今日首次报价。调整数量本身不产生收益，此后按新数量计算。仅统计有可比报价的当前持仓，不含已卖出收益。盈亏率为今日估算盈亏除以期初市值与日内增持估值之和。")
+                    Text("今日盈亏优先沿用本机的昨日末次报价或今日首次报价。只有一个报价时，数字货币可用本地当天零点起的首个历史价估算。当天新增或调整过数量的持仓，补算从变动后的首个历史价开始。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Text("调整数量本身不产生收益。仅统计有可比报价的当前持仓，不含已卖出收益。盈亏率为今日估算盈亏除以期初市值与日内增持估值之和。")
                         .font(.footnote).foregroundStyle(.secondary)
                     if !hidden {
                         ForEach(portfolio.rows) { row in
-                            if let mark = quotes.marks[row.markKey], Calendar.current.isDateInToday(mark.observed) {
-                                LabeledContent(row.item.title + " · 盈亏起点",value:mark.anchor.formatted(.dateTime.month().day().hour().minute()))
+                            if let mark = currency.dailyMark(row,stored:quotes.marks[row.markKey]) {
+                                LabeledContent(row.item.title + (mark.historicalBase == true ? " · 历史参考价" : " · 盈亏起点"),value:mark.anchor.formatted(.dateTime.month().day().hour().minute()))
                                     .font(.footnote)
                             }
                         }
                     }
-                    Text(visibility + "美元模式下，数字货币和黄金使用美元报价，人民币盈亏和手动估值按当前参考汇率换算。净资产和到价提醒仍以人民币计算。")
+                    Text(visibility + "美元模式下，数字货币和黄金使用美元报价，人民币盈亏和手动估值按当前参考汇率换算。缺少汇率时，数字货币可用两次美元报价估算。净资产和到价提醒仍以人民币计算。")
                         .font(.footnote).foregroundStyle(.secondary)
                     if !hidden {
                         ForEach(portfolio.rows.filter { $0.item.kind == .other }) { row in
@@ -413,12 +425,14 @@ struct InvestmentPage: View {
                             LabeledContent(result.partialGain ? "今日盈亏 · " + coverage : "今日盈亏（估算）") {
                                 dailyGain(gain,compact:false)
                             }.font(.subheadline)
-                            if usd, let status = currency.fxStatus(failed:quotes.failed.contains("汇率")) {
+                            if currency.nativeUSD {
+                                Text("缺少汇率，按美元报价估算盈亏").font(.caption).foregroundStyle(.secondary)
+                            } else if usd, let status = currency.fxStatus(failed:quotes.failed.contains("汇率")) {
                                 Text("盈亏换算 · " + status).font(.caption).foregroundStyle(.secondary)
                             }
                         } else if result.value != nil {
-                            Text(usd && book.fx?.valid != true ? "今日盈亏待汇率更新" : "今日盈亏待下一次有效报价")
-                                .font(.footnote).foregroundStyle(.secondary)
+                            let waiting = snapshot.items.contains { $0.kind.coinID != nil } ? "等待可比美元报价" : "今日盈亏待汇率更新"
+                            Text(currency.nativeUSD ? waiting : "今日盈亏待下一次有效报价").font(.footnote).foregroundStyle(.secondary)
                         }
                         if !result.partialValue, let value = book.total(snapshot.items),value > 0 {
                             let assets = model.visibleAccounts.reduce(Double(value)) { $0 + max(0,Double($1.currentBalanceCents)) }
@@ -469,7 +483,7 @@ struct InvestmentPage: View {
     }
 
     private func pendingGain(_ row:LedgerHolding) -> String {
-        if usd, book.fx?.valid != true { return "盈亏待汇率更新" }
+        if currency.nativeUSD { return row.item.kind.coinID != nil ? "等待可比美元报价" : "盈亏待汇率更新" }
         if row.item.kind == .other { return "待更新单价" }
         if let tick = book.ticks[row.item.kind.rawValue], !Calendar.current.isDateInToday(tick.updatedAt) {
             return "等待今日报价"
@@ -498,7 +512,10 @@ struct InvestmentPage: View {
                                 Text(pendingGain(row)).font(.caption).foregroundStyle(.secondary)
                             }
                             if let status = quotes.quoteStatus(item.kind,usd:usd) {
-                                Label(status,systemImage:"clock").font(.caption).foregroundStyle(.secondary)
+                                HStack(spacing:4) {
+                                    Image(systemName:"clock").accessibilityHidden(true)
+                                    Text(status)
+                                }.font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }

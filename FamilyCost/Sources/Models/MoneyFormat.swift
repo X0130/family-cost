@@ -170,6 +170,9 @@ struct DayMark: Codable, Equatable {
     var anchor: Date
     var change: Decimal = 0
     var capital: Decimal?
+    var historicalBase: Bool?
+    // The adjustment already processed at a post-change quote, if any.
+    var appliedMovement: Int64?
 
     init(price: Decimal, units: Decimal, at date: Date) {
         self.price = price
@@ -188,6 +191,7 @@ struct DayMark: Codable, Equatable {
                 return
             }
             anchor = observed
+            historicalBase = nil
             capital = price * units
             change = 0
         }

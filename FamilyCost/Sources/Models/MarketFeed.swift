@@ -12,6 +12,60 @@ enum MarketFeed {
         InvestmentKind.coins.compactMap(\.coinID).joined(separator:"%2C") +
         "&vs_currencies=usd&include_last_updated_at=true"
 
+    // The same two public requests are used for every ledger. Check both the
+    // slug and numeric ID to avoid a similarly named token, particularly OPG.
+    static let loreIDs: [InvestmentKind:(slug:String,id:String)] = [
+        .bitcoin:("bitcoin","90"), .ethereum:("ethereum","80"), .bnb:("binance-coin","2710"),
+        .usdt:("tether","518"), .opg:("opengradient","182971")
+    ]
+    static let loreSlugs = InvestmentKind.coins.compactMap { loreIDs[$0]?.slug }.joined(separator:",")
+    static let loreURL = "https://api.coinlore.net/api/v2/price/?ids=" + loreSlugs + "&vs=usd"
+    static let historyURL = "https://api.coinlore.net/api/v2/sparklines/?ids=" + loreSlugs + "&period=24h"
+
+    // A broken entry in either response must not invalidate the other symbols.
+    struct Entry<T:Decodable>: Decodable {
+        let value:T?
+        init(from decoder:Decoder) throws { value = try? T(from:decoder) }
+    }
+    struct LorePrices: Decodable {
+        struct Metadata: Decodable { let synced_at:Date }
+        struct Quote: Decodable {
+            let nameid, id, symbol: String
+            let prices: [String:String]
+        }
+        let meta: Metadata
+        let data: [String:Entry<Quote>]
+        func tick(_ kind:InvestmentKind) -> MarketTick? {
+            guard let coin = loreIDs[kind], let item = data[coin.slug]?.value,
+                  item.nameid == coin.slug, item.id == coin.id, item.symbol == kind.rawValue,
+                  let raw = item.prices["USD"],
+                  raw.range(of:#"^[0-9]{1,10}(\.[0-9]{1,20})?$"#,options:.regularExpression) != nil,
+                  let price = Decimal(string:raw,locale:Locale(identifier:"en_US_POSIX")) else { return nil }
+            return MarketTick(symbol:kind.rawValue,currency:"USD",price:price,updatedAt:meta.synced_at,feed:.coinLore)
+        }
+    }
+    struct LoreHistory: Decodable {
+        struct Curve: Decodable {
+            let id: String
+            let prices: [Decimal?]
+        }
+        let period, currency: String
+        let start_at, interval_seconds: Int
+        let data: [String:Entry<Curve>]
+        func points(_ kind:InvestmentKind,now:Date) -> [PricePoint] {
+            guard period == "24h", currency.lowercased() == "usd", interval_seconds == 1800,
+                  let coin = loreIDs[kind], let item = data[coin.slug]?.value,
+                  item.id == coin.id, item.prices.count == 48 else { return [] }
+            let start = Date(timeIntervalSince1970:TimeInterval(start_at))
+            guard start <= now, now.timeIntervalSince(start) < 26*3600 else { return [] }
+            return item.prices.enumerated().compactMap { index,price in
+                let time = start.addingTimeInterval(TimeInterval(index*interval_seconds))
+                guard time <= now, let price, price > 0, price < 1_000_000_000 else { return nil }
+                return PricePoint(date:time,price:price)
+            }
+        }
+    }
+
     struct CoinPrice: Decodable {
         private struct Quote: Decodable {
             let usd: Decimal
@@ -112,6 +166,8 @@ enum MarketFeed {
 
     private enum Response {
         case coins([String:CoinPrice]?)
+        case lore(LorePrices?)
+        case history(LoreHistory?)
         case instrument(InvestmentKind,MarketTick?)
         case fx(ReferenceFX?)
     }
@@ -120,6 +176,14 @@ enum MarketFeed {
     static func refresh(_ current: PriceBook, needsFX: Bool,
                         batch: @escaping @Sendable () async -> [String:CoinPrice]? = {
                             try? await PriceBook.fetch(cryptoURL,as:[String:CoinPrice].self,timeout:4)
+                        },
+                        direct: @escaping @Sendable () async -> LorePrices? = {
+                            try? await PriceBook.fetch(loreURL,as:LorePrices.self,timeout:5)
+                        },
+                        history: @escaping @Sendable () async -> LoreHistory? = {
+                            // Space the two calls, and reuse the series between half-hour buckets.
+                            do { try await Task.sleep(for:.milliseconds(1100)) } catch { return nil }
+                            return try? await PriceBook.fetch(historyURL,as:LoreHistory.self,timeout:5)
                         },
                         primary: @escaping @Sendable (InvestmentKind) async -> MarketTick? = { await individual($0) },
                         alternate: @escaping @Sendable (InvestmentKind) async -> MarketTick? = { await paprika($0) },
@@ -130,11 +194,38 @@ enum MarketFeed {
         var received = Set<String>()
         await withTaskGroup(of:Response.self) { group in
             group.addTask { .coins(await batch()) }
+            group.addTask { .lore(await direct()) }
+            if InvestmentKind.coins.contains(where:{ kind in
+                guard let last = current.intraday?[kind.rawValue]?.last else { return true }
+                return Date().timeIntervalSince(last.date) >= 3600
+            }) {
+                group.addTask { .history(await history()) }
+            }
             group.addTask { .instrument(.gold,await primary(.gold)) }
             if needsFX { group.addTask { .fx(await rates(ifNeeded:true)) } }
             for await response in group {
                 guard !Task.isCancelled else { return }
                 switch response {
+                case .lore(let prices):
+                    guard let prices else { continue }
+                    for kind in InvestmentKind.coins where fresh.merge(prices.tick(kind),for:kind) {
+                        received.insert(kind.rawValue)
+                    }
+                case .history(let chart):
+                    guard let chart else { continue }
+                    let now = Date()
+                    var series = fresh.intraday ?? [:]
+                    for kind in InvestmentKind.coins {
+                        let points = chart.points(kind,now:now)
+                        guard let last = points.last, last.date >= (series[kind.rawValue]?.last?.date ?? .distantPast) else { continue }
+                        series[kind.rawValue] = points
+                        // A historical sample can fill a gap but is never a live response.
+                        if last.date > (fresh.ticks[kind.rawValue]?.updatedAt ?? .distantPast) {
+                            fresh.merge(MarketTick(symbol:kind.rawValue,currency:"USD",price:last.price,
+                                                   updatedAt:last.date,feed:.coinLoreHistory),for:kind,now:now)
+                        }
+                    }
+                    fresh.intraday = series
                 case .coins(let result):
                     for kind in InvestmentKind.coins {
                         let tick = kind.coinID.flatMap { result?[$0]?.tick(for:kind) }
@@ -145,6 +236,9 @@ enum MarketFeed {
                             if tick.updatedAt > last, Date().timeIntervalSince(tick.updatedAt) <= freshFor { continue }
                         }
                         let cached = fresh.ticks[kind.rawValue]
+                        if received.contains(kind.rawValue), let cached,
+                           cached.updatedAt > (current.ticks[kind.rawValue]?.updatedAt ?? .distantPast),
+                           Date().timeIntervalSince(cached.updatedAt) <= freshFor { continue }
                         group.addTask {
                             let quote = await fallback(kind,cached:cached,primary:primary,alternate:alternate)
                             return .instrument(kind,quote)
