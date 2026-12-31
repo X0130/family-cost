@@ -330,6 +330,17 @@ enum CaptureParser {
         let cents: Int
         let due: Date
         let principal: Int?
+        var statedPeriods: Int? = nil
+
+        func periods(monthly: Int) -> Int? {
+            if let statedPeriods { return statedPeriods }
+            guard let principal, principal > 0, monthly > 0 else { return nil }
+            // Work in cents. Allow half a cent of rounding per payment.
+            let whole = principal / monthly
+            let remainder = principal % monthly
+            let result = whole + (remainder > whole / 2 ? 1 : 0)
+            return (1...600).contains(result) ? result : nil
+        }
     }
     enum Result {
         case payments([Payment], skipped: Int)
@@ -395,9 +406,18 @@ enum CaptureParser {
         let c = Calendar.current
         guard ymd.count == 3, let due = c.date(from:DateComponents(year:ymd[0],month:ymd[1],day:ymd[2])),
               [c.component(.year,from:due),c.component(.month,from:due),c.component(.day,from:due)] == ymd else { return nil }
-        let principal = find(#"未还本金(?:总计)?[¥:|]*"# + decimal,in:all).flatMap { cents($0) }
+        let principalPattern = #"(?:未还本金|剩余本金|本金余额)(?:总计)?[(元)¥:|]*"# + decimal + #"(?![0-9])"#
+        let balances = Set(rows.compactMap { find(principalPattern,in:$0).flatMap(cents) })
+        let counts = Set(rows.compactMap { row -> Int? in
+            guard let label = find(#"(?:剩余期数|剩余还款期数|剩余期次|还剩|剩余(?=[0-9]{1,3}期))[(期):|]*[0-9]{1,3}(?![0-9./])"#,in:row),
+                  let n = Int(label.filter { $0.isASCII && $0.isNumber }), (1...600).contains(n) else { return nil }
+            return n
+        })
+        // Avoid mixing a product's payment with a portfolio total or a different loan.
+        let ambiguous = balances.count > 1 || counts.count > 1
+        let principal = ambiguous ? nil : find(principalPattern,in:all).flatMap(cents)
         let name = ["车贷","房贷","场景消费贷","消费贷"].first(where:{ all.contains($0) }) ?? "贷款还款"
-        return Loan(name:name,cents:amount,due:due,principal:principal)
+        return Loan(name:name,cents:amount,due:due,principal:principal,statedPeriods:ambiguous ? nil : counts.first)
     }
 
     static func parse(_ lines:[OCRLine]) -> Result {

@@ -66,6 +66,7 @@ private struct AboutFamilyCost: View {
 struct AutomationGuideView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var viewModel: AppViewModel
+    @AppStorage("fc_alert_amount") private var familyThreshold = 1000
 
     @State private var includeSyncSettings = false
     @State private var showExporter: Bool = false
@@ -101,6 +102,14 @@ struct AutomationGuideView: View {
                 FamilyHeader()
                 LedgerAppearanceSection()
                 if viewModel.scope != .personal {
+                    let count = viewModel.pendingFamily(familyThreshold).count
+                    if count > 0 {
+                        Section {
+                            NavigationLink { FamilyActivity() } label: {
+                                Label("\(count) 笔大额支出待确认",systemImage:"checkmark.circle")
+                            }
+                        }
+                    }
                     familySettings
                 }
 
@@ -212,7 +221,7 @@ struct AutomationGuideView: View {
             viewModel.remoteConnected ? "已连接" : cloud && lastSync == 0 ? "等待首次同步" : "未连接"
         return Section {
             NavigationLink { CloudSyncSettingsView() } label: {
-                LabeledContent { Text(status).font(.subheadline) } label: {
+                LabeledContent { if retry { Text(status).font(.subheadline) } } label: {
                     Label("家庭同步", systemImage:viewModel.remoteConnected ? "icloud" : "icloud.slash")
                 }
             }

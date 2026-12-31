@@ -235,6 +235,18 @@ struct ParserSelfVerify {
         precondition(plan.cents == 123456, "next payment")
         precondition(plan.principal == 9999900, "reference balance")
         precondition(Calendar.current.component(.day,from:plan.due) == 21, "OCR date separators")
+        let sample = capture(["最近应还(元):1,000.00最近还款日:2029-02-21","未还本金:47,000.20"])
+        guard case let .loan(estimated) = CaptureParser.parse(sample) else { fatalError("period estimate") }
+        precondition(estimated.periods(monthly:100000) == 47)
+        precondition(estimated.periods(monthly:0) == nil)
+        precondition(estimated.periods(monthly:1) == nil)
+        precondition(estimated.periods(monthly:200000) == 24)
+        let explicit = capture(["最近应还(元):1,000.00最近还款日:2029-02-21","未还本金:47,000.20","剩余期数：50期"])
+        guard case let .loan(listed) = CaptureParser.parse(explicit) else { fatalError("stated periods") }
+        precondition(listed.periods(monthly:100000) == 50)
+        let original = capture(["最近应还(元):1,000.00最近还款日:2029-02-21","贷款总额:70,000.00"])
+        guard case let .loan(initial) = CaptureParser.parse(original) else { fatalError("original balance") }
+        precondition(initial.periods(monthly:100000) == nil)
         let dateOnly = capture(["最近应还(元):1,234.56最近还款日:2029一02一21"])
         guard case .loan = CaptureParser.parse(dateOnly) else { fatalError("Chinese dash separator") }
         let topOnly = capture(["最近应还（元）O最近还款日","1，234·562029.02.21","未还本金总计：99，999·00"])

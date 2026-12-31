@@ -14,6 +14,12 @@ struct EntrySelfVerify {
         var local = Calendar(identifier:.gregorian)
         local.timeZone = TimeZone(secondsFromGMT:28800)!
         let evening = local.date(from:DateComponents(year:2026,month:12,day:28,hour:23,minute:59))!
+        let window = ScheduleMath.matchWindow(around:evening,calendar:local)!
+        precondition(local.component(.day,from:window.start) == 25 && local.component(.day,from:window.end) == 1)
+        let anchor = ScheduleMath.startOfMonth(ScheduleMath.monthIndex(evening,calendar:local)+1,calendar:local)!
+        precondition(local.component(.year,from:anchor) == 2027 && local.component(.month,from:anchor) == 1)
+        let finalDue = ScheduleMath.lastDue(first:anchor,count:47,day:21,calendar:local)!
+        precondition(local.component(.month,from:finalDue) == 11 && local.component(.year,from:finalDue) == 2030)
         let morning = evening.addingTimeInterval(120)
         var widget = WidgetTotals(now:morning,calendar:local)
         precondition(widget.spent == 0 && widget.dailyNet == 0)

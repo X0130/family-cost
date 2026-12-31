@@ -32,11 +32,8 @@ struct ProfileButton: View {
     @AppStorage("fc_alert_amount") private var threshold = 1000
     private var hasPending: Bool {
         guard model.scope != .personal else { return false }
-        return (model.pendingUploads > 0 && model.remoteConfig.isConfigured) ||
-            model.transactions(for:.family).contains {
-                $0.type == .expense && $0.amountCents >= threshold*100 && $0.partnerAckBy.isEmpty &&
-                $0.paidByMemberId != DatabaseManager.shared.currentMemberId
-            }
+        return (model.pendingUploads > 0 && model.remoteConfig.syncMode.usesNAS && model.remoteConfig.isConfigured) ||
+            !model.pendingFamily(threshold).isEmpty
     }
     var body: some View {
         Button { open = true } label: {

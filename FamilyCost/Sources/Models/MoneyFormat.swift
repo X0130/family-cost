@@ -92,6 +92,18 @@ enum ReceiptTotals {
 }
 
 enum ScheduleMath {
+    static func matchWindow(around date:Date, calendar c:Calendar = .current) -> DateInterval? {
+        let midnight = c.startOfDay(for:date)
+        guard let start = c.date(byAdding:.day,value:-3,to:midnight),
+              let end = c.date(byAdding:.day,value:4,to:midnight) else { return nil }
+        return DateInterval(start:start,end:end)
+    }
+
+    static func startOfMonth(_ index:Int, calendar c:Calendar = .current) -> Date? {
+        guard (1...119999).contains(index) else { return nil }
+        return c.date(from:DateComponents(year:index / 12,month:index % 12 + 1,day:1))
+    }
+
     // Older clients re-encode shared plans without new fields. They preserve the ID.
     static func planID(base: String, first: Int, count: Int?, annualMonth: Int?) -> String {
         base + "_v7p\(first)-\(count ?? 0)" + (annualMonth.map { "_m\($0)" } ?? "")

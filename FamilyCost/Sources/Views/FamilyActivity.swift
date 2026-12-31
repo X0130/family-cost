@@ -16,7 +16,7 @@ struct FamilyActivity: View {
     @State private var message = ""
     @State private var detail: TransactionRecord?
     private var pending: [TransactionRecord] {
-        recent.filter { $0.type == .expense && $0.amountCents >= threshold*100 && $0.partnerAckBy.isEmpty && $0.paidByMemberId != DatabaseManager.shared.currentMemberId }
+        model.pendingFamily(threshold)
     }
     private func sum(_ list:[TransactionRecord]) -> Int { list.reduce(0) { $0 + $1.netCost } }
     private func money(_ value:Int) -> String { MoneyFormat.display(value,hidden:hidden) }

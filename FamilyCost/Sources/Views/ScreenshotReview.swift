@@ -14,6 +14,20 @@ private struct ScannedEntry: Identifiable {
     var source: String
     var target: String
     var selected: Bool
+    var userSelection: Bool?
+    var manualCategory = false
+    var duplicate = false
+    let pocketTransfer: Bool
+    let fromMethod: Bool
+
+    mutating func choose(_ value:Bool) {
+        userSelection = value
+        selected = value
+    }
+    mutating func rematch(_ accounts:[Account]) {
+        source = kind != .transfer || fromMethod ? Self.account(method,accounts) : ""
+        target = kind == .transfer && pocketTransfer ? Self.account(merchant,accounts) : ""
+    }
     var expanded = false
     var cents: Int { MoneyFormat.parse(amount) ?? 0 }
     var categoryType: TransactionType { kind == .refund ? .expense : kind }
@@ -29,12 +43,13 @@ private struct ScannedEntry: Identifiable {
         category = Self.suggested(bill.type, bill.merchant)
         let clock = item.clock?.split(separator:":").compactMap { Int($0) } ?? []
         date = clock.count == 2 ? Calendar.current.date(bySettingHour:clock[0],minute:clock[1],second:0,of:day) ?? day : day
-        source = Self.account(bill.paymentMethod, accounts)
-        target = bill.type == .transfer && bill.suggestedNote == "转入成功" && bill.merchant.contains(Account.pocketKeyword) ?
-            Self.account(bill.merchant,accounts) : ""
-        if bill.type == .transfer && bill.suggestedNote != "转入成功" { source = "" }
+        fromMethod = bill.suggestedNote == "转入成功"
+        pocketTransfer = bill.type == .transfer && fromMethod && bill.merchant.contains(Account.pocketKeyword)
+        source = ""
+        target = ""
         // Transfers never count as consumption and must be explicitly selected.
         selected = bill.type != .transfer
+        rematch(accounts)
     }
 
     static func account(_ method:String, _ accounts:[Account]) -> String {
@@ -75,7 +90,17 @@ private struct ScannedEntry: Identifiable {
 struct ScreenshotReview: View {
     @EnvironmentObject private var model: AppViewModel
     @AppStorage("fc_hide_amounts") private var hidden = false
-    let family: Bool
+    @State private var family: Bool
+    init(family:Bool,attachment:Binding<Data?>,fill:@escaping (String,String) -> Void,saved:@escaping () -> Void) {
+        _family = State(initialValue:family)
+        _attachment = attachment
+        self.fill = fill
+        self.saved = saved
+    }
+    @State private var conflict: CaptureConflict?
+    @State private var choices: [String:CaptureChoice] = [:]
+    @State private var batch: [TransactionRecord] = []
+    @State private var linkedOnly = false
     @Binding var attachment: Data?
     let fill: (String,String) -> Void
     let saved: () -> Void
@@ -110,6 +135,18 @@ struct ScreenshotReview: View {
         }
     }
     var body: some View {
+        content
+            .alert("是同一笔账单吗？",isPresented:Binding(get:{ conflict != nil },set:{ if !$0 { conflict = nil } }),presenting:conflict) { match in
+                Button(match.canFillAccount ? "关联并补齐付款账户" : "沿用原账单") { resolve(match,useExisting:true) }
+                Button("分别记账") { resolve(match,useExisting:false) }
+                Button("返回核对",role:.cancel) { choices = [:] }
+            } message: { match in
+                let old = match.existing
+                let date = old.occurredDate.formatted(date:.abbreviated,time:.shortened)
+                Text("已有「\(old.merchant)」\(date) · \(MoneyFormat.display(old.amountCents,hidden:hidden))\n截图「\(match.incoming.merchant)」· \(match.incoming.paymentLabel)\n沿用原单不会重复记账。")
+            }
+    }
+    private var content: some View {
         List {
             if hidden {
                 Text("金额已隐藏，显示金额后再识别。")
@@ -118,7 +155,8 @@ struct ScreenshotReview: View {
                     PhotosPicker(selection:$image,matching:.images) {
                         Label(hasDraft ? "换一张截图" : "从相册选取截图",systemImage:"text.viewfinder")
                             .frame(minHeight:44)
-                    }.disabled(busy || asking)
+                    }
+            .disabled(busy || asking)
                     if !hasDraft && !busy {
                         NavigationLink {
                             List { ScanPanel(photo:$attachment,fill:fill) }
@@ -132,8 +170,21 @@ struct ScreenshotReview: View {
                 } footer: {
                     if !hasDraft && !busy { Text("支持支付消息、账单和还款计划。原图只在本机识别。") }
                 }
-                if let loan { loanCard(loan) }
-                if !entries.isEmpty { paymentCards.disabled(asking) }
+                if model.scope == .all && !entries.isEmpty {
+                    Picker("记入账本",selection:$family) {
+                        Text("我的").tag(false)
+                        Text("家庭").tag(true)
+                    }.pickerStyle(.segmented)
+                    .onChange(of:family) { _, _ in
+                        let options = accounts
+                        for i in entries.indices { entries[i].rematch(options) }
+                        error = ""
+                        answer = "已按新账本重新匹配账户。"
+                        excludeDuplicates()
+                    }.disabled(asking || busy || written)
+                }
+                if let loan { loanCard(loan).disabled(busy) }
+                if !entries.isEmpty { paymentCards.disabled(asking || busy || written) }
             }
         }
         .navigationTitle(hasDraft ? "核对截图" : "截图识别")
@@ -143,6 +194,7 @@ struct ScreenshotReview: View {
         .safeAreaInset(edge:.bottom,spacing:0) {
             if !hidden && (hasDraft || !error.isEmpty) { footer }
         }
+        .onDisappear { recheck?.cancel() }
         .task(id:image) { if let item = image { await read(item) } }
         .sheet(isPresented:$askLedger) { AskLedger(initial:"") }
         .sheet(isPresented:$plan,onDismiss:{
@@ -155,9 +207,9 @@ struct ScreenshotReview: View {
             }
         }
         .confirmationDialog("让千问建议支出分类？",isPresented:$sendNames,titleVisibility:.visible) {
-            Button("发送已选商户和渠道") { asking = true }
+            Button("发送待分类商户和渠道") { asking = true }
         } message: {
-            Text("仅发送已勾选支出的商户名和支付渠道，经家庭服务器处理，可能消耗百炼额度。请先核对商户名。原图、金额、卡号和对话不会发送。")
+            Text("仅发送已勾选且未手动分类的支出商户名和支付渠道，经家庭服务器处理，可能消耗百炼额度。请先核对商户名。原图、金额、卡号和对话不会发送。")
         }
         .task(id:asking) { if asking { await classify() } }
     }
@@ -173,6 +225,9 @@ struct ScreenshotReview: View {
                 LabeledContent("未还本金",value:MoneyFormat.yuan(fromCents:balance)).foregroundStyle(.secondary)
             }
             if !terms.isEmpty { LabeledContent("剩余期数",value:terms + " 期") }
+            else if let n = item.periods(monthly:item.cents) {
+                LabeledContent("剩余期数",value:(item.statedPeriods == nil ? "约 " : "") + String(n) + " 期")
+            }
         } footer: {
             Text("仅预填固定支出计划，不记为已还款。未还本金不计入支出。")
         }
@@ -191,7 +246,7 @@ struct ScreenshotReview: View {
                     error = ""
                 }
         } footer: {
-            Text("日期默认今天，缺少时间时按当前时间预填。点开每笔可修改。")
+            if skipped == 0 && entries.count > 1 { Text("日期应用于整张截图，点开单笔可另改。") }
             if skipped > 0 { Text("跳过 \(skipped) 条失败或信息不完整的消息。") }
         }
         Section {
@@ -207,7 +262,7 @@ struct ScreenshotReview: View {
                 Text("未关联账户的账单只计收支，不调整账户余额。")
             }
         }
-        if RemoteAIClassifier.isEnabled && selection.contains(where:{$0.kind == .expense}) {
+        if RemoteAIClassifier.isEnabled && selection.contains(where:{$0.kind == .expense && !$0.manualCategory}) {
             Button { sendNames = true } label: {
                 Label(asking ? "正在分类…" : "请千问建议分类",systemImage:"sparkles")
             }
@@ -218,7 +273,7 @@ struct ScreenshotReview: View {
         return VStack(alignment:.leading,spacing:6) {
             HStack(spacing:8) {
                 Button {
-                    binding.wrappedValue.selected.toggle()
+                    binding.wrappedValue.choose(!row.selected)
                     if binding.wrappedValue.selected && row.needsAccounts { binding.wrappedValue.expanded = true }
                 } label: {
                     Image(systemName:row.selected ? "checkmark.circle.fill" : "circle")
@@ -235,25 +290,37 @@ struct ScreenshotReview: View {
                         }
                         let label = row.kind == .expense ? BillCategory.find(row.category).name : row.kind.displayName
                         let account = accounts.first(where:{$0.id == row.source})?.name ?? (row.method.isEmpty ? "未关联" : row.method + "（未关联）")
-                        Text(row.date.formatted(date:.omitted,time:.shortened) + " · " + label + " · " + account)
+                        Text(row.date.formatted(date:Calendar.current.isDate(row.date,inSameDayAs:day) ? .omitted : .abbreviated,time:.shortened) + " · " + label + " · " + account)
                             .font(.footnote).foregroundStyle(.secondary)
                     }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityHint("展开修改这笔账单")
+            }
+            if row.duplicate {
+                Text(row.selected ? "疑似重复，保存前将再次核对" : "疑似重复 · 已跳过").font(.footnote).foregroundStyle(.secondary)
             }
             if row.selected && row.date > Date() { Text("时间晚于现在，请调整日期或时间。").font(.footnote).foregroundStyle(.orange) }
             if row.expanded {
                 Divider()
                 TextField("商户",text:binding.merchant)
                 LabeledContent("金额") { TextField("0.00",text:binding.amount).multilineTextAlignment(.trailing).keyboardType(.decimalPad) }
-                DatePicker("时间",selection:binding.date,displayedComponents:.hourAndMinute)
+                DatePicker("时间",selection:binding.date,displayedComponents:[.date,.hourAndMinute])
+                    .onChange(of:row.date) { _,_ in excludeDuplicates() }
+                    .onChange(of:row.amount) { _,_ in queueCheck() }
+                    .onChange(of:row.merchant) { _,_ in queueCheck() }
                 Picker("类型",selection:binding.kind) {
                     ForEach(TransactionType.allCases,id:\.self) { Text($0.displayName).tag($0) }
                 }.pickerStyle(.segmented).onChange(of:row.kind) { _, kind in
                     binding.wrappedValue.category = ScannedEntry.suggested(kind,row.merchant)
+                    binding.wrappedValue.manualCategory = false
                     binding.wrappedValue.target = ""
+                    if kind == .transfer { binding.wrappedValue.choose(false) }
+                    excludeDuplicates()
                 }
                 if row.kind != .transfer {
-                    CategoryButton(kind:row.categoryType,value:row.category) { binding.wrappedValue.category = $0 }
+                    CategoryButton(kind:row.categoryType,value:row.category) {
+                        binding.wrappedValue.category = $0
+                        binding.wrappedValue.manualCategory = true
+                    }
                 }
                 if !row.method.isEmpty { Text("图中付款方式 · " + row.method).font(.footnote).foregroundStyle(.secondary) }
                 accountPicker(row.kind == .transfer ? "转出" : "账户",binding.source)
@@ -275,10 +342,12 @@ struct ScreenshotReview: View {
     private var footer: some View {
         VStack(alignment:.leading,spacing:8) {
             if !error.isEmpty { Text(error).font(.footnote).foregroundStyle(.red) }
-            if hasDraft {
+            if linkedOnly {
+                Button("已沿用已有账单 · 完成") { saved() }.buttonStyle(.borderedProminent)
+            } else if hasDraft && !busy {
                 if !answer.isEmpty { Text(answer).font(.footnote).foregroundStyle(.secondary).accessibilityAddTraits(.updatesFrequently) }
                 HStack {
-                    TextField(loan == nil ? "如，第二笔改成医疗" : "如，还剩 24 期",text:$question)
+                    TextField(loan == nil ? "如，第二笔改成医疗" : "问还款计划或修改期数",text:$question)
                         .focused($focused).submitLabel(.send).onSubmit { respond() }
                     Button { respond() } label: {
                         Image(systemName:"arrow.up.circle.fill").font(.title2).frame(width:44,height:44)
@@ -299,7 +368,8 @@ struct ScreenshotReview: View {
 
     private func read(_ item: PhotosPickerItem) async {
         busy = true
-        entries = []; loan = nil; terms = ""; error = ""; answer = ""; question = ""; skipped = 0
+        error = ""
+        focused = false
         defer { if !Task.isCancelled { busy = false; image = nil } }
         do {
             guard let raw = try await item.loadTransferable(type:Data.self) else { throw LedgerError("未能读取图片，请重新选择。") }
@@ -317,41 +387,82 @@ struct ScreenshotReview: View {
             }.value
             guard !Task.isCancelled && !hidden else { return }
             switch result {
-            case .loan(let info): loan = info
+            case .loan(let info):
+                clearReview()
+                loan = info
             case .payments(let items,let missing):
-                day = Date()
+                clearReview()
+                let today = Date()
+                day = today
                 skipped = missing
-                entries = items.map { ScannedEntry($0,accounts:accounts,day:day) }
+                entries = items.map { ScannedEntry($0,accounts:accounts,day:today) }
                 excludeDuplicates()
             case .unreadable: error = "没有识别到完整交易或还款计划。请换一张清晰截图，或使用小票和手动记账。"
             }
         } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
 
+    private func clearReview() {
+        entries = []; loan = nil; terms = ""; question = ""; answer = ""; skipped = 0
+        choices = [:]; batch = []; linkedOnly = false; written = false
+    }
+    @State private var recheck: Task<Void,Never>?
+    private func queueCheck() {
+        recheck?.cancel()
+        recheck = Task { @MainActor in
+            do { try await Task.sleep(for:.milliseconds(250)) } catch { return }
+            excludeDuplicates()
+        }
+    }
     private func excludeDuplicates() {
-        guard let interval = Calendar.current.dateInterval(of:.day,for:day),
-              let existing = try? DatabaseManager.shared.fetchTransactions(scope:family ? .family : .personal,interval:interval) else { return }
-        var count = 0
+        let calendar = Calendar.current
+        let db = DatabaseManager.shared
+        let member = db.currentMemberId
+        var byDay = [Date:[TransactionRecord]]()
+        let scope: ViewScope = family ? .family : .personal
         for i in entries.indices {
             let row = entries[i]
-            if existing.contains(where:{ tx in
-                tx.paidByMemberId == DatabaseManager.shared.currentMemberId && tx.type == row.kind &&
-                tx.amountCents == row.cents && abs(tx.occurredDate.timeIntervalSince(row.date)) <= 60 &&
-                BillResolver.normalizeMerchantKey(tx.merchant) == BillResolver.normalizeMerchantKey(row.merchant)
-            }) {
-                entries[i].selected = false
-                count += 1
+            let anchor = calendar.startOfDay(for:row.date)
+            if byDay[anchor] == nil, let end = calendar.date(byAdding:.day,value:1,to:anchor) {
+                let range = DateInterval(start:anchor.addingTimeInterval(-60),end:end.addingTimeInterval(60))
+                byDay[anchor] = try? db.fetchTransactions(scope:scope,interval:range)
             }
+            guard let existing = byDay[anchor] else { continue }
+            let duplicate = existing.contains { tx in
+                tx.paidByMemberId == member && tx.type == row.kind && tx.amountCents == row.cents &&
+                abs(tx.occurredDate.timeIntervalSince(row.date)) <= 60 &&
+                BillResolver.normalizeMerchantKey(tx.merchant) == BillResolver.normalizeMerchantKey(row.merchant)
+            }
+            entries[i].duplicate = duplicate
+            entries[i].selected = row.userSelection ?? (!duplicate && row.kind != .transfer)
         }
-        if count > 0 { answer = "有 \(count) 笔可能已入账，已取消勾选。" }
     }
     private func commit() {
-        guard !written && !invalid && !hidden && !asking else { return }
+        guard !written && !invalid && !hidden && !asking && !busy else { return }
         do {
-            let bills = try selection.map { try $0.record(family:family,accounts:accounts) }
-            try model.recordScreenshot(bills)
+            let options = accounts
+            batch = try selection.map { try $0.record(family:family,accounts:options) }
+            choices = [:]
+            saveBatch()
+        } catch { self.error = error.localizedDescription }
+    }
+    private func resolve(_ match:CaptureConflict,useExisting:Bool) {
+        choices[match.incoming.id] = CaptureChoice(existing:match.existing,useExisting:useExisting)
+        Task { @MainActor in
+            await Task.yield()
+            saveBatch()
+        }
+    }
+    private func saveBatch() {
+        guard !written && !hidden && !batch.isEmpty else { return }
+        do {
+            let count = try model.recordScreenshot(batch, choices:choices)
             written = true
-            saved()
+            error = ""
+            if count == 0 { linkedOnly = true }
+            else { saved() }
+        } catch let match as CaptureConflict {
+            conflict = match
         } catch { self.error = error.localizedDescription }
     }
 
@@ -361,7 +472,7 @@ struct ScreenshotReview: View {
         for i in entries.indices {
             guard !Task.isCancelled, !hidden else { return }
             let row = entries[i]
-            guard row.selected, row.kind == .expense else { continue }
+            guard row.selected, row.kind == .expense, !row.manualCategory else { continue }
             let safe = row.merchant.filter { $0.isLetter }
             guard safe.count >= 2 else { continue }
             let suggested = await RemoteAIClassifier.shared.classifyMerchant(merchant:String(safe),channel:row.channel)
@@ -385,10 +496,14 @@ struct ScreenshotReview: View {
                let count = Int(phrase.filter { $0.isNumber }), (1...600).contains(count) {
                 terms = String(count)
                 answer = "已填 \(count) 期，包含首期。请核对月供与还款日。"
+            } else if text.contains("多少期") || text.contains("几期") || text.contains("期数") {
+                if let n = Int(terms) ?? loan.periods(monthly:loan.cents) {
+                    answer = (terms.isEmpty && loan.statedPeriods == nil ? "按未还本金和月供估算约 " : "还剩 ") + String(n) + " 期，包含首期。"
+                } else { answer = "没有识别到剩余期数或未还本金，可以只安排本期。" }
             } else if text.contains("本金"), let balance = loan.principal {
-                answer = "未还本金为 " + MoneyFormat.yuan(fromCents:balance) + "，不会按本金推算期数。"
+                answer = "未还本金为 " + MoneyFormat.yuan(fromCents:balance) + "，月供含利息时估算可能有偏差。"
             } else {
-                answer = "最近应还 " + MoneyFormat.yuan(fromCents:loan.cents) + "。可输入“还剩24期”，或点下方核对计划。"
+                answer = "最近应还 " + MoneyFormat.yuan(fromCents:loan.cents) + "。点下方核对计划。"
             }
             return
         }
@@ -396,10 +511,8 @@ struct ScreenshotReview: View {
             day = Calendar.current.date(byAdding:.day,value:text.contains("昨天") ? -1 : 0,to:Date()) ?? Date()
             return
         }
-        if text.contains("多少") || text.contains("合计") || text.contains("一共") {
-            answer = "已选支出合计 " + MoneyFormat.yuan(fromCents:cost) + "，不含转账、退款和收入。"
-            return
-        }
+        let askingAmount = ["多少","几元","金额","多钱"].contains { text.contains($0) }
+        let asksTotal = ["合计","一共","总共"].contains { text.contains($0) }
         let numerals = ["一","二","三","四","五","六","七","八","九","十"]
         var index:Int?
         var command = text
@@ -412,13 +525,28 @@ struct ScreenshotReview: View {
             let matches = entries.indices.filter { entries[$0].merchant.contains(name) }
             if !name.isEmpty && matches.count == 1 { index = matches[0] }
             command = String(text[marker.upperBound...])
-        } else if entries.count == 1 { index = 0 }
+        } else if askingAmount && !asksTotal {
+            let names = entries.indices.filter { !entries[$0].merchant.isEmpty && text.contains(entries[$0].merchant) }
+            if names.count > 1 { answer = "找到多笔同名账单，请告诉我第几笔。"; return }
+            index = names.first
+        } else if entries.count == 1 && !askingAmount && !asksTotal { index = 0 }
+        if askingAmount || asksTotal {
+            if let index, entries.indices.contains(index) {
+                let row = entries[index]
+                answer = "第\(index+1)笔 · " + row.merchant + " " + MoneyFormat.yuan(fromCents:row.cents) + (row.selected ? "，已勾选。" : "，未勾选。")
+            } else if !asksTotal && (text.contains("笔") || text.contains("第")) {
+                answer = "想查第几笔？请按截图顺序告诉我。"
+            } else {
+                answer = "已选支出合计 " + MoneyFormat.yuan(fromCents:cost) + "，不含转账、退款和收入。"
+            }
+            return
+        }
         guard let index, entries.indices.contains(index) else {
             answer = "请指定第几笔，例如“第二笔改成医疗”或“第三笔不记”。"
             return
         }
         if ["不记","跳过","去掉","不要"].contains(command) {
-            entries[index].selected = false
+            entries[index].choose(false)
             answer = "已取消选择第 \(index+1) 笔。"
             return
         }
@@ -427,10 +555,12 @@ struct ScreenshotReview: View {
         let aliases = ["医疗":"medical","交通":"transport","购物":"shopping","买菜":"groceries","吃饭":"dining"]
         if let category = available.first(where:{ $0.name == term || $0.id == aliases[term] }) {
             entries[index].category = category.id
+            entries[index].manualCategory = true
             answer = "第 \(index+1) 笔已改为" + category.name + "。"
         } else if let amount = CaptureParser.find(#"^[0-9]{1,10}(?:\.[0-9]{1,2})?元$"#,in:term),
                   let cents = MoneyFormat.parse(String(amount.dropLast())), cents > 0 {
             entries[index].amount = String(format:"%.2f",Double(cents)/100)
+            excludeDuplicates()
             answer = "第 \(index+1) 笔金额已改为 " + MoneyFormat.yuan(fromCents:cents) + "。"
         } else {
             answer = "未改动账单。可说“第一笔改成餐饮”“第二笔改成20元”，或点开手动调整。"

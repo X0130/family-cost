@@ -6,6 +6,21 @@ enum PlanPaymentState: Equatable {
     var booked: Bool { self == .recorded || self == .linked }
 }
 
+struct CaptureConflict: Error, Identifiable {
+    let incoming: TransactionRecord
+    let existing: TransactionRecord
+    var id: String { incoming.id + existing.id }
+    var canFillAccount: Bool {
+        existing.id.hasPrefix("scheduled_") && existing.accountId == nil && incoming.accountId != nil &&
+            existing.paidByMemberId == incoming.paidByMemberId
+    }
+}
+
+struct CaptureChoice {
+    let existing: TransactionRecord
+    let useExisting: Bool
+}
+
 final class DatabaseManager {
     static let shared = DatabaseManager()
     // The TestFlight app has its own sandbox. Only formatted widget totals are shared.
@@ -594,9 +609,25 @@ final class DatabaseManager {
         try dbPool.write { db in try Self.insert(tx, in: db, manual: manual) }
     }
 
-    // Recheck under the same write lock, including other rows in this import.
-    func insertReviewedCapture(_ rows: [TransactionRecord]) throws {
+    // The reverse of matches(_:item:month:). Never merge an equal payment without confirmation.
+    private static func nearbyPlan(_ db: Database, _ tx: TransactionRecord) throws -> TransactionRecord? {
+        guard tx.type == .expense, !tx.id.hasPrefix("scheduled_"),
+              let interval = ScheduleMath.matchWindow(around:tx.occurredDate) else { return nil }
+        return try TransactionRecord.fetchOne(db,sql:"""
+            SELECT * FROM transactions WHERE ledger_id=? AND type='expense' AND amount_cents=?
+              AND is_deleted=0 AND duplicate_of IS NULL AND unresolved_transfer=0
+              AND id GLOB 'scheduled_*' AND occurred_at>=? AND occurred_at<?
+            ORDER BY ABS(occurred_at-?), id LIMIT 1
+            """,arguments:[tx.ledgerId,tx.amountCents,Int64(interval.start.timeIntervalSince1970),
+                           Int64(interval.end.timeIntervalSince1970),tx.occurredAt])
+    }
+
+    // A conflict rolls back the entire batch. On retry, validate the original snapshot again.
+    func insertReviewedCapture(_ rows: [TransactionRecord], choices: [String:CaptureChoice]) throws
+        -> (inserted:[TransactionRecord], updated:[TransactionRecord]) {
         try dbPool.write { db in
+            var inserted = [TransactionRecord]()
+            var updated = [TransactionRecord]()
             for tx in rows {
                 try Self.validateAmounts(tx,in:db)
                 for key in [tx.accountId,tx.targetAccountId].compactMap({$0}) {
@@ -607,13 +638,32 @@ final class DatabaseManager {
                 }
                 let matches = try TransactionRecord.fetchAll(db, sql: """
                     SELECT * FROM transactions WHERE ledger_id=? AND is_deleted=0 AND type=? AND amount_cents=?
-                    AND paid_by_member_id=? AND occurred_at BETWEEN ? AND ?
+                    AND duplicate_of IS NULL AND unresolved_transfer=0
+                    AND paid_by_member_id=? AND occurred_at BETWEEN ? AND ? ORDER BY occurred_at DESC,id
                     """, arguments:[tx.ledgerId,tx.type.rawValue,tx.amountCents,tx.paidByMemberId,tx.occurredAt-60,tx.occurredAt+60])
-                if matches.contains(where:{ BillResolver.normalizeMerchantKey($0.merchant) == BillResolver.normalizeMerchantKey(tx.merchant) }) {
-                    throw LedgerError("「\(tx.merchant)」可能已记过。这次没有写入，请取消勾选重复项或核对时间。")
+                let same = matches.first { BillResolver.normalizeMerchantKey($0.merchant) == BillResolver.normalizeMerchantKey(tx.merchant) }
+                let candidate = try same ?? Self.nearbyPlan(db,tx)
+                if let decision = choices[tx.id] {
+                    guard candidate == decision.existing else { throw LedgerError("原账单已变更，请重新核对。") }
+                    if decision.useExisting {
+                        var old = decision.existing
+                        if CaptureConflict(incoming:tx,existing:old).canFillAccount {
+                            old.accountId = tx.accountId
+                            old.paymentLabel = tx.paymentLabel
+                            old.updatedAt = max(old.updatedAt + 1,Int64(Date().timeIntervalSince1970))
+                            old.detailsRevision = old.updatedAt
+                            try old.update(db)
+                            updated.append(old)
+                        }
+                        continue
+                    }
+                } else if let candidate {
+                    throw CaptureConflict(incoming:tx,existing:candidate)
                 }
                 _ = try Self.insert(tx,in:db,manual:true)
+                inserted.append(tx)
             }
+            return (inserted,updated)
         }
     }
 
@@ -672,22 +722,30 @@ final class DatabaseManager {
                 tx.duplicateOf = candidate.id
                 tx.needsReview = true
             }
+            else if let planned = try nearbyPlan(db,tx) {
+                tx.duplicateOf = planned.id
+                tx.needsReview = true
+            }
         }
         try tx.insert(db)
         return (tx, false)
     }
 
     private static func matches(_ db: Database, item: RecurringItem, month: Date) throws -> [TransactionRecord] {
-        guard item.due(in: month) != nil,
-              let period = Calendar.current.dateInterval(of: item.cycle == .yearly ? .year : .month, for: month)
+        guard let due = item.due(in:month), let window = ScheduleMath.matchWindow(around:due),
+              let period = Calendar.current.dateInterval(of:item.cycle == .yearly ? .year : .month, for:month)
         else { return [] }
         return try TransactionRecord.fetchAll(db, sql: """
             SELECT * FROM transactions WHERE ledger_id=? AND is_deleted=0 AND type='expense'
-              AND amount_cents=? AND merchant=? AND occurred_at>=? AND occurred_at<?
+              AND amount_cents=? AND ((merchant=? AND occurred_at>=? AND occurred_at<?)
+                OR (occurred_at>=? AND occurred_at<?))
               AND duplicate_of IS NULL AND unresolved_transfer=0 AND id NOT GLOB 'scheduled_*'
-            ORDER BY occurred_at DESC
-            """, arguments: [item.ledgerID, item.amountCents, item.name,
-                             Int64(period.start.timeIntervalSince1970), Int64(period.end.timeIntervalSince1970)])
+              AND NOT EXISTS (SELECT 1 FROM plan_matches WHERE bill_id=transactions.id AND period_id<>?)
+            ORDER BY ABS(occurred_at-?), id
+            """, arguments: [item.ledgerID,item.amountCents,item.name,
+                Int64(period.start.timeIntervalSince1970),Int64(period.end.timeIntervalSince1970),
+                Int64(window.start.timeIntervalSince1970),Int64(window.end.timeIntervalSince1970),
+                item.paymentID(month),Int64(due.timeIntervalSince1970)])
     }
 
     func planCandidates(_ item: RecurringItem, month: Date) throws -> [TransactionRecord] {
@@ -715,7 +773,6 @@ final class DatabaseManager {
     }
 
     func paymentStates(_ items: [RecurringItem], in month: Date) throws -> [String: PlanPaymentState] {
-        let calendar = Calendar.current
         return try dbPool.read { db in
             var states: [String: PlanPaymentState] = [:]
             for item in items where item.due(in: month) != nil {
@@ -729,15 +786,7 @@ final class DatabaseManager {
                     states[item.id] = valid ? .linked : .outdated
                     continue
                 }
-                guard let period = calendar.dateInterval(of: item.cycle == .yearly ? .year : .month, for: month) else {
-                    throw LedgerError("无法确定账期")
-                }
-                let exists = try Bool.fetchOne(db, sql: """
-                    SELECT EXISTS(SELECT 1 FROM transactions WHERE ledger_id=? AND is_deleted=0
-                      AND type='expense' AND amount_cents=? AND merchant=? AND occurred_at>=? AND occurred_at<?)
-                    """, arguments: [item.ledgerID, item.amountCents, item.name,
-                                     Int64(period.start.timeIntervalSince1970), Int64(period.end.timeIntervalSince1970)]) ?? false
-                states[item.id] = exists ? .similar : .pending
+                states[item.id] = try Self.matches(db,item:item,month:month).isEmpty ? .pending : .similar
             }
             return states
         }
@@ -955,8 +1004,19 @@ final class DatabaseManager {
                              item.ownerName,item.isDeleted,item.updatedAt,item.firstMonth,item.installmentCount])
     }
 
-    func saveRecurringItem(_ item: RecurringItem) throws {
+    func saveRecurringItem(_ item: RecurringItem, replacing original:RecurringItem? = nil) throws {
         try dbPool.write { db in
+            if let old = original {
+                let table = old.personal ? "local_plans" : "recurring_items"
+                guard old.personal == item.personal, old.id != item.id,
+                      let current = try RecurringItem.fetchOne(db,sql:"SELECT * FROM \(table) WHERE id=?",arguments:[old.id]),
+                      current.restoredSchedule == old, !current.isDeleted else {
+                    throw LedgerError("计划已变更，请重新打开")
+                }
+                // A revised window gets its own ID for old sync clients. Retain historical payments and matches.
+                try db.execute(sql:"UPDATE \(table) SET is_deleted=1,updated_at=MAX(updated_at+1,?) WHERE id=?",
+                               arguments:[item.updatedAt,old.id])
+            }
             if item.personal { try Self.saveLocalPlan(item, in: db) }
             else { try item.save(db) }
         }

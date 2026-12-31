@@ -36,6 +36,7 @@ final class AppViewModel: ObservableObject {
             undoToastMessage = nil
             undoIDs = []
             UserDefaults.standard.set(scope.rawValue,forKey:"fc15_active_ledger")
+            refreshFamilyReview()
             fetchTags()
             WidgetSnapshot.refresh(scope:scope)
         }
@@ -49,6 +50,27 @@ final class AppViewModel: ObservableObject {
     @Published var selectedMonth: Date = Date()
     @Published private(set) var dataRevision = 0
     @Published var allMonthTransactions: [TransactionRecord] = []
+    @Published private(set) var familyReviewRows: [TransactionRecord] = []
+    private var reviewLoad: Task<Void,Never>?
+    func pendingFamily(_ threshold:Int) -> [TransactionRecord] {
+        guard scope != .personal else { return [] }
+        return familyReviewRows.filter { $0.amountCents >= threshold * 100 }
+    }
+    private func refreshFamilyReview() {
+        reviewLoad?.cancel()
+        guard scope != .personal else { familyReviewRows = []; return }
+        reviewLoad = Task {
+            let rows = await Task.detached(priority:.utility) { () -> [TransactionRecord]? in
+                let now = Date()
+                guard let start = Calendar.current.date(byAdding:.day,value:-90,to:now) else { return nil }
+                let db = DatabaseManager.shared
+                let me = db.currentMemberId
+                return try? db.fetchTransactions(scope:.family,interval:DateInterval(start:start,end:now.addingTimeInterval(1)))
+                    .filter { $0.type == .expense && $0.partnerAckBy.isEmpty && $0.paidByMemberId != me }
+            }.value
+            if !Task.isCancelled, let rows { familyReviewRows = rows }
+        }
+    }
     @Published var archivedAccounts: [AccountBalanceSummary] = []
     @Published var accountSummaries: [AccountBalanceSummary] = []
     @Published var merchantRules: [MerchantRule] = []
@@ -289,6 +311,7 @@ final class AppViewModel: ObservableObject {
         let db = DatabaseManager.shared
         do {
         allMonthTransactions = try db.fetchTransactions(scope: .all, month: selectedMonth)
+        refreshFamilyReview()
         let accounts = WalletPrefs.sorted(try db.fetchAccountBalanceSummaries())
         let archived = WalletPrefs.archived
         accountSummaries = accounts.filter { !archived.contains($0.id) }
@@ -425,7 +448,8 @@ final class AppViewModel: ObservableObject {
     // MARK: - Recurring Fixed Costs / Subscriptions Radar
 
     func addRecurringItem(name: String, cents: Int, cycle: RecurringCycle, billingDay: Int, billingMonth: Int,
-                          categoryId: String, personal: Bool, first: Date, installments: Int?) -> Bool {
+                          categoryId: String, personal: Bool, first: Date, installments: Int?,
+                          replacing old:RecurringItem? = nil) -> Bool {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, (1..<1_000_000_000_000).contains(cents), (1...31).contains(billingDay),
               (1...12).contains(billingMonth), scope.matches(family: !personal),
@@ -434,8 +458,19 @@ final class AppViewModel: ObservableObject {
             return false
         }
         let month = ScheduleMath.monthIndex(first)
+        if let old {
+            guard deferredMonths[old.id]?.isEmpty != false else {
+                problem = "请先处理待核对期次，再调整计划"
+                return false
+            }
+            guard visiblePlans.contains(old), old.personal == personal, old.cycle == cycle,
+                  month >= ScheduleMath.monthIndex(Date()),
+                  let states = attempt({ try DatabaseManager.shared.paymentStates([old],in:Date()) }),
+                  (month > ScheduleMath.monthIndex(Date()) || states[old.id] == nil || states[old.id] == .pending)
+            else { problem = "本期已变更，请重新核对后调整后续计划"; return false }
+        }
         guard !recurringItems.contains(where: {
-            $0.personal == personal && $0.name == title && $0.amountCents == cents &&
+            $0.id != old?.id && $0.personal == personal && $0.name == title && $0.amountCents == cents &&
             !$0.ended(on: first) && ($0.annualMonth == nil || cycle == .monthly || $0.annualMonth == billingMonth)
         }) else {
             problem = "此账本已有同名同金额的计划。若是另一笔，请用不同的名称区分。"
@@ -455,8 +490,16 @@ final class AppViewModel: ObservableObject {
             updatedAt: Int64(Date().timeIntervalSince1970),
             firstMonth: month, installmentCount: installments
         )
-        guard write({ try DatabaseManager.shared.saveRecurringItem(item) }) else { return false }
-        if !personal { triggerRemoteSync(reason: "新增固定支出") }
+        guard write({ try DatabaseManager.shared.saveRecurringItem(item,replacing:old) }) else { return false }
+        if let old {
+            let prefs = UserDefaults.standard
+            let previous = "fc_recurring_start_" + old.id
+            if prefs.object(forKey:previous) != nil {
+                prefs.set(Date(),forKey:"fc_recurring_start_" + item.id)
+                prefs.removeObject(forKey:previous)
+            }
+        }
+        if !personal { triggerRemoteSync(reason: old == nil ? "新增固定支出" : "调整固定支出") }
         reload()
         return true
     }
@@ -481,8 +524,17 @@ final class AppViewModel: ObservableObject {
     #endif
 
     @discardableResult
-    func recordRecurringItemNow(_ item: RecurringItem, due: Date? = nil, account: Account? = nil) -> Bool {
-        let date = due ?? Date()
+    func recordRecurringItemNow(_ item: RecurringItem, due: Date? = nil, account: Account? = nil,
+                                separateFrom approved:[TransactionRecord] = [], priorMonth:Date? = nil) -> Bool {
+        let date: Date
+        if let priorMonth {
+            guard due == nil, let day = item.due(in:priorMonth), day < Date(),
+                  deferredMonths[item.id]?.contains(ScheduleMath.monthIndex(day)) == true else {
+                problem = "待核对期次已变更"
+                return false
+            }
+            date = day
+        } else { date = due ?? Date() }
         let id = item.paymentID(date)
         guard recurringItems.contains(item), item.due(in: date) != nil,
               due != nil || scope.matches(family: !item.personal) else {
@@ -497,7 +549,18 @@ final class AppViewModel: ObservableObject {
             }
         }
         do {
-            guard try DatabaseManager.shared.paymentStates([item], in: date)[item.id] == .pending else {
+            let state = try DatabaseManager.shared.paymentStates([item],in:date)[item.id]
+            if due != nil && state == .similar {
+                let index = ScheduleMath.monthIndex(date)
+                if deferredMonths[item.id]?.contains(index) != true {
+                    deferredMonths[item.id,default:[]].append(index)
+                }
+            } else if state?.booked == true || state == .removed {
+                clearDeferred(item,month:date)
+            }
+            let separate = try state == .similar && due == nil && !approved.isEmpty &&
+                DatabaseManager.shared.planCandidates(item,month:date) == approved
+            guard state == .pending || separate else {
                 if due == nil { problem = "本期已有相同记录或已移除，未重复记账。" }
                 return false
             }
@@ -507,10 +570,22 @@ final class AppViewModel: ObservableObject {
             amountYuan: Double(item.amountCents) / 100, type: .expense, categoryId: item.categoryId,
             ledgerId: item.ledgerID, account: account, date: date, recordID: id
         )
+        if saved { clearDeferred(item,month:date) }
         if saved && due != nil {
             AutoNotifyPreference.postRecordedBanner(merchant: item.name, amountCents: item.amountCents, type: .expense)
         }
         return saved
+    }
+
+    @Published private(set) var deferredMonths:[String:[Int]] =
+        UserDefaults.standard.dictionary(forKey:"fc_plan_review_months") as? [String:[Int]] ?? [:] {
+        didSet { UserDefaults.standard.set(deferredMonths,forKey:"fc_plan_review_months") }
+    }
+    func clearDeferred(_ item:RecurringItem, month:Date) {
+        let index = ScheduleMath.monthIndex(month)
+        guard let values = deferredMonths[item.id], values.contains(index) else { return }
+        let kept = values.filter { $0 != index }
+        deferredMonths[item.id] = kept.isEmpty ? nil : kept
     }
 
     func runScheduledBills(now: Date = Date()) {
@@ -537,6 +612,7 @@ final class AppViewModel: ObservableObject {
 
     func deleteRecurringItem(_ item: RecurringItem) {
         guard write({ try DatabaseManager.shared.softDeleteRecurringItem(id: item.id) }) else { return }
+        deferredMonths[item.id] = nil
         UserDefaults.standard.removeObject(forKey: "fc_recurring_start_" + item.id)
         if !item.personal { triggerRemoteSync(reason: "删除固定支出") }
         reload()
@@ -617,13 +693,14 @@ final class AppViewModel: ObservableObject {
     var editingNotice: EntryNotice.ID?
     @Published var entryNotice: EntryNotice?
     @Published var jumpToBill: String?
-    func recordScreenshot(_ rows:[TransactionRecord]) throws {
+    func recordScreenshot(_ rows:[TransactionRecord], choices:[String:CaptureChoice]) throws -> Int {
         guard !rows.isEmpty, rows.allSatisfy({ scope.matches(family:$0.isFamilyBill) && $0.paidByMemberId == DatabaseManager.shared.currentMemberId }) else {
             throw LedgerError("账本已切换，请重新识别")
         }
-        try DatabaseManager.shared.insertReviewedCapture(rows)
-        syncChanges(rows)
-        announceEntries(rows.map(\.id))
+        let result = try DatabaseManager.shared.insertReviewedCapture(rows,choices:choices)
+        if !result.inserted.isEmpty || !result.updated.isEmpty { syncChanges(result.inserted + result.updated) }
+        if !result.inserted.isEmpty { announceEntries(result.inserted.map(\.id)) }
+        return result.inserted.count
     }
 
     func announceEntries(_ keys:[String]) {
@@ -674,9 +751,9 @@ final class AppViewModel: ObservableObject {
         reload()
     }
 
-    func applyBatch(_ rows: [TransactionRecord], change: BatchChange) -> Bool {
+    func applyBatch(_ rows: [TransactionRecord], change: BatchChange, showUndo:Bool = true) -> Bool {
         guard let saved = attempt({ try DatabaseManager.shared.applyBatch(rows, change: change) }) else { return false }
-        if case .delete = change { showUndoToast(message: "已删除 \(saved.count) 笔", ids: saved.map(\.id)) }
+        if showUndo, case .delete = change { showUndoToast(message: "已删除 \(saved.count) 笔", ids: saved.map(\.id)) }
         syncChanges(saved)
         return true
     }

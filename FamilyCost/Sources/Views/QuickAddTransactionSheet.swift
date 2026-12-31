@@ -460,7 +460,10 @@ struct QuickAddTransactionSheet: View {
         guard importFinished else { return }
         importFinished = false
         // Never discard a partially filled manual entry after importing a separate screenshot.
-        guard !hasChanges && attachment == nil else { return }
+        guard !hasChanges && attachment == nil else {
+            showSaved = viewModel.entryNotice != nil
+            return
+        }
         closing = true
         onSaved()
         dismiss()

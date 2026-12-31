@@ -6,6 +6,56 @@ enum AppTab: Int, CaseIterable, Hashable {
     case stats = 2
 }
 
+private struct ImportedBills: View {
+    @EnvironmentObject private var model:AppViewModel
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("fc_hide_amounts") private var hidden = false
+    @State private var rows:[TransactionRecord]
+    init(rows:[TransactionRecord]) { _rows = State(initialValue:rows) }
+    private var kept:[TransactionRecord] { rows.filter { !$0.isDeleted } }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(rows) { bill in
+                        HStack {
+                            VStack(alignment:.leading,spacing:4) {
+                                Text(bill.merchant).lineLimit(2)
+                                Text(bill.occurredDate.formatted(date:.abbreviated,time:.shortened))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(bill.amountLabel(hidden:hidden)).monospacedDigit()
+                                .strikethrough(bill.isDeleted)
+                            Button(bill.isDeleted ? "恢复" : "撤销") { toggle(bill) }
+                                .buttonStyle(.borderless).frame(minWidth:44,minHeight:44)
+                                .accessibilityLabel((bill.isDeleted ? "恢复" : "撤销") + bill.merchant)
+                        }
+                    }
+                } header: {
+                    let expense = kept.filter { $0.type == .expense }.reduce(0) { $0 + $1.amountCents }
+                    Text("已记入 \(kept.count) 笔 · 支出 " + MoneyFormat.display(expense,hidden:hidden))
+                }
+            }
+            .navigationTitle("本次记录").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } } }
+            .ledgerAlert(model)
+        }
+    }
+    private func toggle(_ row:TransactionRecord) {
+        guard let i = rows.firstIndex(where:{ $0.id == row.id }) else { return }
+        if row.isDeleted { model.restore(ids:[row.id]) }
+        else {
+            if model.applyBatch([row],change:.delete,showUndo:false) { rows[i].isDeleted = true }
+            return
+        }
+        if let fresh = try? DatabaseManager.shared.transaction(id:row.id), fresh.ledgerId == row.ledgerId {
+            rows[i] = fresh
+        }
+    }
+}
+
 private extension EnvironmentValues {
     @Entry var appTabSelection: Binding<AppTab>? = nil
 }
@@ -239,6 +289,13 @@ struct SavedEntryBanner: View {
     let receipt:EntryNotice
     var allowJump = true
     @State private var editing: TransactionRecord?
+    @State private var reviewing = false
+    @State private var confirmAll = false
+    private var total:String {
+        let cost = receipt.rows.reduce(0) { $0 + ($1.type == .expense ? $1.amountCents : 0) }
+        let label = receipt.rows.allSatisfy { $0.type == .expense } ? "" : "支出 "
+        return label + MoneyFormat.display(cost,hidden:hidden)
+    }
     var body:some View {
         let first = receipt.first
         let count = receipt.rows.count
@@ -250,10 +307,10 @@ struct SavedEntryBanner: View {
                 Text((first.isFamilyBill ? "家庭" : "我的") + " · " + (count == 1 ? title : "已录入 \(count) 笔"))
                     .font(.caption).lineLimit(1)
                 if count == 1 { Text(first.amountLabel(hidden:hidden)).font(.subheadline.bold().monospacedDigit()) }
-                else if receipt.rows.contains(where:{ $0.needsReview }) { Text("含待核对账单").font(.caption) }
+                else { Text(total).font(.subheadline.bold().monospacedDigit()).lineLimit(1) }
             }.minimumScaleFactor(0.6)
             Spacer(minLength:0)
-            if allowJump && elsewhere {
+            if allowJump && elsewhere && count == 1 {
                 Button("查看" + first.occurredDate.formatted(.dateTime.month(.wide))) {
                     model.selectedMonth = first.occurredDate
                     model.reload()
@@ -262,9 +319,22 @@ struct SavedEntryBanner: View {
             }
             if count == 1 {
                 Button("编辑") { editing = first }.frame(minHeight:44)
+                Button("撤销") { model.undoEntry(receipt) }.frame(minHeight:44)
+            } else {
+                Button("查看本次") { model.editingNotice = receipt.id; reviewing = true }.frame(minHeight:44)
+                Button("撤销 \(count) 笔") { model.editingNotice = receipt.id; confirmAll = true }.frame(minHeight:44)
+                    .confirmationDialog("撤销本次新增的 \(count) 笔账单？", isPresented:$confirmAll,titleVisibility:.visible) {
+                        Button("撤销 \(count) 笔",role:.destructive) { model.undoEntry(receipt) }
+                    }
+                    .onChange(of:confirmAll) { _, flag in
+                        if !flag && model.editingNotice == receipt.id { model.editingNotice = nil }
+                    }
             }
-            Button("撤销") { model.undoEntry(receipt) }.frame(minHeight:44)
         }.buttonStyle(.borderless).font(.subheadline.weight(.semibold))
+        .sheet(isPresented:$reviewing,onDismiss:{
+            if model.editingNotice == receipt.id { model.editingNotice = nil }
+            if model.entryNotice?.id == receipt.id { model.entryNotice = nil }
+        }) { ImportedBills(rows:receipt.rows) }
         .sheet(item:$editing) { row in EditTransactionSheet(tx:row) }
         .onChange(of:editing?.id) { _, id in
             model.editingNotice = id == nil ? nil : receipt.id
