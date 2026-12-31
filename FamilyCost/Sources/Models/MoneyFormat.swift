@@ -92,6 +92,39 @@ enum ReceiptTotals {
 }
 
 enum ScheduleMath {
+    // Older clients re-encode shared plans without new fields. They preserve the ID.
+    static func planID(base: String, first: Int, count: Int?, annualMonth: Int?) -> String {
+        base + "_v7p\(first)-\(count ?? 0)" + (annualMonth.map { "_m\($0)" } ?? "")
+    }
+
+    static func scheduleFromID(_ id: String) -> (first: Int, count: Int?)? {
+        guard let marker = id.range(of: "_v7p") else { return nil }
+        let suffix = id[marker.upperBound...].prefix { $0 != "_" }
+        let parts = suffix.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 2, let first = Int(parts[0]), let count = Int(parts[1]),
+              (1...119999).contains(first), (0...600).contains(count) else { return nil }
+        return (first, count == 0 ? nil : count)
+    }
+
+    // Calendar months, not elapsed days. January 2026 + one period is February 2026.
+    static func monthIndex(_ date: Date, calendar c: Calendar = .current) -> Int {
+        c.component(.year, from: date) * 12 + c.component(.month, from: date) - 1
+    }
+
+    static func period(in month: Int, first: Int?, count: Int?) -> Int? {
+        guard let first else { return count == nil ? 1 : nil } // pre-plan schedules
+        guard (1...119999).contains(first), month >= first else { return nil }
+        let index = month - first
+        if let count, !(1...600).contains(count) || index >= count { return nil }
+        return index + 1
+    }
+
+    static func lastDue(first: Date, count: Int, day: Int, calendar c: Calendar = .current) -> Date? {
+        guard (1...600).contains(count), let start = c.dateInterval(of: .month, for: first)?.start,
+              let month = c.date(byAdding: .month, value: count - 1, to: start) else { return nil }
+        return due(in: month, day: day, annualMonth: nil, calendar: c)
+    }
+
     static func due(in anchor: Date, day: Int, annualMonth: Int?, calendar c: Calendar = .current) -> Date? {
         guard let first = c.dateInterval(of: .month, for: anchor)?.start,
               annualMonth == nil || annualMonth == c.component(.month, from: first),

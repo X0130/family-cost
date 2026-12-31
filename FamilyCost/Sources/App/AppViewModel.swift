@@ -229,13 +229,12 @@ final class AppViewModel: ObservableObject {
     }
 
     var monthlyFixedCostCents: Int {
-        recurringItems.reduce(0) { $0 + $1.monthlyEquivalentCents }
+        recurringItems.filter { !$0.personal && $0.period(in: selectedMonth) != nil }
+            .reduce(0) { $0 + $1.monthlyEquivalentCents }
     }
 
-    var upcomingRecurringItems: [RecurringItem] {
-        recurringItems
-            .filter { $0.daysUntilNextDue() <= 7 }
-            .sorted { $0.daysUntilNextDue() < $1.daysUntilNextDue() }
+    var visiblePlans: [RecurringItem] {
+        recurringItems.filter { scope.matches(family: !$0.personal) }
     }
 
     var familyHealthInsight: FamilyHealthInsight {
@@ -425,23 +424,41 @@ final class AppViewModel: ObservableObject {
 
     // MARK: - Recurring Fixed Costs / Subscriptions Radar
 
-    func addRecurringItem(name: String, amountYuan: Double, cycle: RecurringCycle, billingDay: Int, billingMonth: Int = 1, categoryId: String) {
-        guard let cents = cents(amountYuan) else { return }
-        guard cents > 0 else { problem = "请检查金额"; return }
+    func addRecurringItem(name: String, cents: Int, cycle: RecurringCycle, billingDay: Int, billingMonth: Int,
+                          categoryId: String, personal: Bool, first: Date, installments: Int?) -> Bool {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, (1..<1_000_000_000_000).contains(cents), (1...31).contains(billingDay),
+              (1...12).contains(billingMonth), scope.matches(family: !personal),
+              installments.map({ cycle == .monthly && (1...600).contains($0) }) ?? true else {
+            problem = "请检查名称、账本、金额和期数"
+            return false
+        }
+        let month = ScheduleMath.monthIndex(first)
+        guard !recurringItems.contains(where: {
+            $0.personal == personal && $0.name == title && $0.amountCents == cents &&
+            !$0.ended(on: first) && ($0.annualMonth == nil || cycle == .monthly || $0.annualMonth == billingMonth)
+        }) else {
+            problem = "此账本已有同名同金额的计划。若是另一笔，请用不同的名称区分。"
+            return false
+        }
+        let base = (personal ? "localplan_" : "rec_") + UUID().uuidString
         let item = RecurringItem(
-            id: "rec_\(UUID().uuidString.prefix(8))" + (cycle == .yearly ? "_m\(billingMonth)" : ""),
-            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            id: ScheduleMath.planID(base: base, first: month, count: installments,
+                                    annualMonth: cycle == .yearly ? billingMonth : nil),
+            name: title,
             amountCents: cents,
             cycle: cycle,
             billingDay: min(max(billingDay, 1), 31),
             categoryId: categoryId,
             ownerName: DatabaseManager.shared.currentMemberName,
             isDeleted: false,
-            updatedAt: Int64(Date().timeIntervalSince1970)
+            updatedAt: Int64(Date().timeIntervalSince1970),
+            firstMonth: month, installmentCount: installments
         )
-        guard write({ try DatabaseManager.shared.saveRecurringItem(item) }) else { return }
-        triggerRemoteSync(reason: "新增固定支出")
+        guard write({ try DatabaseManager.shared.saveRecurringItem(item) }) else { return false }
+        if !personal { triggerRemoteSync(reason: "新增固定支出") }
         reload()
+        return true
     }
 
     #if !FAMILY_TESTFLIGHT
@@ -463,23 +480,37 @@ final class AppViewModel: ObservableObject {
 
     #endif
 
-    func recordRecurringItemNow(_ item: RecurringItem, due: Date? = nil) {
+    @discardableResult
+    func recordRecurringItemNow(_ item: RecurringItem, due: Date? = nil, account: Account? = nil) -> Bool {
         let date = due ?? Date()
         let id = item.paymentID(date)
-        do {
-            if try DatabaseManager.shared.hasScheduledBill(id, item: item, date: date) {
-                if due == nil { problem = "本期已有相同记录或已删除过，未重复记账。" }
-                return
+        guard recurringItems.contains(item), item.due(in: date) != nil,
+              due != nil || scope.matches(family: !item.personal) else {
+            problem = "计划已变更或本月无需入账"
+            return false
+        }
+        if let account {
+            guard account.scope == (item.personal ? .private : .shared),
+                  visibleAccounts.contains(where: { $0.id == account.id }) else {
+                problem = "账户已变更，请重新选择"
+                return false
             }
-        } catch { problem = error.localizedDescription; return }
-        let account = due == nil ? sharedAccounts.first?.account : nil
-        if addManualTransaction(
+        }
+        do {
+            guard try DatabaseManager.shared.paymentStates([item], in: date)[item.id] == .pending else {
+                if due == nil { problem = "本期已有相同记录或已移除，未重复记账。" }
+                return false
+            }
+        } catch { problem = error.localizedDescription; return false }
+        let saved = addManualTransaction(
             merchant: item.name, note: "固定支出 · \(item.cycle.displayName)",
             amountYuan: Double(item.amountCents) / 100, type: .expense, categoryId: item.categoryId,
-            ledgerId: DatabaseManager.familyLedgerID, account: account, date: date, recordID: id
-        ), due != nil {
+            ledgerId: item.ledgerID, account: account, date: date, recordID: id
+        )
+        if saved && due != nil {
             AutoNotifyPreference.postRecordedBanner(merchant: item.name, amountCents: item.amountCents, type: .expense)
         }
+        return saved
     }
 
     func runScheduledBills(now: Date = Date()) {
@@ -491,7 +522,7 @@ final class AppViewModel: ObservableObject {
                   let start = prefs.object(forKey: key) as? Date, start <= now,
                   var anchor = c.dateInterval(of: .month, for: start)?.start else { continue }
             while anchor <= now {
-                if let due = ScheduleMath.due(in: anchor, day: item.billingDay, annualMonth: item.annualMonth),
+                if let due = item.due(in: anchor),
                    due >= c.startOfDay(for: start), due <= now {
                     recordRecurringItemNow(item, due: due)
                     if problem != nil { return }
@@ -499,14 +530,15 @@ final class AppViewModel: ObservableObject {
                 guard let next = c.date(byAdding: .month, value: 1, to: anchor), next > anchor else { break }
                 anchor = next
             }
-            prefs.set(now, forKey: key)
+            if item.ended(on: now) { prefs.removeObject(forKey: key) }
+            else { prefs.set(now, forKey: key) }
         }
     }
 
     func deleteRecurringItem(_ item: RecurringItem) {
         guard write({ try DatabaseManager.shared.softDeleteRecurringItem(id: item.id) }) else { return }
         UserDefaults.standard.removeObject(forKey: "fc_recurring_start_" + item.id)
-        triggerRemoteSync(reason: "删除固定支出")
+        if !item.personal { triggerRemoteSync(reason: "删除固定支出") }
         reload()
     }
 

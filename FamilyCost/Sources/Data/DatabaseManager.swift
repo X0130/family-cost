@@ -1,6 +1,11 @@
 import Foundation
 import GRDB
 
+enum PlanPaymentState: Equatable {
+    case pending, recorded, linked, outdated, removed, similar
+    var booked: Bool { self == .recorded || self == .linked }
+}
+
 final class DatabaseManager {
     static let shared = DatabaseManager()
     // The TestFlight app has its own sandbox. Only formatted widget totals are shared.
@@ -167,6 +172,7 @@ final class DatabaseManager {
             let now = Int64(Date().timeIntervalSince1970)
             try db.execute(sql:"UPDATE transactions SET category_id=?,category_revision=MAX(updated_at+1,?),updated_at=MAX(updated_at+1,?) WHERE category_id=?",arguments:[destination,now,now,from])
             try db.execute(sql:"UPDATE merchant_rules SET category_id=?,updated_at=MAX(updated_at+1,?) WHERE category_id=?",arguments:[destination,now,from])
+            try db.execute(sql:"UPDATE local_plans SET category_id=?,updated_at=MAX(updated_at+1,?) WHERE category_id=?",arguments:[destination,now,from])
             try db.execute(sql:"UPDATE recurring_items SET category_id=?,updated_at=MAX(updated_at+1,?) WHERE category_id=?",arguments:[destination,now,from])
         }
     }
@@ -326,6 +332,16 @@ final class DatabaseManager {
                     DELETE FROM bill_events WHERE seq=last_insert_rowid() AND fields='';
                     DELETE FROM recent_deletions WHERE bill=NEW.id AND NEW.is_deleted=0;
                 END;
+                """)
+        }
+        migrator.registerMigration("v7_monthly_plans") { db in
+            // Private schedules stay outside the table shared with family devices.
+            try db.execute(sql: """
+                ALTER TABLE recurring_items ADD COLUMN first_month INTEGER;
+                ALTER TABLE recurring_items ADD COLUMN installment_count INTEGER;
+                CREATE TABLE local_plans AS SELECT * FROM recurring_items WHERE 0;
+                CREATE UNIQUE INDEX local_plan_id ON local_plans(id);
+                CREATE TABLE plan_matches (period_id TEXT PRIMARY KEY NOT NULL, bill_id TEXT NOT NULL UNIQUE);
                 """)
         }
         return migrator
@@ -531,10 +547,12 @@ final class DatabaseManager {
 
     func fetchRecurringItems() throws -> [RecurringItem] {
         try dbPool.read { db in
-            try RecurringItem
+            let shared = try RecurringItem
                 .filter(Column("is_deleted") == false)
                 .order(Column("billing_day").asc)
                 .fetchAll(db)
+            let local = try RecurringItem.fetchAll(db, sql: "SELECT * FROM local_plans WHERE is_deleted=0")
+            return (shared.filter { !$0.personal } + local.filter(\.personal)).map(\.restoredSchedule)
         }
     }
 
@@ -636,18 +654,69 @@ final class DatabaseManager {
         return (tx, false)
     }
 
-    func hasScheduledBill(_ id: String, item: RecurringItem, date: Date) throws -> Bool {
-        let calendar = Calendar.current
-        guard let period = calendar.dateInterval(of: item.cycle == .yearly ? .year : .month, for: date) else {
-            throw LedgerError("无法确定账期")
+    private static func matches(_ db: Database, item: RecurringItem, month: Date) throws -> [TransactionRecord] {
+        guard item.due(in: month) != nil,
+              let period = Calendar.current.dateInterval(of: item.cycle == .yearly ? .year : .month, for: month)
+        else { return [] }
+        return try TransactionRecord.fetchAll(db, sql: """
+            SELECT * FROM transactions WHERE ledger_id=? AND is_deleted=0 AND type='expense'
+              AND amount_cents=? AND merchant=? AND occurred_at>=? AND occurred_at<?
+              AND duplicate_of IS NULL AND unresolved_transfer=0 AND id NOT GLOB 'scheduled_*'
+            ORDER BY occurred_at DESC
+            """, arguments: [item.ledgerID, item.amountCents, item.name,
+                             Int64(period.start.timeIntervalSince1970), Int64(period.end.timeIntervalSince1970)])
+    }
+
+    func planCandidates(_ item: RecurringItem, month: Date) throws -> [TransactionRecord] {
+        try dbPool.read { db in try Self.matches(db, item: item, month: month) }
+    }
+
+    // This device's reconciliation never modifies a transaction or its balance.
+    func matchPlan(_ item: RecurringItem, month: Date, billID: String?) throws {
+        try dbPool.write { db in
+            let key = item.paymentID(month)
+            guard let billID else {
+                try db.execute(sql: "DELETE FROM plan_matches WHERE period_id=?", arguments: [key])
+                return
+            }
+            guard try TransactionRecord.fetchOne(db, key: key) == nil,
+                  try Self.matches(db, item: item, month: month).contains(where: { $0.id == billID }) else {
+                throw LedgerError("账单已变更，请重新核对。")
+            }
+            guard try String.fetchOne(db, sql: "SELECT period_id FROM plan_matches WHERE period_id=? OR bill_id=?",
+                                      arguments: [key, billID]) == nil else {
+                throw LedgerError("这笔账单或本期计划已有关联，请重新核对。")
+            }
+            try db.execute(sql: "INSERT INTO plan_matches(period_id,bill_id) VALUES (?,?)", arguments: [key,billID])
         }
+    }
+
+    func paymentStates(_ items: [RecurringItem], in month: Date) throws -> [String: PlanPaymentState] {
+        let calendar = Calendar.current
         return try dbPool.read { db in
-            try Bool.fetchOne(db, sql: """
-                SELECT EXISTS(SELECT 1 FROM transactions WHERE id=? OR
-                (ledger_id=? AND is_deleted=0 AND type='expense' AND amount_cents=? AND merchant=?
-                 AND occurred_at>=? AND occurred_at<?))
-                """, arguments: [id, Self.familyLedgerID, item.amountCents, item.name,
-                                 Int64(period.start.timeIntervalSince1970), Int64(period.end.timeIntervalSince1970)]) ?? false
+            var states: [String: PlanPaymentState] = [:]
+            for item in items where item.due(in: month) != nil {
+                if let bill = try TransactionRecord.fetchOne(db, key: item.paymentID(month)) {
+                    states[item.id] = bill.isDeleted || bill.ledgerId != item.ledgerID ? .removed : .recorded
+                    continue
+                }
+                if let linked = try String.fetchOne(db, sql: "SELECT bill_id FROM plan_matches WHERE period_id=?",
+                                                   arguments: [item.paymentID(month)]) {
+                    let valid = try Self.matches(db, item: item, month: month).contains { $0.id == linked }
+                    states[item.id] = valid ? .linked : .outdated
+                    continue
+                }
+                guard let period = calendar.dateInterval(of: item.cycle == .yearly ? .year : .month, for: month) else {
+                    throw LedgerError("无法确定账期")
+                }
+                let exists = try Bool.fetchOne(db, sql: """
+                    SELECT EXISTS(SELECT 1 FROM transactions WHERE ledger_id=? AND is_deleted=0
+                      AND type='expense' AND amount_cents=? AND merchant=? AND occurred_at>=? AND occurred_at<?)
+                    """, arguments: [item.ledgerID, item.amountCents, item.name,
+                                     Int64(period.start.timeIntervalSince1970), Int64(period.end.timeIntervalSince1970)]) ?? false
+                states[item.id] = exists ? .similar : .pending
+            }
+            return states
         }
     }
 
@@ -853,18 +922,34 @@ final class DatabaseManager {
         }
     }
 
+    private static func saveLocalPlan(_ item: RecurringItem, in db: Database) throws {
+        guard item.personal else { throw LedgerError("个人计划标识无效") }
+        try db.execute(sql: """
+            INSERT OR REPLACE INTO local_plans
+              (id,name,amount_cents,cycle,billing_day,category_id,owner_name,is_deleted,updated_at,first_month,installment_count)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            """, arguments: [item.id,item.name,item.amountCents,item.cycle.rawValue,item.billingDay,item.categoryId,
+                             item.ownerName,item.isDeleted,item.updatedAt,item.firstMonth,item.installmentCount])
+    }
+
     func saveRecurringItem(_ item: RecurringItem) throws {
         try dbPool.write { db in
-            try item.save(db)
+            if item.personal { try Self.saveLocalPlan(item, in: db) }
+            else { try item.save(db) }
         }
     }
 
     func softDeleteRecurringItem(id: String) throws {
         let now = Int64(Date().timeIntervalSince1970)
         try dbPool.write { db in
+            try db.execute(sql: "DELETE FROM plan_matches WHERE instr(period_id,?)=1", arguments: ["scheduled_\(id)_"])
+            if id.hasPrefix("localplan_") {
+                try db.execute(sql:"UPDATE local_plans SET is_deleted=1,updated_at=MAX(updated_at+1,?) WHERE id=?", arguments:[now,id])
+                return
+            }
             guard var item = try RecurringItem.fetchOne(db, key: id) else { return }
             item.isDeleted = true
-            item.updatedAt = now
+            item.updatedAt = max(now,item.updatedAt + 1)
             try item.update(db)
         }
     }
@@ -1052,7 +1137,7 @@ final class DatabaseManager {
                 .fetchAll(db)
                 .map { Self.outbound($0, shared: sharedIDs) }
             let familyLedger = try Ledger.fetchOne(db, key: Self.familyLedgerID)
-            let recurring = try RecurringItem.fetchAll(db)
+            let recurring = try RecurringItem.fetchAll(db).filter { !$0.personal }
             let goals = try SavingsGoal.fetchAll(db)
             return FamilySyncPacket(
                 senderMemberId: currentMemberId,
@@ -1110,11 +1195,11 @@ final class DatabaseManager {
                 merged += 1
             }
 
-            for item in packet.recurringItems ?? [] {
+            for item in packet.recurringItems ?? [] where !item.personal {
                 if let local = try RecurringItem.fetchOne(db, key: item.id), local.updatedAt >= item.updatedAt {
                     continue
                 }
-                try item.save(db)
+                try item.restoredSchedule.save(db)
                 merged += 1
             }
 
@@ -1129,7 +1214,7 @@ final class DatabaseManager {
             }
         }
         let incoming = packet.familyTransactions.filter { $0.ledgerId == Self.familyLedgerID && !$0.isDeleted }.map(\.categoryId)
-        CategoryCatalog.include(incoming + (packet.recurringItems ?? []).filter { !$0.isDeleted }.map(\.categoryId))
+        CategoryCatalog.include(incoming + (packet.recurringItems ?? []).filter { !$0.isDeleted && !$0.personal }.map(\.categoryId))
         if notify { AutoNotifyPreference.postFamilyAlert() }
         if message { AutoNotifyPreference.postComment() }
         if let url = packet.sharedShortcutURL?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1152,6 +1237,7 @@ final class DatabaseManager {
                 transactions: try TransactionRecord.fetchAll(db),
                 merchantRules: try MerchantRule.fetchAll(db),
                 recurringItems: try RecurringItem.fetchAll(db),
+                personalPlans: try RecurringItem.fetchAll(db, sql: "SELECT * FROM local_plans"),
                 savingsGoals: try SavingsGoal.fetchAll(db),
                 customCategoryIDs: CategoryCatalog.ids,
                 remoteProvider: includeSyncSettings ? cfg.provider.rawValue : "",
@@ -1194,11 +1280,16 @@ final class DatabaseManager {
                 }
                 try rule.save(db)
             }
-            for item in archive.recurringItems ?? [] {
+            for item in archive.personalPlans ?? [] where item.personal {
+                if let stamp = try Int64.fetchOne(db, sql:"SELECT updated_at FROM local_plans WHERE id=?",arguments:[item.id]),
+                   stamp > item.updatedAt { continue }
+                try Self.saveLocalPlan(item, in: db)
+            }
+            for item in archive.recurringItems ?? [] where !item.personal {
                 if let local = try RecurringItem.fetchOne(db, key: item.id), local.updatedAt > item.updatedAt {
                     continue
                 }
-                try item.save(db)
+                try item.restoredSchedule.save(db)
             }
             for goal in archive.savingsGoals ?? [] {
                 if let local = try SavingsGoal.fetchOne(db, key: goal.id), local.updatedAt > goal.updatedAt {

@@ -321,6 +321,8 @@ struct RecurringItem: Codable, FetchableRecord, PersistableRecord, Identifiable,
     var ownerName: String
     var isDeleted: Bool
     var updatedAt: Int64
+    var firstMonth: Int? = nil
+    var installmentCount: Int? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, name, cycle
@@ -330,6 +332,33 @@ struct RecurringItem: Codable, FetchableRecord, PersistableRecord, Identifiable,
         case ownerName = "owner_name"
         case isDeleted = "is_deleted"
         case updatedAt = "updated_at"
+        case firstMonth = "first_month"
+        case installmentCount = "installment_count"
+    }
+
+    var personal: Bool { id.hasPrefix("localplan_") }
+    var ledgerID: String { personal ? DatabaseManager.personalLedgerID : DatabaseManager.familyLedgerID }
+
+    var restoredSchedule: RecurringItem {
+        guard let window = ScheduleMath.scheduleFromID(id) else { return self }
+        var result = self
+        result.firstMonth = window.first
+        result.installmentCount = window.count
+        return result
+    }
+
+    func period(in date: Date) -> Int? {
+        ScheduleMath.period(in: ScheduleMath.monthIndex(date), first: firstMonth, count: installmentCount)
+    }
+
+    func due(in date: Date) -> Date? {
+        guard period(in: date) != nil else { return nil }
+        return ScheduleMath.due(in: date, day: billingDay, annualMonth: annualMonth)
+    }
+
+    func ended(on date: Date) -> Bool {
+        guard let firstMonth, let installmentCount else { return false }
+        return ScheduleMath.monthIndex(date) >= firstMonth && period(in: date) == nil
     }
 
     var monthlyEquivalentCents: Int {
@@ -482,6 +511,7 @@ struct FullBackupArchive: Codable {
     let transactions: [TransactionRecord]
     let merchantRules: [MerchantRule]
     var recurringItems: [RecurringItem]? = nil
+    var personalPlans: [RecurringItem]? = nil
     var savingsGoals: [SavingsGoal]? = nil
     var customCategoryIDs: [String]? = nil
     let remoteProvider: String

@@ -19,8 +19,6 @@ enum BillBreakdown: Hashable {
 struct StatsView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @AppStorage("fc_hide_amounts") private var hideAmounts = false
-    @State private var showAddRecurring = false
-    @State private var recordedToast: String?
     @State private var period: ReportPeriod = .month
     @State private var customStart = Calendar.current.dateInterval(of: .month, for: Date())?.start ?? Date()
     @State private var customEnd = Date()
@@ -133,9 +131,9 @@ struct StatsView: View {
                     }
                     if viewModel.scope != .personal {
                     NavigationLink { FamilyActivity() } label: { Label("家庭动态与周报",systemImage:"person.2") }
-                    NavigationLink { recurringList } label: {
-                        Label("家庭固定支出与订阅", systemImage: "calendar.badge.clock")
                     }
+                    NavigationLink { MonthlyPlans() } label: {
+                        Label("固定支出计划", systemImage: "calendar.badge.clock")
                     }
                     NavigationLink { eventList } label: {
                         Label("专项消费 · 全部时间", systemImage: "tag")
@@ -473,95 +471,6 @@ struct StatsView: View {
         }
     }
 
-    private var recurringList: some View {
-        List {
-            Section {
-                if viewModel.recurringItems.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 10) {
-                            #if !FAMILY_TESTFLIGHT
-                            Button("导入常见模板") {
-                                viewModel.importStarterRecurringTemplates()
-                            }
-                            .buttonStyle(.borderedProminent)
-
-                            #endif
-                            Button("添加固定支出") {
-                                showAddRecurring = true
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                } else {
-                    ForEach(viewModel.recurringItems) { item in
-                        let days = item.daysUntilNextDue()
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(item.name)
-                                        .font(.subheadline.weight(.medium))
-                                    if days <= 3 {
-                                        Text(days == 0 ? "今天到期" : "\(days) 天后到期")
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(days == 0 ? Color.orange : Color.secondary)
-                                    }
-                                }
-                                Text((item.annualMonth.map { "每年\($0)月" } ?? "每月") + "\(item.billingDay)日 · 月均 \(money(item.monthlyEquivalentCents))")
-                                    .font(.caption2)
-                                    .foregroundStyle(Color.secondary)
-                            }
-                            Spacer()
-                            VStack(alignment: .trailing, spacing: 4) {
-                                Text(money(item.amountCents))
-                                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                                Button("入账") {
-                                    viewModel.recordRecurringItemNow(item)
-                                    guard viewModel.problem == nil else { return }
-                                    recordedToast = "已将「\(item.name)」记入家庭账本"
-                                }
-                                .font(.subheadline.weight(.medium))
-                                .buttonStyle(.bordered)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                        .contextMenu {
-                            Button(role: .destructive) {
-                                viewModel.deleteRecurringItem(item)
-                            } label: {
-                                Label("移除该固定支出", systemImage: "trash")
-                            }
-                        }
-                        AutoBillSwitch(item: item)
-                    }
-                }
-
-                if let recordedToast {
-                    Text(recordedToast)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } header: {
-                if !viewModel.recurringItems.isEmpty {
-                    Text("月均 \(money(viewModel.monthlyFixedCostCents))").font(.subheadline.monospacedDigit())
-                }
-            } footer: {
-                Text("每项只在一台设备开启自动入账。启动或回到前台时补记到期账单，不关联账户，也不发起付款。")
-            }
-
-        }
-        .navigationTitle("固定支出与订阅")
-        .modifier(LedgerWidth())
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button { showAddRecurring = true } label: { Image(systemName: "plus") }.accessibilityLabel("添加固定支出")
-            }
-        }
-        .sheet(isPresented: $showAddRecurring) {
-            AddRecurringSheet().presentationDetents([.medium, .large])
-        }
-    }
-
     private var eventList: some View {
         List {
             if viewModel.eventTagSummaries.isEmpty {
@@ -660,81 +569,5 @@ private struct MonthlyBudgetEditor: View {
             }
         }
         .onAppear { focused = true }
-    }
-}
-
-private struct AddRecurringSheet: View {
-    @EnvironmentObject private var viewModel: AppViewModel
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var name = ""
-    @State private var amountText = ""
-    @State private var cycle: RecurringCycle = .monthly
-    @State private var billingDay = 10
-    @State private var billingMonth = Calendar.current.component(.month, from: Date())
-    @State private var categoryId = "utilities"
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                LabeledContent("名称") {
-                    TextField("房贷、车险或订阅", text: $name).multilineTextAlignment(.trailing)
-                }
-                LabeledContent("金额（元）") {
-                    TextField("0.00", text: $amountText).keyboardType(.decimalPad)
-                        .multilineTextAlignment(.trailing).monospacedDigit()
-                }
-                Picker("扣款周期", selection: $cycle) {
-                    ForEach(RecurringCycle.allCases, id: \.self) { c in
-                        Text(c.displayName).tag(c)
-                    }
-                }
-                if cycle == .yearly { Stepper("每年 \(billingMonth) 月", value: $billingMonth, in: 1...12) }
-                Stepper("扣款日 \(billingDay) 日", value: $billingDay, in: 1...31)
-                if billingDay > 28 {
-                    Text("当月没有这一天时，按月末记账").font(.footnote).foregroundStyle(.secondary)
-                }
-                CategoryButton(kind: .expense, value: categoryId) { categoryId = $0 }
-            }
-            .navigationTitle("新建固定支出")
-            .navigationBarTitleDisplayMode(.inline)
-            .ledgerAlert(viewModel)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        viewModel.addRecurringItem(
-                            name: name,
-                            amountYuan: Double(amountText) ?? 0,
-                            cycle: cycle,
-                            billingDay: billingDay, billingMonth: billingMonth,
-                            categoryId: categoryId
-                        )
-                        guard viewModel.problem == nil else { return }
-                        dismiss()
-                    }
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || (Double(amountText) ?? 0) <= 0)
-                }
-            }
-        }
-    }
-}
-
-private struct AutoBillSwitch: View {
-    let item: RecurringItem
-    @EnvironmentObject private var model: AppViewModel
-    @State private var on = false
-    private var key: String { "fc_recurring_start_" + item.id }
-    var body: some View {
-        Toggle("自动入账 · " + item.name, isOn: Binding(get: { on }, set: { value in
-            on = value
-            if value {
-                UserDefaults.standard.set(Date(), forKey: key)
-                model.runScheduledBills()
-            } else { UserDefaults.standard.removeObject(forKey: key) }
-        })).font(.footnote)
-        .onAppear { on = UserDefaults.standard.object(forKey: key) != nil }
     }
 }

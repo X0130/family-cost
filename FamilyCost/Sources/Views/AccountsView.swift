@@ -49,6 +49,7 @@ struct AccountsView: View {
     }
     @State private var showingAccount: Account?
     @State private var showAddGoal = false
+    @State private var showAddPlan = false
     @State private var contributingGoal: SavingsGoal?
     @State private var wide = false
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -86,6 +87,20 @@ struct AccountsView: View {
                     }
                     if personal && (!family || !viewModel.privateAccounts.isEmpty) {
                         accountSection(shared:false,summaries:viewModel.privateAccounts)
+                    }
+                }
+                Section {
+                    NavigationLink { MonthlyPlans() } label: {
+                        LabeledContent {
+                            if viewModel.visiblePlans.isEmpty {
+                                Text("车贷、房租、订阅").font(.subheadline)
+                            } else {
+                                let count = viewModel.visiblePlans.filter { $0.due(in: Date()) != nil }.count
+                                Text("本月 \(count) 笔").font(.subheadline)
+                            }
+                        } label: {
+                            Label("固定支出计划", systemImage: "calendar.badge.clock")
+                        }
                     }
                 }
                 if !hideAmounts && family && !viewModel.sharedAccounts.isEmpty {
@@ -147,6 +162,7 @@ struct AccountsView: View {
                         Button { newAccount = .blank } label: { Label("新建账户",systemImage:"creditcard") }
                         Button { newAccount = .pocket } label: { Label("支付宝小荷包",systemImage:"bag.fill") }
                         Button { addInvestment = true } label: { Label("添加理财持仓",systemImage:"chart.line.uptrend.xyaxis") }
+                        Button { showAddPlan = true } label: { Label("新建固定支出计划",systemImage:"calendar.badge.plus") }
                         Button { showAddGoal = true } label: { Label("新建存钱目标",systemImage:"target") }
                         Menu("账户显示方式") {
                             Button("卡片") { compact = false; stacked = false }
@@ -159,7 +175,7 @@ struct AccountsView: View {
                             if !dynamicType.isAccessibilitySize { Text("新建").font(.subheadline.weight(.medium)) }
                         }.foregroundStyle(.primary)
                     }
-                        .tint(.primary).accessibilityLabel("新建账户、持仓或目标")
+                        .tint(.primary).accessibilityLabel("新建账户、持仓、计划或目标")
                 }
                 ToolbarItem(placement:.topBarTrailing) { ProfileButton() }
             }
@@ -172,6 +188,7 @@ struct AccountsView: View {
                 HoldingEditor(onSaved:{ savedInvestment = true })
             }
             .navigationDestination(isPresented:$showingMarkets) { InvestmentPage(quotes:quotes) }
+            .sheet(isPresented: $showAddPlan) { AddRecurringSheet(scope: viewModel.scope) }
             .sheet(item:$newAccount) { preset in
                 AddAccountSheet(scope:viewModel.scope == .personal || preset == .personal ? .private : .shared,pocket:preset == .pocket)
             }
