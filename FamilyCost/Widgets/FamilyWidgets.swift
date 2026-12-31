@@ -61,7 +61,7 @@ struct BudgetFace: View {
     let entry: Snapshot
     let style: String
     private var title: String {
-        let metric = style == "Assets" ? "净资产估值" : "今日消费"
+        let metric = style == "Assets" ? (entry.amounts?.partialAssets == true ? "部分净资产" : "净资产估值") : "今日消费"
         guard let value = entry.amounts else { return metric }
         return value.ledger + " " + metric
     }
@@ -102,7 +102,7 @@ struct BudgetFace: View {
     private func details(_ value: WidgetAmounts) -> some View {
         VStack(spacing: family == .systemMedium ? 10 : 5) {
             if style == "Assets" {
-                secondary("今日盈亏", value.net)
+                secondary(value.partialGain == true ? "今日盈亏（部分）" : "今日盈亏", value.net)
                 secondary("日内变化", value.monthly)
             } else {
                 secondary("月净支出", value.net)

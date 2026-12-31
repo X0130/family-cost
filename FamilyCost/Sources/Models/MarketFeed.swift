@@ -100,7 +100,8 @@ enum MarketFeed {
                 if let cached, cached.valid(for:kind,now:now), candidate.updatedAt < cached.updatedAt { continue }
                 if let newest, candidate.updatedAt <= newest.updatedAt { continue }
                 newest = candidate
-                if now.timeIntervalSince(candidate.updatedAt) <= freshFor {
+                if now.timeIntervalSince(candidate.updatedAt) <= freshFor,
+                   candidate.updatedAt > (cached?.updatedAt ?? .distantPast) {
                     sources.cancelAll()
                     break
                 }
@@ -109,39 +110,58 @@ enum MarketFeed {
         }
     }
 
-    static func refresh(_ current: PriceBook, needsFX: Bool) async -> (book:PriceBook, errors:Set<String>) {
-        async let fx = rates(ifNeeded:needsFX)
-        async let gold = individual(.gold)
-        let batch = try? await PriceBook.fetch(cryptoURL,as:[String:CoinPrice].self,timeout:4)
+    private enum Response {
+        case coins([String:CoinPrice]?)
+        case instrument(InvestmentKind,MarketTick?)
+        case fx(ReferenceFX?)
+    }
+
+    // A slow or unavailable product must not hold up a different product's quote.
+    static func refresh(_ current: PriceBook, needsFX: Bool,
+                        batch: @escaping @Sendable () async -> [String:CoinPrice]? = {
+                            try? await PriceBook.fetch(cryptoURL,as:[String:CoinPrice].self,timeout:4)
+                        },
+                        primary: @escaping @Sendable (InvestmentKind) async -> MarketTick? = { await individual($0) },
+                        alternate: @escaping @Sendable (InvestmentKind) async -> MarketTick? = { await paprika($0) },
+                        onUpdate: @Sendable (PriceBook,Set<String>) async -> Void = { _,_ in }) async -> (book:PriceBook, errors:Set<String>) {
         var fresh = current
-        var errors = Set<String>()
+        var errors = Set(InvestmentKind.quoted.map(\.rawValue))
+        if needsFX { errors.insert("汇率") }
         var received = Set<String>()
-        await withTaskGroup(of:(InvestmentKind, MarketTick?).self) { group in
-            for kind in InvestmentKind.coins {
-                let tick = kind.coinID.flatMap { batch?[$0]?.tick(for:kind) }
-                if fresh.merge(tick,for:kind), let tick {
-                    received.insert(kind.rawValue)
-                    if Date().timeIntervalSince(tick.updatedAt) <= freshFor { continue }
-                }
+        await withTaskGroup(of:Response.self) { group in
+            group.addTask { .coins(await batch()) }
+            group.addTask { .instrument(.gold,await primary(.gold)) }
+            if needsFX { group.addTask { .fx(await rates(ifNeeded:true)) } }
+            for await response in group {
                 guard !Task.isCancelled else { return }
-                let cached = fresh.ticks[kind.rawValue]
-                group.addTask {
-                    let result = await fallback(kind,cached:cached,primary:{ await individual($0) },
-                                                alternate:{ await paprika($0) })
-                    return (kind,result)
+                switch response {
+                case .coins(let result):
+                    for kind in InvestmentKind.coins {
+                        let tick = kind.coinID.flatMap { result?[$0]?.tick(for:kind) }
+                        if fresh.merge(tick,for:kind), let tick {
+                            received.insert(kind.rawValue)
+                            // Repeated snapshots cannot advance a daily comparison.
+                            let last = current.ticks[kind.rawValue]?.updatedAt ?? .distantPast
+                            if tick.updatedAt > last, Date().timeIntervalSince(tick.updatedAt) <= freshFor { continue }
+                        }
+                        let cached = fresh.ticks[kind.rawValue]
+                        group.addTask {
+                            let quote = await fallback(kind,cached:cached,primary:primary,alternate:alternate)
+                            return .instrument(kind,quote)
+                        }
+                    }
+                    if received.isDisjoint(with:InvestmentKind.coins.map(\.rawValue)) { continue }
+                case .instrument(let kind,let tick):
+                    guard fresh.merge(tick,for:kind) else { continue }
+                    received.insert(kind.rawValue)
+                case .fx(let rate):
+                    guard let rate, rate.valid, rate.date >= (fresh.fx?.date ?? "") else { continue }
+                    fresh.fx = rate
+                    received.insert("汇率")
                 }
-            }
-            for await (kind, tick) in group {
-                if !fresh.merge(tick,for:kind), !received.contains(kind.rawValue) { errors.insert(kind.rawValue) }
+                await onUpdate(fresh,received)
             }
         }
-        let goldTick = await gold
-        if !fresh.merge(goldTick,for:.gold) { errors.insert(InvestmentKind.gold.rawValue) }
-        if needsFX {
-            if let rate = await fx, rate.valid, rate.date >= (fresh.fx?.date ?? "") {
-                fresh.fx = rate
-            } else { errors.insert("汇率") }
-        }
-        return (fresh,errors)
+        return (fresh,errors.subtracting(received))
     }
 }

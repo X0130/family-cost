@@ -48,21 +48,45 @@ struct InvestmentIcon: View {
     let kind: InvestmentKind
     let size: CGFloat
 
+    private var fill: Color {
+        switch kind {
+        case .bitcoin: return Color(red:0.97,green:0.57,blue:0.09)
+        case .ethereum: return Color(red:0.39,green:0.49,blue:0.90)
+        case .bnb: return Color(red:0.94,green:0.71,blue:0.02)
+        case .usdt: return Color(red:0.00,green:0.61,blue:0.57)
+        case .opg: return Color(red:0.02,green:0.31,blue:0.39)
+        case .gold: return LedgerPalette.peach
+        case .other: return LedgerPalette.sage
+        }
+    }
+
     var body: some View {
         ZStack {
-            Circle().fill(Color(uiColor:.tertiarySystemFill))
+            Circle().fill(fill)
             switch kind {
-            case .gold: Image(systemName:"square.stack.3d.up.fill")
-            case .bitcoin: Image(systemName:"bitcoinsign")
-            case .opg: Image(systemName:"atom")
-            case .other: Image(systemName:"chart.bar.fill")
+            case .gold: Image(systemName:"square.stack.3d.up.fill").foregroundStyle(LedgerPalette.apricot)
+            case .bitcoin: Image(systemName:"bitcoinsign").rotationEffect(.degrees(12))
+            case .opg:
+                ForEach(0..<2,id:\.self) { i in
+                    RoundedRectangle(cornerRadius:size * 0.10)
+                        .stroke(Color(red:0.72,green:0.95,blue:1),lineWidth:size * 0.05)
+                        .frame(width:size * 0.54,height:size * 0.54)
+                        .rotationEffect(.degrees(Double(i)*45))
+                }
+                Circle().fill(.white).frame(width:size * 0.15,height:size * 0.15)
+            case .other: Image(systemName:"chart.bar.fill").foregroundStyle(LedgerPalette.pine)
             case .ethereum, .bnb, .usdt:
-                CoinGlyph(kind:kind).frame(width:size,height:size)
+                CoinGlyph(kind:kind)
+                    .fill(kind == .ethereum ? AnyShapeStyle(LinearGradient(
+                        stops:[.init(color:.white,location:0.5),.init(color:.white.opacity(0.65),location:0.5)],
+                        startPoint:.leading,endPoint:.trailing)) : AnyShapeStyle(Color.white))
+                    .frame(width:size,height:size)
             }
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.white)
         .font(.system(size:size * 0.57,weight:.semibold))
         .frame(width:size,height:size)
+        .overlay { Circle().strokeBorder(Color.primary.opacity(0.08),lineWidth:0.5) }
         .accessibilityHidden(true)
     }
 }

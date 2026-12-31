@@ -122,27 +122,34 @@ struct AskLedgerIntent: AppIntent {
         let portfolio = PortfolioRows(scope:scope,privateData:defaults.data(forKey:"fc15_holdings") ?? Data(),goals:goals)
         let quotes = WalletQuotes()
         guard !portfolio.incomplete else { return nil }
+        let summary = quotes.summary(portfolio)
         var balance = 0
+        var hasBalance = false
         for account in accounts where scope.includes(account.account.scope) && !archive.contains(account.id) {
+            hasBalance = true
             let next = balance.addingReportingOverflow(account.currentBalanceCents)
             guard !next.overflow else { return nil }
             balance = next.partialValue
         }
-        if !portfolio.rows.isEmpty {
-            guard let value = quotes.book.total(portfolio.items) else { return nil }
+        if let value = summary.value {
+            hasBalance = true
             let next = balance.addingReportingOverflow(value)
             guard !next.overflow else { return nil }
             balance = next.partialValue
         }
         guard balance != Int.min else { return nil }
         let prefix = "fc18_asset_base_" + scope.rawValue
-        if (defaults.object(forKey:prefix+"Date") as? Date) != start {
+        // Never establish a baseline from a partial valuation, or report a
+        // missing/restored quote as an intraday withdrawal/deposit.
+        if !summary.partialValue, (defaults.object(forKey:prefix+"Date") as? Date) != start {
             defaults.set(balance,forKey:prefix)
             defaults.set(start,forKey:prefix+"Date")
         }
         let delta = balance.subtractingReportingOverflow(defaults.integer(forKey:prefix))
-        let change = delta.overflow || delta.partialValue == Int.min ? "—" : MoneyFormat.yuan(fromCents:delta.partialValue,signed:true)
-        let gain = quotes.dailyTotal(portfolio).map { MoneyFormat.yuan(fromCents:$0,signed:true) } ?? "—"
-        return WidgetAmounts(day:start,ledger:scope.rawValue,spent:MoneyFormat.yuan(fromCents:balance),net:gain,monthly:change,hasBudget:false)
+        let change = summary.partialValue || delta.overflow || delta.partialValue == Int.min ? "—" : MoneyFormat.yuan(fromCents:delta.partialValue,signed:true)
+        let total = summary.partialValue && !hasBalance ? "—" : MoneyFormat.yuan(fromCents:balance)
+        return WidgetAmounts(day:start,ledger:scope.rawValue,spent:total,net:summary.gain?.amount ?? "—",
+                             monthly:change,hasBudget:false,partialAssets:summary.partialValue,
+                             partialGain:summary.gain != nil && summary.partialGain)
     }
 }

@@ -148,6 +148,7 @@ enum MarketMath {
 
 struct HoldingTotals {
     private(set) var included = 0
+    private(set) var count = 0
     private(set) var missing = false
     init(_ amounts: [Int?]) {
         for amount in amounts {
@@ -156,6 +157,7 @@ struct HoldingTotals {
                 continue
             }
             included += value
+            count += 1
         }
     }
 }

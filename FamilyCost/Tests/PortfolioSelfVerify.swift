@@ -38,6 +38,8 @@ struct PortfolioSelfVerify {
             rows.append(holding)
         }
         precondition(book.total(rows) == 5332158)
+        verifyCoverage(rows,book:book)
+        try await verifyProgressiveRefresh()
         let usd = PortfolioCurrency(usd:true,book:book)
         precondition(usd.value(rows[0]) == 617284)
         precondition(usd.value(rows[4]) == 135)
@@ -73,6 +75,82 @@ struct PortfolioSelfVerify {
         book.ticks["BNB"] = nil
         precondition(book.total(rows) == nil && HoldingTotals(rows.map { $0.value(book) }).missing)
         print("PASS: BTC ETH BNB USDT OPG, USD display, CNY valuation, quote fallback, cache and legacy holdings")
+    }
+
+    static func verifyCoverage(_ items:[Holding],book:PriceBook) {
+        let rows = items.map { LedgerHolding(item:$0,shared:true) }
+        let date = Calendar.current.startOfDay(for:Date(timeIntervalSince1970:1700000000)).addingTimeInterval(36000)
+        let later = date.addingTimeInterval(65)
+        var marks = [String:DayMark]()
+        var prices = book
+        func report(usd:Bool = false,incomplete:Bool = false,now:Date? = nil) -> PortfolioSummary {
+            PortfolioSummary(rows:rows,incomplete:incomplete,currency:PortfolioCurrency(usd:usd,book:prices),
+                             marks:marks,now:now ?? later)
+        }
+        for row in rows { marks[row.markKey] = DayMark(price:100,units:1,at:date) }
+        precondition(report().value == 5332158 && report().gain == nil)
+        marks[rows[0].markKey]?.record(price:110,units:1,at:later)
+        marks[rows[1].markKey]?.record(price:95,units:1,at:later)
+        let fullValue = report()
+        precondition(!fullValue.partialValue && fullValue.partialGain && fullValue.gain?.count == 2)
+        precondition(fullValue.gain?.amount == "+¥5.00" && fullValue.gain?.percent == "+2.50%")
+        precondition(report(now:later.addingTimeInterval(86400)).gain == nil)
+        prices.ticks["BNB"] = nil
+        marks[rows[2].markKey]?.record(price:108,units:1,at:later)
+        let partial = report()
+        precondition(partial.value == 5332158 - 117740 && partial.partialValue && partial.totals.count == 4)
+        precondition(partial.gain?.change == 5 && partial.gain?.count == 2)
+        prices.ticks["BTC"] = nil
+        precondition(report().gain?.amount == "-¥5.00" && report().gain?.percent == "-5.00%")
+        prices.ticks.removeAll()
+        precondition(report().value == nil && report().gain == nil)
+        prices = book
+        prices.fx = nil
+        precondition(report().value == nil && report(usd:true).value != nil && report(usd:true).gain == nil)
+        prices = book
+        marks[rows[3].markKey]?.record(price:100,units:1,at:later)
+        marks[rows[4].markKey]?.record(price:100,units:1,at:later)
+        let recovered = report()
+        precondition(recovered.value == 5332158 && recovered.gain?.change == 13)
+        precondition(!recovered.partialGain && recovered.gain?.count == 5 && !recovered.partialValue)
+        precondition(report(incomplete:true).partialGain && report(incomplete:true).partialValue)
+        let cny = PortfolioCurrency(usd:false,book:book)
+        var tiny = DayMark(price:1,units:Decimal(1)/100,at:date)
+        tiny.record(price:1,units:tiny.units,at:later)
+        precondition(PortfolioGain([tiny],currency:cny)?.amount == "¥0.00")
+        tiny.record(price:Decimal(99)/100,units:tiny.units,at:later.addingTimeInterval(60))
+        precondition(PortfolioGain([tiny],currency:cny)?.amount == "跌 <¥0.01")
+        precondition(cny.unitPrice(Decimal(12)/100000) != nil)
+        print("PASS: partial prices and daily returns, subset rate, first tick, sub-cent, missing FX and recovery")
+    }
+
+    private actor Updates {
+        var events = [Set<String>]()
+        func append(_ symbols:Set<String>) { events.append(symbols) }
+    }
+    static func verifyProgressiveRefresh() async throws {
+        let time = Int(Date().timeIntervalSince1970) - 30
+        let date = Date(timeIntervalSince1970:TimeInterval(time))
+        let json = """
+        {"bitcoin":{"usd":40000,"last_updated_at":\(time)},
+         "tether":{"usd":0.999,"last_updated_at":\(time)}}
+        """
+        let batch = try JSONDecoder().decode([String:MarketFeed.CoinPrice].self,from:Data(json.utf8))
+        var book = PriceBook()
+        book.ticks["USDT"] = batch["tether"]?.tick(for:.usdt)
+        book.ticks["BNB"] = MarketTick(symbol:"BNB",currency:"USD",price:420,updatedAt:date)
+        let log = Updates()
+        let result = await MarketFeed.refresh(book,needsFX:false,batch:{ batch },primary:{ kind in
+            guard kind == .ethereum || kind == .usdt else { return nil }
+            return MarketTick(symbol:kind.rawValue,currency:"USD",price:kind == .usdt ? 1 : 2000,
+                              updatedAt:date.addingTimeInterval(15))
+        },alternate:{ _ in nil },onUpdate:{ _,received in await log.append(received) })
+        let events = await log.events
+        precondition(events.first == Set(["BTC","USDT"]) && events.last == Set(["BTC","USDT","ETH"]))
+        precondition(result.errors == Set(["XAU","BNB","OPG"]))
+        precondition(result.book.ticks["BNB"]?.price == 420 && result.book.ticks["OPG"] == nil)
+        precondition(result.book.ticks["USDT"]?.price == 1 && result.book.ticks["ETH"]?.price == 2000)
+        print("PASS: progressive delivery, repeated timestamp retry, cached failure and missing instrument")
     }
 
     static func verifyAlternates() async throws {
@@ -122,6 +200,12 @@ struct PortfolioSelfVerify {
         precondition(direct.quoteStatus(.opg,failed:[],initial:false,now:now.addingTimeInterval(301)) == "延迟报价")
         precondition(usd.movement(.usdt,since:prior,now:now) == -1)
         prior.ticks["USDT"] = previousUSDT("0.99891")
+        precondition(usd.movement(.usdt,since:prior,now:now) == 1)
+        precondition(usd.unitPrice(prior.ticks["USDT"]!.price) != usd.unitPrice(book.ticks["USDT"]!.price))
+        prior.ticks["USDT"] = previousUSDT("0.99893001")
+        precondition(usd.movement(.usdt,since:prior,now:now) == -1)
+        prior.ticks["USDT"] = previousUSDT("0.998930001")
+        precondition(usd.unitPrice(prior.ticks["USDT"]!.price) == usd.unitPrice(book.ticks["USDT"]!.price))
         precondition(usd.movement(.usdt,since:prior,now:now) == 0)
         prior.ticks["USDT"] = previousUSDT("0.99873")
         precondition(usd.movement(.usdt,since:prior,now:now) == 1)

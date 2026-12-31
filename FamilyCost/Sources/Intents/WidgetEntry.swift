@@ -9,6 +9,8 @@ struct WidgetAmounts: Codable, Equatable {
     let net:String
     let monthly:String
     let hasBudget:Bool
+    var partialAssets:Bool? = nil
+    var partialGain:Bool? = nil
 
     static let key = "spending_snapshot_v2"
     static let mask = "••••"

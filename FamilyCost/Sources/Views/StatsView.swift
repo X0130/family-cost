@@ -64,7 +64,6 @@ struct StatsView: View {
             }
         }
     }
-    @State private var ask = false
     @State private var selected: String?
 
     private var interval: DateInterval {
@@ -154,11 +153,7 @@ struct StatsView: View {
             }
             .navigationDestination(for: BillBreakdown.self) { reportDetail($0) }
             .navigationDestination(item: $metric) { reportDetail($0) }
-            .sheet(isPresented: $ask) { AskLedger(initial: "") }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { ask = true } label: { Label("问账本", systemImage: "text.bubble") }.tint(.primary)
-                }
                 ToolbarItem(placement:.topBarLeading) { HomeScopeMenu() }
                 ToolbarItem(placement:.principal) {
                     if period == .month { LedgerMonthPicker(compact:true,arrows:false) }

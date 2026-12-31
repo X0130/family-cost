@@ -40,6 +40,7 @@ struct AutomationGuideView: View {
     @State private var backupMessage: String?
     @State private var csvReportMessage: String?
     @State private var showShortcutWizard: Bool = false
+    @State private var showAskLedger = false
 
     @AppStorage("fc_hide_amounts") private var hideAmounts: Bool = false
     @State private var faceIDEnabled: Bool = AppLockManager.shared.isLockEnabled
@@ -62,6 +63,9 @@ struct AutomationGuideView: View {
                 }
 
                 Section {
+                    Button { showAskLedger = true } label: {
+                        Label("问账本", systemImage: "text.bubble").foregroundStyle(.primary)
+                    }
                     NavigationLink { CategoryStudio() } label: { Label("分类与预算", systemImage: "square.grid.2x2") }
                     if viewModel.scope == .all {
                         Picker("「全部」默认记入", selection: $defaultLedger) {
@@ -105,6 +109,7 @@ struct AutomationGuideView: View {
             .ledgerAlert(viewModel)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showAskLedger) { AskLedger(initial: "") }
             .sheet(isPresented: $showShortcutWizard) {
                 OneTapShortcutSetupSheet(savedShortcutURL: $savedShortcutURL, savedSMSShortcutURL: $savedSMSShortcutURL)
                     .presentationDetents([.large])

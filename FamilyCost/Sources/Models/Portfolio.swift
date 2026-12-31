@@ -213,9 +213,7 @@ struct PortfolioCurrency {
               now.timeIntervalSince(old.updatedAt) <= MarketFeed.freshFor,
               usd || book.fx?.rate == previous.fx?.rate,
               let value = price(kind), let prior = PortfolioCurrency(usd:usd,book:previous).price(kind) else { return 0 }
-        var a = value, b = prior, x = Decimal(), y = Decimal()
-        NSDecimalRound(&x,&a,value < 10 ? 4 : 2,.plain)
-        NSDecimalRound(&y,&b,prior < 10 ? 4 : 2,.plain)
+        let x = visiblePrice(value), y = visiblePrice(prior)
         return x > y ? 1 : x < y ? -1 : 0
     }
     func value(_ holding:Holding) -> Int? {
@@ -231,9 +229,78 @@ struct PortfolioCurrency {
     func display(_ cents:Int, signed:Bool = false) -> String {
         MoneyFormat.yuan(fromCents:cents,signed:signed).replacingOccurrences(of:"¥",with:symbol)
     }
+    private func visiblePrice(_ price:Decimal) -> Decimal {
+        if price < Decimal(1)/100_000_000 { return 0 }
+        var input = price, rounded = Decimal()
+        NSDecimalRound(&rounded,&input,price < 10 ? 8 : 2,.plain)
+        return rounded
+    }
+    func unitPrice(_ price:Decimal) -> String? {
+        guard price > 0 else { return nil }
+        let shown = visiblePrice(price)
+        if shown == 0 { return "<" + symbol + "0.00000001" }
+        if shown < 10 { return symbol + shown.formatted(.number.precision(.fractionLength(4...8))) }
+        guard let cents = MarketMath.cents(shown) else { return nil }
+        return display(cents)
+    }
     func gain(_ yuanCents:Int?) -> String {
         guard let yuanCents, let amount = fromYuan(Decimal(yuanCents.magnitude)/100),
               let cents = MarketMath.cents(amount) else { return "—" }
         return display(yuanCents < 0 ? -cents : cents,signed:true)
+    }
+}
+
+// One comparison for a position or for the subset with usable daily marks.
+// Sum unrounded changes so a small holding can still show its direction.
+struct PortfolioGain {
+    let change: Decimal
+    let amount: String
+    let percent: String
+    let count: Int
+
+    init?(_ marks:[DayMark],currency:PortfolioCurrency) {
+        guard !marks.isEmpty else { return nil }
+        count = marks.count
+        change = marks.reduce(Decimal(0)) { $0 + $1.change }
+        guard let converted = currency.fromYuan(change < 0 ? -change : change),
+              let cents = MarketMath.cents(converted) else { return nil }
+        if cents == 0, change != 0 {
+            amount = (change > 0 ? "涨 <" : "跌 <") + currency.symbol + "0.01"
+        } else {
+            amount = currency.display(change < 0 ? -cents : cents,signed:true)
+        }
+        let capital = marks.compactMap(\.capital)
+        let base = capital.reduce(Decimal(0),+)
+        if capital.count == count, capital.allSatisfy({ $0 > 0 }), base > 0 {
+            let rate = NSDecimalNumber(decimal:change * 100 / base).doubleValue
+            percent = rate.isFinite && (rate == 0 || abs(rate) >= 0.005) ? String(format:"%+.2f%%",rate) : ""
+        } else { percent = "" }
+    }
+}
+
+// Strict totals remain available to callers that require every price. The
+// portfolio UI tracks valuation and performance coverage independently.
+struct PortfolioSummary {
+    let totals: HoldingTotals
+    let gain: PortfolioGain?
+    let count: Int
+    let incomplete: Bool
+    var value: Int? { totals.count == 0 ? nil : totals.included }
+    var partialValue: Bool { incomplete || totals.missing }
+    var partialGain: Bool { incomplete || (gain?.count ?? 0) < count }
+
+    init(rows:[LedgerHolding],incomplete:Bool,currency:PortfolioCurrency,marks:[String:DayMark],now:Date = Date()) {
+        self.incomplete = incomplete
+        count = rows.count
+        var comparable = [DayMark]()
+        let amounts = rows.map { row -> Int? in
+            guard let value = currency.value(row.item) else { return nil }
+            if let mark = marks[row.markKey], mark.result(on:now) != nil {
+                comparable.append(mark)
+            }
+            return value
+        }
+        totals = HoldingTotals(amounts)
+        gain = PortfolioGain(comparable,currency:currency)
     }
 }
