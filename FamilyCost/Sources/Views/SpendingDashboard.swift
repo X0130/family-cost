@@ -8,6 +8,7 @@ private struct CostPart: Identifiable {
 }
 
 struct SpendingDashboard: View {
+    @AppStorage("fc_color_amounts") private var colorAmounts = true
     @Environment(\.ledgerAccent) private var accent
     let rows: [TransactionRecord]
     let date: Date
@@ -152,11 +153,12 @@ struct SpendingDashboard: View {
                     if !typeSize.isAccessibilitySize { Spacer(minLength:0) }
                     HStack(spacing:6) {
                         Text(money(part.amount)).font(.body.weight(.medium).monospacedDigit())
+                            .foregroundStyle(colorAmounts ? LedgerPalette.outflow : Color.primary)
                             .lineLimit(1).minimumScaleFactor(0.67)
                         Image(systemName:"chevron.right").font(.caption2).foregroundStyle(.secondary)
                     }.layoutPriority(1)
                 }
-                ProgressView(value:ratio).tint(first ? accent : Color.secondary.opacity(0.58))
+                ProgressView(value:ratio).tint(first ? accent : accent.opacity(0.48))
                     .accessibilityHidden(true)
             }.frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityHint("查看分类明细")

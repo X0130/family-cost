@@ -75,7 +75,7 @@ struct AccountsView: View {
         NavigationStack {
             List {
                 Section {
-                    accountHeader
+                    accountHeader.listRowBackground(LedgerPalette.panel)
                     if !quotes.feedback.isEmpty { Text(quotes.feedback).font(.caption).foregroundStyle(.secondary) }
                 }
                 if viewModel.scope == .all && viewModel.sharedAccounts.isEmpty && viewModel.privateAccounts.isEmpty {
@@ -284,7 +284,7 @@ struct AccountsView: View {
                 .animation(reduced ? nil : .spring(duration:0.35,bounce:0.12)
                     .delay(Double(min(summaries.firstIndex(where:{ $0.id == item.id }) ?? 0,5)) * 0.022),value:folded)
                 .matchedTransitionSource(id:item.id,in:cards)
-                .listRowBackground(compact || folded ? Color(.secondarySystemGroupedBackground) : Color.clear)
+                .listRowBackground(compact || folded ? LedgerPalette.panel : Color.clear)
                 .listRowInsets(compact ? EdgeInsets(top:14,leading:16,bottom:14,trailing:16)
                     : folded ? EdgeInsets() : EdgeInsets(top:4,leading:0,bottom:4,trailing:0))
                 .listRowSeparator(compact ? .visible : .hidden)
@@ -325,12 +325,23 @@ private struct WalletMark: View {
     @ScaledMetric(relativeTo:.body) private var size:CGFloat = 32
     var body: some View {
         let custom = WalletColor.selected(account.id)
+        let warm = account.isAlipayPocket || account.type == .credit
         Image(systemName:account.walletSymbol)
             .font(.subheadline.weight(.medium))
-            .foregroundStyle(custom == nil ? Color.primary.opacity(0.78) : .white)
+            .foregroundStyle(custom == nil ? (warm ? LedgerPalette.apricot : LedgerPalette.pine) : Color.white)
             .frame(width:size,height:size)
-            .background(custom ?? Color(.tertiarySystemFill),in:Circle())
+            .background(custom ?? (warm ? LedgerPalette.peach : LedgerPalette.sage),in:Circle())
             .accessibilityHidden(true)
+    }
+}
+
+private struct AccountBalanceInk: ViewModifier {
+    @AppStorage("fc_color_amounts") private var colorAmounts = true
+    let balance: Int
+    let hidden: Bool
+    func body(content:Content) -> some View {
+        let tone:Color = balance == 0 ? .secondary : balance < 0 ? LedgerPalette.outflow : LedgerPalette.pine
+        content.foregroundStyle(hidden || !colorAmounts ? Color.primary : tone)
     }
 }
 
@@ -353,14 +364,14 @@ private struct WalletStackRow: View {
             PeekMoney(cents:summary.currentBalanceCents,hidden:hidden)
                 .font(.body.weight(.semibold).monospacedDigit())
                 .lineLimit(1).minimumScaleFactor(0.64)
-                .foregroundStyle(summary.currentBalanceCents == 0 && !hidden ? Color.secondary : Color.primary)
+                .modifier(AccountBalanceInk(balance:summary.currentBalanceCents,hidden:hidden))
                 .contentTransition(.numericText())
         }
         .padding(.horizontal,16).padding(.vertical,13)
         .frame(maxWidth:.infinity,alignment:.leading)
         .background {
             let edge = UnevenRoundedRectangle(topLeadingRadius:16,topTrailingRadius:16)
-            edge.fill(Color(.secondarySystemGroupedBackground))
+            edge.fill(LedgerPalette.panel)
                 .shadow(color:.black.opacity(first ? 0 : 0.09),radius:5,y:-2)
                 .overlay {
                     if !first {
@@ -405,6 +416,7 @@ private struct AccountRow: View {
                 Text(account.name).lineLimit(2)
                 Spacer(minLength:2)
                 PeekMoney(cents:summary.currentBalanceCents,hidden:hideAmounts)
+                    .modifier(AccountBalanceInk(balance:summary.currentBalanceCents,hidden:hideAmounts))
                     .font(.body.weight(.medium).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.64)
                 Image(systemName:"chevron.right").font(.caption.weight(.medium)).foregroundStyle(.tertiary)
             }
@@ -419,11 +431,12 @@ private struct AccountRow: View {
                     }
                 }
                 PeekMoney(cents:summary.currentBalanceCents,hidden:hideAmounts)
+                    .modifier(AccountBalanceInk(balance:summary.currentBalanceCents,hidden:hideAmounts))
                     .font(.title2.weight(.semibold).monospacedDigit())
                     .lineLimit(1).minimumScaleFactor(0.5)
             }
             .padding(16)
-            .background(Color(.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:18,style:.continuous))
+            .background(LedgerPalette.panel,in:RoundedRectangle(cornerRadius:18,style:.continuous))
         }
     }
 }

@@ -44,10 +44,11 @@ struct MerchantBadge: View {
     @State private var image: UIImage?
     var body: some View {
         let category = BillCategory.find(tx.categoryId)
+        let badge = LedgerPalette.category(category)
         Group {
             if enabled, let image { Image(uiImage: image).resizable().scaledToFill() }
-            else { Image(systemName: category.symbol).font(.body.weight(.medium)).foregroundStyle(.secondary) }
-        }.frame(width: 38, height: 38).background(Color(.tertiarySystemFill)).clipShape(Circle())
+            else { Image(systemName: category.symbol).font(.body.weight(.medium)).foregroundStyle(badge.ink) }
+        }.frame(width: 38, height: 38).background(badge.fill).clipShape(Circle())
         .task(id: "\(version)-\(enabled)-\(tx.merchant)") {
             image = nil
             guard enabled else { return }

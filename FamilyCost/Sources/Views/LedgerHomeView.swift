@@ -20,6 +20,7 @@ private enum SearchRange: String, CaseIterable {
 struct LedgerHomeView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @AppStorage("fc_hide_amounts") private var hideAmounts = false
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var searchText = ""
     @State private var filterCategoryId = ""
     @State private var filterMemberName = ""
@@ -94,7 +95,7 @@ struct LedgerHomeView: View {
                         })
                     }
             }
-            .background(Color(.systemGroupedBackground))
+            .background(LedgerPalette.paper)
             .navigationTitle("账单")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $searchText, placement:.navigationBarDrawer(displayMode:.automatic), prompt: "搜索商户、备注或标签")
@@ -296,6 +297,7 @@ struct LedgerHomeView: View {
                 if module == "摘要" {
                     Section {
                         summary(rows)
+                            .listRowBackground(LedgerPalette.summary)
                             .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView).maxY < 12 } action: { collapsed = $0 }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .simultaneousGesture(DragGesture(minimumDistance:30).onEnded { gesture in
@@ -372,7 +374,7 @@ struct LedgerHomeView: View {
 
     private func billBackground(_ tx:TransactionRecord) -> some View {
         let highlighted = viewModel.entryNotice?.rows.contains { $0.id == tx.id } == true
-        return Color(uiColor:.secondarySystemGroupedBackground)
+        return LedgerPalette.panel
             .overlay(accent.opacity(highlighted ? 0.09 : 0))
             .animation(reduceMotion ? nil : .easeOut(duration:0.2),value:highlighted)
     }
@@ -393,6 +395,36 @@ struct LedgerHomeView: View {
 
     private func money(_ cents: Int) -> String {
         MoneyFormat.ledgerAmount(cents, hidden: hideAmounts)
+    }
+
+    private func netAmount(_ expense:Int) -> some View {
+        let amount = PeekMoney(cents:expense,hidden:hideAmounts)
+            .font(.system(.largeTitle,design:.rounded,weight:.bold).monospacedDigit())
+            .foregroundStyle(hideAmounts || expense == 0 ? Color.primary : expense > 0 ? LedgerPalette.outflow : LedgerPalette.pine)
+            .lineLimit(1)
+            .contentTransition(.numericText())
+            .animation(reduceMotion ? nil : .snappy, value:expense)
+        return ViewThatFits(in:.horizontal) {
+            if !textSize.isAccessibilitySize && !filtering && !hideAmounts {
+                HStack(spacing:10) {
+                    amount.fixedSize()
+                    Spacer(minLength:0)
+                    LedgerHouse()
+                }
+            }
+            amount.minimumScaleFactor(0.55)
+        }
+    }
+
+    private func subtotal(_ label:String, _ value:Int, _ color:Color) -> some View {
+        VStack(alignment:.leading,spacing:3) {
+            Text(label).font(.caption).foregroundStyle(LedgerPalette.quiet)
+            Text(money(value)).font(.body.weight(.semibold).monospacedDigit())
+                .foregroundStyle(hideAmounts || value == 0 ? Color.primary : color)
+                .lineLimit(1).minimumScaleFactor(0.72)
+        }
+        .frame(maxWidth:.infinity,alignment:.leading)
+        .accessibilityElement(children:.combine)
     }
 
     private func summary(_ rows: [TransactionRecord]) -> some View {
@@ -416,28 +448,20 @@ struct LedgerHomeView: View {
                 }.buttonStyle(.plain).accessibilityLabel(hideAmounts ? "显示金额" : "隐藏金额")
                 if !selecting { filters.buttonStyle(.plain) }
             }.foregroundStyle(.secondary)
-            PeekMoney(cents:expense,hidden:hideAmounts)
-                .font(.system(.largeTitle,design:.rounded,weight:.bold).monospacedDigit())
-                .minimumScaleFactor(0.55).lineLimit(1)
-                .contentTransition(.numericText())
-                .animation(reduceMotion ? nil : .snappy, value: expense)
+            netAmount(expense)
             if showChange, !filtering, !hideAmounts, let previousNet {
                 let difference = expense - previousNet
                 Label("较上月同期" + (difference > 0 ? "多 " : difference < 0 ? "少 " : "") + (difference == 0 ? "持平" : money(abs(difference))),
                       systemImage:difference == 0 ? "minus" : difference > 0 ? "arrow.up.right" : "arrow.down.right")
                     .font(.caption.weight(.medium)).foregroundStyle(difference > 0 ? Color.orange : Color.secondary)
             }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 20) {
-                    Text("收入 \(money(income))")
-                    Text("结余 \(money(income - expense))")
-                }
-                VStack(alignment: .leading) {
-                    Text("收入 \(money(income))")
-                    Text("结余 \(money(income - expense))")
-                }
+            Divider().padding(.vertical,4)
+            let compactTotals = textSize.isAccessibilitySize || (!hideAmounts && max(money(income).count,money(income-expense).count) > 13)
+            let totals = compactTotals ? AnyLayout(VStackLayout(alignment:.leading,spacing:9)) : AnyLayout(HStackLayout(spacing:12))
+            totals {
+                subtotal("收入",income,LedgerPalette.pine)
+                subtotal("结余",income-expense,income < expense ? LedgerPalette.outflow : LedgerPalette.balance)
             }
-            .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
         }
         .padding(.vertical, 6)
     }
@@ -542,7 +566,7 @@ extension BillCategory {
 }
 
 struct TransactionRow: View {
-    @Environment(\.ledgerAccent) private var accent
+    @AppStorage("fc_color_amounts") private var colorAmounts = true
     @Environment(\.dynamicTypeSize) private var typeSize
     @EnvironmentObject private var model: AppViewModel
     @AppStorage("fc15_mask_names") private var maskNames = false
@@ -563,7 +587,7 @@ struct TransactionRow: View {
                 .overlay(alignment: .bottomTrailing) {
                     if tx.isFamilyBill {
                         MemberAvatar(member: tx.paidByMemberId, name: tx.paidByName, size: 17)
-                            .overlay(Circle().stroke(Color(.secondarySystemGroupedBackground), lineWidth: 1.5))
+                            .overlay(Circle().stroke(LedgerPalette.panel, lineWidth: 1.5))
                             .offset(x: 3, y: 3)
                     }
                 }
@@ -581,7 +605,7 @@ struct TransactionRow: View {
             VStack(alignment: stacked ? .leading : .trailing, spacing: 4) {
                 Text(tx.amountLabel(hidden: hidden))
                     .font(.body.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(!hidden && (tx.type == .income || tx.type == .refund) ? accent : Color.primary)
+                    .foregroundStyle(!hidden && colorAmounts ? LedgerPalette.transaction(tx.type) : Color.primary)
                     .lineLimit(1).minimumScaleFactor(0.65)
                 Text(tx.occurredDate, style: .time).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }.layoutPriority(1)

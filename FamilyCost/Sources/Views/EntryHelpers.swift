@@ -95,7 +95,7 @@ struct EntryCategoryShortcut: View {
             VStack(spacing: 4) {
                 if !typeSize.isAccessibilitySize {
                     Image(systemName: item.symbol).font(.body)
-                        .foregroundStyle(selected ? accent : Color.secondary)
+                        .foregroundStyle(selected ? accent : LedgerPalette.category(item).ink)
                 }
                 Text(item.name)
                     .font(.caption.weight(selected ? .semibold : .regular))

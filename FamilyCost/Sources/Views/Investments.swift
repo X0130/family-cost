@@ -19,6 +19,7 @@ struct QuoteSample: Equatable {
 @MainActor
 final class WalletQuotes: ObservableObject {
     @Published private(set) var book: PriceBook
+    private(set) var prior = PriceBook()
     @Published private(set) var marks = [String:DayMark]()
     @Published private(set) var feedback = ""
     @Published private(set) var samples = [String:[PricePoint]]()
@@ -78,7 +79,6 @@ final class WalletQuotes: ObservableObject {
     }
     @Published private(set) var busy = false
     @Published private(set) var lastAttempt = Date.distantPast
-    @Published private(set) var warning = ""
     @Published private(set) var failed = Set<String>()
 
     init() {
@@ -96,20 +96,18 @@ final class WalletQuotes: ObservableObject {
     }
 
     func stale(_ kind: InvestmentKind) -> Bool {
-        if kind == .other { return false }
-        guard let tick = book.ticks[kind.rawValue], let day = book.fx?.day else { return true }
-        return failed.contains(kind.rawValue) || failed.contains("汇率") || Date().timeIntervalSince(tick.updatedAt) > 300 || Date().timeIntervalSince(day) > 4*86400 || lastAttempt == .distantPast
+        quoteStatus(kind,usd:false) != nil
     }
-    func timestamp(_ row:LedgerHolding) -> String {
+    func quoteStatus(_ kind:InvestmentKind, usd:Bool) -> String? {
+        PortfolioCurrency(usd:usd,book:book).quoteStatus(kind,failed:failed,initial:lastAttempt == .distantPast)
+    }
+    func timestamp(_ row:LedgerHolding, usd:Bool) -> String {
         let kind = row.item.kind
-        guard kind != .other else { return "手动估值" }
+        let status = quoteStatus(kind,usd:usd)
+        guard kind != .other else { return "手动估值" + (status.map { " · " + $0 } ?? "") }
         guard let tick = book.ticks[kind.rawValue] else { return "暂无报价" }
         let clock = tick.updatedAt.formatted(.dateTime.month().day().hour().minute())
-        if failed.contains(kind.rawValue) { return clock + " · 报价更新失败" }
-        if failed.contains("汇率") || book.fx == nil { return clock + " · 汇率不可用或延迟" }
-        if let day = book.fx?.day, Date().timeIntervalSince(day) > 4*86400 { return clock + " · 汇率较早" }
-        if Date().timeIntervalSince(tick.updatedAt) > 300 { return clock + " · 超过 5 分钟" }
-        return clock + (lastAttempt == .distantPast ? " · 缓存" : " · 最新报价")
+        return clock + " · " + (status ?? "最新报价")
     }
 
     func didMove(_ source:LedgerHolding,to destination:LedgerHolding) {
@@ -139,7 +137,8 @@ final class WalletQuotes: ObservableObject {
     }
     func refresh(manual:Bool = false) async {
         guard !busy else { if manual { notify("行情正在更新") }; return }
-        let remaining = 30 - Date().timeIntervalSince(lastAttempt)
+        let cooldown: TimeInterval = manual && !failed.isEmpty ? 5 : 30
+        let remaining = cooldown - Date().timeIntervalSince(lastAttempt)
         if remaining > 0 {
             if manual { notify("刚刚已刷新，\(Int(ceil(min(30,remaining)))) 秒后可重试") }
             return
@@ -151,12 +150,12 @@ final class WalletQuotes: ObservableObject {
         guard !Task.isCancelled, let encoded = try? JSONEncoder().encode(fresh) else { return }
         if needsFX && !errors.contains("汇率") { UserDefaults.standard.set(Date(),forKey:"market_fx_checked") }
         UserDefaults.standard.set(encoded,forKey:"market_cache_v1")
+        prior = book
         book = fresh
         lastAttempt = Date()
         failed = errors
-        if manual { notify(errors.isEmpty ? "行情请求完成" : "未能更新全部行情") }
+        if manual { notify(errors.isEmpty ? "已查询行情" : "部分行情未更新，请查看参考行情") }
         if let message = QuoteLimit.check(self) { notify(message) }
-        warning = errors.isEmpty ? "" : errors.sorted().joined(separator:"、") + " 更新失败，请检查网络后下拉重试。"
     }
 }
 
@@ -171,7 +170,7 @@ struct InvestmentLink: View {
     var body: some View {
         Button { showing = true } label: {
             HStack(spacing:10) {
-                Image(systemName:"chart.line.uptrend.xyaxis").foregroundStyle(.secondary).accessibilityHidden(true)
+                Image(systemName:"chart.line.uptrend.xyaxis").foregroundStyle(LedgerPalette.apricot).accessibilityHidden(true)
                 LabeledContent {
                     if !hidden, !portfolio.rows.isEmpty {
                         VStack(alignment:.trailing,spacing:3) {
@@ -179,7 +178,7 @@ struct InvestmentLink: View {
                                 Text(MoneyFormat.yuan(fromCents:amount)).fontWeight(.medium).foregroundStyle(.primary)
                                 if let change = quotes.dailyTotal(portfolio) {
                                     Text("今日 " + MoneyFormat.yuan(fromCents:change,signed:true))
-                                        .font(.caption).foregroundStyle(.secondary)
+                                        .font(.caption).foregroundStyle(LedgerPalette.market(change))
                                 }
                             } else {
                                 Text("待估值").foregroundStyle(.secondary)
@@ -223,7 +222,7 @@ struct InvestmentPage: View {
     }
     private var book: PriceBook { quotes.book }
     private var busy: Bool { quotes.busy }
-    private func stale(_ kind: InvestmentKind) -> Bool { quotes.stale(kind) }
+    private func stale(_ kind: InvestmentKind) -> Bool { quotes.quoteStatus(kind,usd:usd) != nil }
     private func money(_ cents: Int?) -> String {
         if hidden { return currency.symbol + "****" }
         guard let cents else { return "待估值" }
@@ -232,13 +231,14 @@ struct InvestmentPage: View {
     private func unavailablePrice(_ kind:InvestmentKind) -> String {
         if kind == .other { return usd && book.fx?.valid != true ? "缺少汇率" : "待估值" }
         if !usd, book.ticks[kind.rawValue] != nil, book.fx?.valid != true { return "缺少汇率" }
-        return "暂无报价"
+        if busy { return "查询中…" }
+        return quotes.failed.contains(kind.rawValue) ? "暂未获取报价" : "暂无报价"
     }
     var body: some View {
         List {
-            summary
+            summary.listRowBackground(LedgerPalette.panel)
             Section {
-                ForEach(portfolio.rows) { row in position(row) }
+                ForEach(portfolio.rows) { row in position(row).listRowBackground(LedgerPalette.panel) }
                 HStack {
                     Button { adding = true } label: { Label("添加持仓",systemImage:"plus").frame(minHeight:44) }
                     Spacer()
@@ -250,12 +250,13 @@ struct InvestmentPage: View {
             }
             Section {
                 DisclosureGroup("参考行情") {
-                    if !quotes.warning.isEmpty {
-                        Text(quotes.warning).font(.footnote).foregroundStyle(.secondary)
+                    if quotes.failed.contains(where:{ $0 != "汇率" }) && !busy {
+                        Text("部分行情未更新。下拉可重试，缺少报价的持仓暂不计入净资产。")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                     ForEach(InvestmentKind.quoted,id:\.self) { kind in ticker(kind) }
                     if let fx = book.fx, fx.valid {
-                        LabeledContent("美元兑人民币",value:NSDecimalNumber(decimal:fx.rate).stringValue + " · " + fx.date)
+                        LabeledContent("美元兑人民币",value:(quotes.failed.contains("汇率") ? "缓存 · " : "") + NSDecimalNumber(decimal:fx.rate).stringValue + " · " + fx.date)
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
                         LabeledContent("美元兑人民币",value:"暂无汇率").font(.caption).foregroundStyle(.secondary)
@@ -288,7 +289,9 @@ struct InvestmentPage: View {
                     if !hidden {
                         ForEach(portfolio.rows.filter { $0.item.kind == .other }) { row in
                             if let value = row.item.value(book), let cost = row.item.cost {
-                                LabeledContent(row.item.title + " · 持有盈亏",value:currency.gain(value-cost))
+                                LabeledContent(row.item.title + " · 持有盈亏") {
+                                    Text(currency.gain(value-cost)).foregroundStyle(LedgerPalette.market(value-cost))
+                                }
                             }
                         }
                     }
@@ -347,13 +350,13 @@ struct InvestmentPage: View {
         let amount = currency.gain(change)
         let percent = rate(rows,change:change)
         if !hidden, amount != "—" {
-            let color: Color = change > 0 ? .red : change < 0 ? .green : .secondary
+            let color = LedgerPalette.market(change)
             let gain = HStack(spacing:4) {
                 if compact { Text("今日").font(.caption).foregroundStyle(.secondary).accessibilityLabel("今日估算盈亏") }
                 Text(amount).font(.subheadline.weight(.medium)).foregroundStyle(color)
                     .contentTransition(.numericText())
             }
-            let ratio = Text(percent).font(.caption).foregroundStyle(.secondary)
+            let ratio = Text(percent).font(.caption).foregroundStyle(color)
             ViewThatFits(in:.horizontal) {
                 HStack(spacing:6) {
                     gain
@@ -383,6 +386,7 @@ struct InvestmentPage: View {
                     Text("暂无持仓").font(.title3.weight(.medium))
                 } else {
                     Text(money(total))
+                        .foregroundStyle(.primary)
                         .font(.system(.largeTitle,design:.rounded,weight:.bold).monospacedDigit()).minimumScaleFactor(0.5).lineLimit(1)
                         .contentTransition(.numericText())
                     if snapshot.incomplete {
@@ -398,6 +402,9 @@ struct InvestmentPage: View {
                             LabeledContent("今日盈亏（估算）") {
                                 dailyGain(day,rows:snapshot.rows,compact:false)
                             }.font(.subheadline)
+                            if usd, let status = currency.fxStatus(failed:quotes.failed.contains("汇率")) {
+                                Text("盈亏换算 · " + status).font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                         if let value = book.total(items),value > 0 {
                             let assets = model.visibleAccounts.reduce(Double(value)) { $0 + max(0,Double($1.currentBalanceCents)) }
@@ -419,13 +426,18 @@ struct InvestmentPage: View {
                 Spacer()
                 if let price = currency.price(kind), let cents = MarketMath.cents(price) {
                     let value = price < 10 ? currency.symbol + price.formatted(.number.precision(.fractionLength(4))) : currency.display(cents)
-                    Text(value + "/" + kind.unit).monospacedDigit().fontWeight(.medium)
+                    let move = quotes.quoteStatus(kind,usd:usd) == nil ? currency.movement(kind,since:quotes.prior) : 0
+                    let arrow = move > 0 ? "↑ " : move < 0 ? "↓ " : ""
+                    Text(arrow + value + "/" + kind.unit).monospacedDigit().fontWeight(.medium)
+                        .foregroundStyle(move == 0 ? Color.primary : LedgerPalette.market(move))
                         .lineLimit(1).minimumScaleFactor(0.7)
+                        .accessibilityLabel((move > 0 ? "较上次报价上涨，" : move < 0 ? "较上次报价下跌，" : "") + value + "/" + kind.unit)
                 } else { Text(unavailablePrice(kind)).foregroundStyle(.secondary) }
             }
             if let tick = book.ticks[kind.rawValue] {
                 let source = tick.feed?.rawValue ?? "Gold API"
-                Text((stale(kind) ? "缓存或延迟 · " : "") + source + " · " + tick.updatedAt.formatted(date:.abbreviated,time:.standard))
+                let status = quotes.quoteStatus(kind,usd:usd).map { $0 + " · " } ?? ""
+                Text(status + source + " · " + tick.updatedAt.formatted(date:.abbreviated,time:.standard))
                     .font(.caption).foregroundStyle(.secondary)
                 if currency.price(kind) == nil {
                     Text("$" + NSDecimalNumber(decimal:tick.price).stringValue + (kind == .gold ? "/金衡盎司" : "/枚")).font(.caption)

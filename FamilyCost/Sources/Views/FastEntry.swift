@@ -3,7 +3,7 @@ import SwiftUI
 // The same neutral keypad is used for quick entry and inline amount changes.
 struct CashPadBackdrop: View {
     var body:some View {
-        Color(uiColor: .systemGroupedBackground).ignoresSafeArea(edges: .bottom)
+        LedgerPalette.paper.ignoresSafeArea(edges: .bottom)
     }
 }
 
@@ -17,8 +17,8 @@ struct CashKeyStyle: ButtonStyle {
     private var fill: Color {
         guard environment.isEnabled else { return Color(uiColor: .systemGray5) }
         switch kind {
-        case .digit: return Color(uiColor: .secondarySystemGroupedBackground)
-        case .command: return Color(uiColor: .systemGray4)
+        case .digit: return LedgerPalette.panel
+        case .command: return LedgerPalette.command
         case .save: return environment.ledgerAccent
         }
     }

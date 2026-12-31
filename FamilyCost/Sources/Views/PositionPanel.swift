@@ -6,7 +6,6 @@ struct PositionPanel: View {
     @ObservedObject var quotes: WalletQuotes
     @EnvironmentObject private var model: AppViewModel
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.ledgerAccent) private var accent
     @State private var adding = true
     @State private var delta = ""
     @State private var newCost = ""
@@ -49,7 +48,7 @@ struct PositionPanel: View {
                         } else {
                             Text("待估值").font(.title3.weight(.medium))
                         }
-                        Text(quotes.timestamp(row)).font(.caption).foregroundStyle(.secondary)
+                        Text(quotes.timestamp(row,usd:usd)).font(.caption).foregroundStyle(.secondary)
                     }.padding(.vertical,4)
                     LabeledContent("持仓数量",value:item.units + " " + item.kind.unit).monospacedDigit()
                     PositionOwner(shared:$shared)
@@ -137,8 +136,10 @@ struct PositionPanel: View {
             Text("缺少换算汇率").foregroundStyle(.secondary)
         } else if let first = samples.first, let last = samples.last, samples.count > 1, first.price > 0 {
             let rate = NSDecimalNumber(decimal:(last.price-first.price)/first.price).doubleValue * 100
-            LabeledContent(first.date.formatted(.dateTime.month().day()) + " – " + last.date.formatted(.dateTime.month().day()),
-                           value:String(format:"%+.2f%%",rate))
+            let accent = LedgerPalette.market(rate)
+            LabeledContent(first.date.formatted(.dateTime.month().day()) + " – " + last.date.formatted(.dateTime.month().day())) {
+                Text(String(format:"%+.2f%%",rate)).foregroundStyle(accent)
+            }
             Chart(samples,id:\.date) { point in
                 let value = NSDecimalNumber(decimal:currency.fromYuan(point.price) ?? point.price).doubleValue
                 LineMark(x:.value("日期",point.date),y:.value("单价",value)).foregroundStyle(accent)

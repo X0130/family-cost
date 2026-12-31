@@ -20,7 +20,7 @@ enum HomeLayout {
         case 2: return .indigo
         case 3: return .pink
         case 4: return .orange
-        default: return dark ? Color(red: 0.34, green: 0.84, blue: 0.76) : Color(red: 0.06, green: 0.46, blue: 0.43)
+        default: return LedgerPalette.pine
         }
     }
 }
@@ -35,6 +35,7 @@ struct HomePreferences: View {
     @AppStorage("fc_layout_v13") private var order = HomeLayout.standard
     @AppStorage("fc_defaults_v13") private var suggest = true
     @AppStorage("fc_icons_v13") private var icons = true
+    @AppStorage("fc_color_amounts") private var colorAmounts = true
     @AppStorage("fc_personal_limit") private var budget = 0
     @AppStorage("fc_hide_amounts") private var hidden = false
     @State private var input = ""
@@ -49,7 +50,7 @@ struct HomePreferences: View {
                             Circle().fill(HomeLayout.tint(i, dark: false)).frame(width: 36, height: 36)
                                 .overlay { if theme == i { Image(systemName: "checkmark").foregroundStyle(.white) } }
                                 .frame(maxWidth: .infinity, minHeight: 44)
-                        }.buttonStyle(.plain).accessibilityLabel(["松绿","海蓝","靛紫","玫瑰","橙色"][i])
+                        }.buttonStyle(.plain).accessibilityLabel(["松绿与杏色","海蓝","靛紫","玫瑰","橙色"][i])
                             .accessibilityAddTraits(theme == i ? .isSelected : [])
                     }
                 }
@@ -67,6 +68,7 @@ struct HomePreferences: View {
                         Text("晨光").tag("DawnIcon")
                     }
                 }
+                Toggle("逐笔着色", isOn: $colorAmounts)
                 Toggle("显示商户图标", isOn: $icons)
             }
             if WidgetStore.defaults != nil {
@@ -183,7 +185,7 @@ struct FavoritesBar: View {
             }
         }
         .listRowInsets(visible.isEmpty ? EdgeInsets() : nil)
-        .listRowBackground(visible.isEmpty ? Color.clear : Color(.secondarySystemGroupedBackground))
+        .listRowBackground(visible.isEmpty ? Color.clear : LedgerPalette.panel)
         .environment(\.defaultMinListRowHeight,visible.isEmpty ? 0 : 44)
         .task(id: pins + ":" + String(model.dataRevision)) {
             do { items = try DatabaseManager.shared.pinnedTransactions(pins.components(separatedBy: ",").filter { !$0.isEmpty }) }

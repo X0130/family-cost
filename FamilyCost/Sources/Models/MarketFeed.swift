@@ -3,6 +3,11 @@ import Foundation
 // Only public instrument IDs are sent. Requests never contain balances, ledger IDs
 // or which of the supported instruments the user holds.
 enum MarketFeed {
+    static let freshFor: TimeInterval = 300
+    static let paprikaIDs: [InvestmentKind: String] = [
+        .bitcoin:"btc-bitcoin", .ethereum:"eth-ethereum", .bnb:"bnb-binance-coin",
+        .usdt:"usdt-tether", .opg:"opg-opengradient"
+    ]
     static let cryptoURL = "https://api.coingecko.com/api/v3/simple/price?ids=" +
         InvestmentKind.coins.compactMap(\.coinID).joined(separator:"%2C") +
         "&vs_currencies=usd&include_last_updated_at=true"
@@ -32,10 +37,34 @@ enum MarketFeed {
         let time: String
         func tick(for kind: InvestmentKind) -> MarketTick? {
             let parser = ISO8601DateFormatter()
-            if time.contains(".") { parser.formatOptions = [.withInternetDateTime,.withFractionalSeconds] }
-            guard let date = parser.date(from:time), let usd = MarketMath.number(price) else { return nil }
+            // Coinbase timestamps may carry nine fractional digits. Normalize
+            // them for Foundation versions that only accept milliseconds.
+            let stamp = time.replacingOccurrences(of:#"(\.\d{3})\d+Z$"#,with:"$1Z",options:.regularExpression)
+            if stamp.contains(".") { parser.formatOptions = [.withInternetDateTime,.withFractionalSeconds] }
+            guard kind.coinID != nil, let date = parser.date(from:stamp),
+                  price.range(of:#"^[0-9]{1,10}(\.[0-9]{1,18})?$"#,options:.regularExpression) != nil,
+                  let usd = Decimal(string:price,locale:Locale(identifier:"en_US_POSIX")), usd > 0 else { return nil }
             return MarketTick(symbol:kind.rawValue,currency:"USD",price:usd,updatedAt:date,feed:.coinbase)
         }
+    }
+
+    struct PaprikaTicker: Decodable {
+        struct Quote: Decodable { let price: Decimal }
+        let id, symbol: String
+        let last_updated: Date
+        let quotes: [String:Quote]
+
+        func tick(for kind: InvestmentKind) -> MarketTick? {
+            guard id == paprikaIDs[kind], symbol == kind.rawValue,
+                  let usd = quotes["USD"]?.price, usd > 0 else { return nil }
+            return MarketTick(symbol:symbol,currency:"USD",price:usd,updatedAt:last_updated,feed:.coinPaprika)
+        }
+    }
+
+    static func paprika(_ kind: InvestmentKind) async -> MarketTick? {
+        guard !Task.isCancelled, let id = paprikaIDs[kind] else { return nil }
+        let ticker = try? await PriceBook.fetch("https://api.coinpaprika.com/v1/tickers/" + id,as:PaprikaTicker.self)
+        return ticker?.tick(for:kind)
     }
 
     static func individual(_ kind: InvestmentKind) async -> MarketTick? {
@@ -56,21 +85,54 @@ enum MarketFeed {
         return try? await PriceBook.fetch("https://api.frankfurter.dev/v2/rate/USD/CNY",as:ReferenceFX.self)
     }
 
+    // Both alternatives quote USD directly. Never treat USDT as one dollar.
+    // Keep the newest valid delayed observation if neither source is fresh.
+    static func fallback(_ kind: InvestmentKind, cached: MarketTick?,
+                         primary: @escaping @Sendable (InvestmentKind) async -> MarketTick?,
+                         alternate: @escaping @Sendable (InvestmentKind) async -> MarketTick?) async -> MarketTick? {
+        await withTaskGroup(of:MarketTick?.self) { sources in
+            sources.addTask { await primary(kind) }
+            sources.addTask { await alternate(kind) }
+            var newest: MarketTick?
+            for await candidate in sources {
+                let now = Date()
+                guard let candidate, candidate.valid(for:kind,now:now) else { continue }
+                if let cached, cached.valid(for:kind,now:now), candidate.updatedAt < cached.updatedAt { continue }
+                if let newest, candidate.updatedAt <= newest.updatedAt { continue }
+                newest = candidate
+                if now.timeIntervalSince(candidate.updatedAt) <= freshFor {
+                    sources.cancelAll()
+                    break
+                }
+            }
+            return newest
+        }
+    }
+
     static func refresh(_ current: PriceBook, needsFX: Bool) async -> (book:PriceBook, errors:Set<String>) {
         async let fx = rates(ifNeeded:needsFX)
         async let gold = individual(.gold)
-        let batch = try? await PriceBook.fetch(cryptoURL,as:[String:CoinPrice].self)
+        let batch = try? await PriceBook.fetch(cryptoURL,as:[String:CoinPrice].self,timeout:4)
         var fresh = current
         var errors = Set<String>()
+        var received = Set<String>()
         await withTaskGroup(of:(InvestmentKind, MarketTick?).self) { group in
             for kind in InvestmentKind.coins {
                 let tick = kind.coinID.flatMap { batch?[$0]?.tick(for:kind) }
-                if fresh.merge(tick,for:kind), let tick, Date().timeIntervalSince(tick.updatedAt) <= 300 { continue }
+                if fresh.merge(tick,for:kind), let tick {
+                    received.insert(kind.rawValue)
+                    if Date().timeIntervalSince(tick.updatedAt) <= freshFor { continue }
+                }
                 guard !Task.isCancelled else { return }
-                group.addTask { (kind, await individual(kind)) }
+                let cached = fresh.ticks[kind.rawValue]
+                group.addTask {
+                    let result = await fallback(kind,cached:cached,primary:{ await individual($0) },
+                                                alternate:{ await paprika($0) })
+                    return (kind,result)
+                }
             }
             for await (kind, tick) in group {
-                if !fresh.merge(tick,for:kind) { errors.insert(kind.rawValue) }
+                if !fresh.merge(tick,for:kind), !received.contains(kind.rawValue) { errors.insert(kind.rawValue) }
             }
         }
         let goldTick = await gold

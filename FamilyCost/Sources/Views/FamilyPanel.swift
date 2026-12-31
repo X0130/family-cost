@@ -11,13 +11,13 @@ struct MemberAvatar: View {
     var body: some View {
         let _ = version
         ZStack {
-            Circle().fill(Color(.secondarySystemFill))
+            Circle().fill(LedgerPalette.peach)
             if let data = UserDefaults.standard.data(forKey: "fc_avatar_" + member),
                let image = UIImage(data: data) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Text(String(name.suffix(1))).font(.system(size: size * 0.46, weight: .semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(LedgerPalette.apricot)
             }
         }
         .frame(width: size, height: size).clipShape(Circle())

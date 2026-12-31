@@ -46,7 +46,6 @@ struct YieldHistory: Codable, Equatable {
 struct ReturnChart: View {
     let history: YieldHistory
     let currency: PortfolioCurrency
-    @Environment(\.ledgerAccent) private var accent
     @State private var days = 7
     var body: some View {
         let points = history.series(days).compactMap { point -> YieldHistory.Sample? in
@@ -60,13 +59,16 @@ struct ReturnChart: View {
             Text("365 天").tag(365)
         }.pickerStyle(.segmented)
         if let last = points.last {
+            let accent = LedgerPalette.market(last.sum)
             VStack(spacing:6) {
                 LabeledContent("累计盈亏") {
                     Text(String(format:"%+.2f",last.sum) + " " + currency.code)
-                        .font(.body.weight(.semibold)).foregroundStyle(.primary)
+                        .font(.body.weight(.semibold)).foregroundStyle(accent)
                 }
                 if let rate = last.percent, rate.isFinite {
-                    LabeledContent("收益率",value:String(format:"%+.2f%%",rate)).font(.subheadline)
+                    LabeledContent("收益率") {
+                        Text(String(format:"%+.2f%%",rate)).foregroundStyle(LedgerPalette.market(rate))
+                    }.font(.subheadline)
                 }
             }.monospacedDigit()
             Chart {

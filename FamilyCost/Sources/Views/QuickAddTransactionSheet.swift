@@ -536,7 +536,7 @@ struct QuickAddTransactionSheet: View {
                     .monospacedDigit().lineLimit(longExpression ? nil : 1).minimumScaleFactor(0.35)
                     .multilineTextAlignment(.leading)
             }
-            .foregroundStyle(.primary)
+            .foregroundStyle((MoneyFormat.expressionCents(amountString) ?? 0) > 0 ? LedgerPalette.transaction(type) : Color.primary)
             .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
             .contentShape(Rectangle())
         }
@@ -593,7 +593,7 @@ struct QuickAddTransactionSheet: View {
                 fieldLabel("分类",item.symbol).fixedSize()
                 Spacer(minLength:0)
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(item.name)
+                    Text(item.name).foregroundStyle(LedgerPalette.category(item).ink)
                     if let parent = item.parentID {
                         Text(BillCategory.find(parent).name).font(.caption).foregroundStyle(.secondary)
                     }
@@ -809,12 +809,13 @@ struct QuickAddTransactionSheet: View {
             amountHeader.listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top:4,leading:0,bottom:2,trailing:0))
             if showSentence { sentenceForm }
-            paymentFields.disabled(voice.active)
+            paymentFields.disabled(voice.active).listRowBackground(LedgerPalette.panel)
             if !grid && !hidden && !voice.active && !showSentence && (isFamily ? familyRecents : personalRecents) && (type == .expense || type == .income) {
                 FrequentEntryCategories(rows:recent,kind:type,selected:categoryId,member:DatabaseManager.shared.currentMemberId,moment:date,smart:intelligent,pick:pickCategory)
             }
         }
         .listStyle(.insetGrouped).listSectionSpacing(8)
+        .scrollContentBackground(.hidden).background(LedgerPalette.paper)
         .transaction(value: type) { transaction in
             transaction.animation = nil
             transaction.disablesAnimations = true

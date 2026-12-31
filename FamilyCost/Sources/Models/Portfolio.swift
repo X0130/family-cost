@@ -54,7 +54,7 @@ struct Holding: Identifiable, Codable, Equatable {
 
 struct MarketTick: Codable {
     enum Feed: String, Codable {
-        case coinGecko = "CoinGecko", coinbase = "Coinbase"
+        case coinGecko = "CoinGecko", coinbase = "Coinbase", coinPaprika = "CoinPaprika"
     }
     let symbol: String
     let currency: String
@@ -109,9 +109,9 @@ struct PriceBook: Codable {
         }
         return total
     }
-    static func fetch<T: Decodable>(_ path: String, as type: T.Type) async throws -> T {
+    static func fetch<T: Decodable>(_ path: String, as type: T.Type, timeout: TimeInterval = 6) async throws -> T {
         guard let url = URL(string:path) else { throw URLError(.badURL) }
-        let request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:10)
+        let request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:timeout)
         let (data,response) = try await URLSession.shared.data(for:request)
         guard (response as? HTTPURLResponse)?.statusCode == 200, data.count < 16384 else { throw URLError(.badServerResponse) }
         let decoder = JSONDecoder()
@@ -180,6 +180,21 @@ struct PortfolioCurrency {
     let book: PriceBook
     var symbol: String { usd ? "$" : "¥" }
     var code: String { usd ? "USD" : "CNY" }
+    func fxStatus(failed:Bool, now:Date = Date()) -> String? {
+        guard let fx = book.fx, fx.valid, let day = fx.day else { return "缺少汇率" }
+        if failed { return "缓存汇率" }
+        return now.timeIntervalSince(day) > 4*86400 ? "汇率较早" : nil
+    }
+    func quoteStatus(_ kind:InvestmentKind, failed:Set<String>, initial:Bool, now:Date = Date()) -> String? {
+        // Manual assets are recorded in yuan. All market instruments are quoted in USD.
+        if kind != .other {
+            guard let tick = book.ticks[kind.rawValue], tick.valid(for:kind,now:now) else { return "暂无报价" }
+            if initial || failed.contains(kind.rawValue) { return "上次缓存" }
+            if now.timeIntervalSince(tick.updatedAt) > MarketFeed.freshFor { return "延迟报价" }
+        }
+        let needsConversion = kind == .other ? usd : !usd
+        return needsConversion ? fxStatus(failed:failed.contains("汇率"),now:now) : nil
+    }
     func fromYuan(_ amount: Decimal) -> Decimal? {
         guard usd else { return amount }
         guard let fx = book.fx, fx.valid else { return nil }
@@ -189,6 +204,19 @@ struct PortfolioCurrency {
         guard usd else { return book.price(kind) }
         guard let tick = book.ticks[kind.rawValue], tick.valid(for:kind,now:Date()) else { return nil }
         return MarketMath.convert(usd:tick.price,rate:1,gold:kind == .gold)
+    }
+    // Compare consecutive, like-for-like quotes only. A source switch, a stale
+    // observation or a new exchange rate must not appear as a market move.
+    func movement(_ kind:InvestmentKind, since previous:PriceBook, now:Date = Date()) -> Int {
+        guard let tick = book.ticks[kind.rawValue], let old = previous.ticks[kind.rawValue],
+              tick.feed == old.feed, tick.updatedAt > old.updatedAt,
+              now.timeIntervalSince(old.updatedAt) <= MarketFeed.freshFor,
+              usd || book.fx?.rate == previous.fx?.rate,
+              let value = price(kind), let prior = PortfolioCurrency(usd:usd,book:previous).price(kind) else { return 0 }
+        var a = value, b = prior, x = Decimal(), y = Decimal()
+        NSDecimalRound(&x,&a,value < 10 ? 4 : 2,.plain)
+        NSDecimalRound(&y,&b,prior < 10 ? 4 : 2,.plain)
+        return x > y ? 1 : x < y ? -1 : 0
     }
     func value(_ holding:Holding) -> Int? {
         guard usd else { return holding.value(book) }

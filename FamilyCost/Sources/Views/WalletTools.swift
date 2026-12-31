@@ -47,6 +47,7 @@ struct BalanceSummary: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.subheadline).foregroundStyle(.secondary)
             PeekMoney(cents:assets - debt,hidden:hidden)
+                .foregroundStyle(hidden || assets == debt ? Color.primary : assets > debt ? LedgerPalette.pine : LedgerPalette.outflow)
                 .font(.system(.largeTitle,design:.rounded,weight:.bold).monospacedDigit())
                 .lineLimit(1).minimumScaleFactor(0.55)
                 .contentTransition(.numericText()).animation(.snappy,value:assets - debt)

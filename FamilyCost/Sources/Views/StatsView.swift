@@ -298,6 +298,7 @@ struct StatsView: View {
                     Image(systemName:"chevron.right").font(.caption2).accessibilityHidden(true)
                 }.font(.subheadline).foregroundStyle(.secondary)
                 Text(money(amount)).font(.body.weight(.medium).monospacedDigit())
+                    .foregroundStyle(hideAmounts || amount == 0 ? Color.primary : amount < 0 ? LedgerPalette.outflow : route == .income ? LedgerPalette.pine : LedgerPalette.balance)
                     .lineLimit(1).minimumScaleFactor(0.62)
             }
             .frame(maxWidth:.infinity, minHeight:48, alignment:.leading)
@@ -322,6 +323,7 @@ struct StatsView: View {
             Button { metric = .net } label: {
                 HStack {
                     Text(money(net))
+                        .foregroundStyle(hideAmounts || net == 0 ? Color.primary : net > 0 ? LedgerPalette.outflow : LedgerPalette.pine)
                         .font(.system(.largeTitle,design:.rounded,weight:.bold).monospacedDigit())
                         .lineLimit(1).minimumScaleFactor(0.5)
                     Image(systemName:"chevron.right").font(.footnote).foregroundStyle(.secondary)
@@ -346,7 +348,7 @@ struct StatsView: View {
         let net = rows.reduce(0) { $0 + $1.netCost }
         let gross = rows.reduce(0) { $0 + max(0, $1.netCost) }
         return Section {
-            totals
+            totals.listRowBackground(LedgerPalette.panel)
             if rows.isEmpty {
                 Text("这段时间还没有账单").font(.subheadline).foregroundStyle(.secondary)
             } else {

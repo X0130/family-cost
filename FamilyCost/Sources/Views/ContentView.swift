@@ -34,6 +34,8 @@ struct LedgerWidth: ViewModifier {
     @State private var margin: CGFloat = 0
     func body(content: Content) -> some View {
         content
+            .scrollContentBackground(.hidden)
+            .background(LedgerPalette.paper)
             .safeAreaPadding(.horizontal,margin)
             .onGeometryChange(for:CGFloat.self) { geometry in
                 max(0,(geometry.size.width - 940) / 2)
@@ -104,7 +106,7 @@ struct ContentView: View {
             .padding(.bottom, 4)
             .frame(maxWidth:.infinity)
             .background {
-                Color(.systemGroupedBackground).ignoresSafeArea(edges:.bottom)
+                LedgerPalette.paper.ignoresSafeArea(edges:.bottom)
             }
         }
         .environment(\.appTabSelection, $selectedTab)
@@ -225,7 +227,7 @@ struct ContentView: View {
 private struct NavigationMaterial: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .background(Color(.secondarySystemGroupedBackground),in:Capsule())
+            .background(LedgerPalette.panel,in:Capsule())
             .overlay { Capsule().strokeBorder(Color(.separator).opacity(0.38),lineWidth:0.6).allowsHitTesting(false) }
             .shadow(color:.black.opacity(0.10),radius:10,y:3)
     }
