@@ -214,18 +214,18 @@ struct ScreenshotReview: View {
         }
     }
     private func entryCard(_ binding:Binding<ScannedEntry>,index:Int) -> some View {
-        @Binding var row = binding
+        let row = binding.wrappedValue
         return VStack(alignment:.leading,spacing:6) {
             HStack(spacing:8) {
                 Button {
-                    row.selected.toggle()
-                    if row.selected && row.needsAccounts { row.expanded = true }
+                    binding.wrappedValue.selected.toggle()
+                    if binding.wrappedValue.selected && row.needsAccounts { binding.wrappedValue.expanded = true }
                 } label: {
                     Image(systemName:row.selected ? "checkmark.circle.fill" : "circle")
                         .font(.title2).foregroundStyle(row.selected ? LedgerPalette.pine : Color.secondary)
                         .frame(width:40,height:44)
                 }.buttonStyle(.plain).accessibilityLabel(row.selected ? "取消选择第 \(index) 笔" : "选择第 \(index) 笔")
-                Button { row.expanded.toggle() } label: {
+                Button { binding.wrappedValue.expanded.toggle() } label: {
                     VStack(alignment:.leading,spacing:5) {
                         HStack(alignment:.firstTextBaseline) {
                             Text("\(index). " + row.merchant).lineLimit(2)
@@ -243,22 +243,22 @@ struct ScreenshotReview: View {
             if row.selected && row.date > Date() { Text("时间晚于现在，请调整日期或时间。").font(.footnote).foregroundStyle(.orange) }
             if row.expanded {
                 Divider()
-                TextField("商户",text:$row.merchant)
-                LabeledContent("金额") { TextField("0.00",text:$row.amount).multilineTextAlignment(.trailing).keyboardType(.decimalPad) }
-                DatePicker("时间",selection:$row.date,displayedComponents:.hourAndMinute)
-                Picker("类型",selection:$row.kind) {
+                TextField("商户",text:binding.merchant)
+                LabeledContent("金额") { TextField("0.00",text:binding.amount).multilineTextAlignment(.trailing).keyboardType(.decimalPad) }
+                DatePicker("时间",selection:binding.date,displayedComponents:.hourAndMinute)
+                Picker("类型",selection:binding.kind) {
                     ForEach(TransactionType.allCases,id:\.self) { Text($0.displayName).tag($0) }
                 }.pickerStyle(.segmented).onChange(of:row.kind) { _, kind in
-                    row.category = ScannedEntry.suggested(kind,row.merchant)
-                    row.target = ""
+                    binding.wrappedValue.category = ScannedEntry.suggested(kind,row.merchant)
+                    binding.wrappedValue.target = ""
                 }
                 if row.kind != .transfer {
-                    CategoryButton(kind:row.categoryType,value:row.category) { row.category = $0 }
+                    CategoryButton(kind:row.categoryType,value:row.category) { binding.wrappedValue.category = $0 }
                 }
                 if !row.method.isEmpty { Text("图中付款方式 · " + row.method).font(.footnote).foregroundStyle(.secondary) }
-                accountPicker(row.kind == .transfer ? "转出" : "账户",$row.source)
+                accountPicker(row.kind == .transfer ? "转出" : "账户",binding.source)
                 if row.kind == .transfer {
-                    accountPicker("转入",$row.target)
+                    accountPicker("转入",binding.target)
                     if row.needsAccounts { Text("请选择两个不同账户。").font(.footnote).foregroundStyle(.orange) }
                 }
             }
