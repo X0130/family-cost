@@ -29,11 +29,20 @@ struct ProfileButton: View {
     @EnvironmentObject private var model: AppViewModel
     @AppStorage(LedgerAppearance.key) private var appearance = LedgerAppearance.system
     @State private var open = false
+    @AppStorage("fc_alert_amount") private var threshold = 1000
+    private var hasPending: Bool {
+        guard model.scope != .personal else { return false }
+        return (model.pendingUploads > 0 && model.remoteConfig.isConfigured) ||
+            model.transactions(for:.family).contains {
+                $0.type == .expense && $0.amountCents >= threshold*100 && $0.partnerAckBy.isEmpty &&
+                $0.paidByMemberId != DatabaseManager.shared.currentMemberId
+            }
+    }
     var body: some View {
         Button { open = true } label: {
             MemberAvatar(member: DatabaseManager.shared.currentMemberId, name: model.memberName)
                 .overlay(alignment: .bottomTrailing) {
-                    if model.pendingUploads > 0 && model.remoteConfig.isConfigured {
+                    if hasPending {
                         Circle().fill(.orange).frame(width: 10, height: 10)
                             .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 1.5))
                     }
@@ -44,7 +53,7 @@ struct ProfileButton: View {
         .buttonStyle(.plain)
         .accessibilityLabel("我的与设置")
         .accessibilityHint("更改外观模式、管理账本或查看版本")
-        .accessibilityValue(model.pendingUploads > 0 && model.remoteConfig.isConfigured ? "\(model.pendingUploads) 笔待核对" : "")
+        .accessibilityValue(hasPending ? "有家庭事项待处理" : "")
         .sheet(isPresented: $open) {
             AutomationGuideView()
                 .preferredColorScheme(appearance.scheme)

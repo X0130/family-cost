@@ -192,7 +192,7 @@ enum BillResolver {
         return String(text[r])
     }
 
-    private static func matchAccount(paymentMethod: String, accounts: [Account]) -> Account? {
+    static func matchAccount(paymentMethod: String, accounts: [Account]) -> Account? {
         guard !paymentMethod.isEmpty else { return nil }
         let normalized = paymentMethod.lowercased()
         if normalized.contains(Account.pocketKeyword) {

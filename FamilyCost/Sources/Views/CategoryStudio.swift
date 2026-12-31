@@ -55,6 +55,11 @@ struct CategoryStudio: View {
                 }
             }
             .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+            if !income && query.isEmpty {
+                NavigationLink { MonthlyBudgetEditor(personal: !family) } label: {
+                    Label(family ? "家庭月预算" : "个人月预算", systemImage:"calendar")
+                }
+            }
             Section {
                 if rows.isEmpty && !query.isEmpty {
                     ContentUnavailableView.search(text: query).listRowBackground(Color.clear)

@@ -317,3 +317,139 @@ enum PaymentLayoutParser {
             .trimmingCharacters(in: CharacterSet(charactersIn: " ：:>-"))
     }
 }
+
+// The Shortcuts action accepts a single receipt only. Lists and unposted installments
+// are reviewed separately in the app, without creating accounts during recognition.
+enum CaptureParser {
+    struct Payment {
+        let bill: ParsedBill
+        let clock: String?
+    }
+    struct Loan {
+        let name: String
+        let cents: Int
+        let due: Date
+        let principal: Int?
+    }
+    enum Result {
+        case payments([Payment], skipped: Int)
+        case loan(Loan)
+        case unreadable
+    }
+
+    private static let labels = ["付款成功","支付成功","转入成功","转出成功","转账成功","退款成功","收款成功"]
+    private static let failed = ["付款失败","支付失败","交易关闭","转入失败","已取消","待付款","退款中"]
+    private static let decimal = #"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,10})[.][0-9]{2}"#
+    private static let time = #"(?<![0-9])(?:[01][0-9]|2[0-3]):[0-5][0-9](?![0-9])"#
+    private static func clean(_ s: String) -> String {
+        s.precomposedStringWithCompatibilityMapping.filter { !$0.isWhitespace }
+            .replacingOccurrences(of:"·",with:".").replacingOccurrences(of:"￥",with:"¥")
+    }
+    static func find(_ pattern:String, in s:String) -> String? {
+        guard let range = s.range(of:pattern,options:.regularExpression) else { return nil }
+        return String(s[range])
+    }
+    private static func cents(_ s: String) -> Int? {
+        guard let value = Int(s.filter { $0.isNumber }), (1..<1_000_000_000_000).contains(value) else { return nil }
+        return value
+    }
+    private static func isLoan(_ text:String) -> Bool {
+        ["还款日","未还本金","最近应还","本期应还","下期应还","每月应还","应还款","待还款","我的贷款"].contains { text.contains($0) }
+    }
+    private static func isTransfer(_ text:String) -> Bool {
+        ["转入","转出","转账成功","账户互转"].contains { text.contains($0) }
+    }
+    static func needsReview(_ lines:[OCRLine]) -> Bool {
+        let text = rows(lines)
+        let all = text.joined()
+        return isLoan(all) || isTransfer(all) || all.contains("支付消息") ||
+            failed.contains(where:{ all.contains($0) }) ||
+            text.filter { s in labels.contains(where:{ s.contains($0) }) }.count > 1
+    }
+    private static func rows(_ lines:[OCRLine]) -> [String] {
+        let sorted = lines.sorted { $0.box.midY > $1.box.midY }
+        var grouped = [[OCRLine]]()
+        for line in sorted where !line.text.isEmpty {
+            if let prev = grouped.last?.first,
+               abs(line.box.midY - prev.box.midY) < 0.55 * max(line.box.height,prev.box.height) {
+                let last = grouped.count - 1
+                grouped[last].append(line)
+            } else { grouped.append([line]) }
+        }
+        return grouped.map { row in
+            row.sorted { $0.box.minX < $1.box.minX }.map { clean($0.text) }.joined()
+        }
+    }
+
+    private static func loan(_ rows:[String]) -> Loan? {
+        let all = rows.joined(separator:"|").replacingOccurrences(of:#"(?<=[.][0-9]{2})(?=20[0-9]{2}[-./年一])"#,with:"|",options:.regularExpression)
+        // Restrict the value to the next-repayment label. Never select the largest number.
+        let duePattern = #"(?:最近应还|本期应还|下期应还|每月应还)[(元)¥:|Ooⓘi]{0,10}(?:(?:最近)?还款日[:|]*)?[¥|]*"# + decimal + #"(?![0-9])"#
+        let datePattern = #"20[0-9]{2}[-./年一][0-9]{1,2}[-./月一][0-9]{1,2}(?![0-9])"#
+        guard let value = find(duePattern,in:all), let amount = cents(value) else { return nil }
+        let labeledDate = find(#"还款日[:|]*"# + datePattern,in:all)
+        let near = String(all[(all.range(of:value)?.upperBound ?? all.endIndex)...].prefix(36))
+        guard let date = find(datePattern,in:labeledDate ?? near) else { return nil }
+        let ymd = date.split { !$0.isNumber }.compactMap { Int($0) }
+        let c = Calendar.current
+        guard ymd.count == 3, let due = c.date(from:DateComponents(year:ymd[0],month:ymd[1],day:ymd[2])),
+              [c.component(.year,from:due),c.component(.month,from:due),c.component(.day,from:due)] == ymd else { return nil }
+        let principal = find(#"未还本金(?:总计)?[¥:|]*"# + decimal,in:all).flatMap { cents($0) }
+        let name = ["车贷","房贷","场景消费贷","消费贷"].first(where:{ all.contains($0) }) ?? "贷款还款"
+        return Loan(name:name,cents:amount,due:due,principal:principal)
+    }
+
+    static func parse(_ lines:[OCRLine]) -> Result {
+        let items = rows(lines)
+        let all = items.joined(separator:"|")
+        if isLoan(all) {
+            if let plan = loan(items) { return .loan(plan) }
+            return .unreadable
+        }
+        let anchors = items.indices.filter { i in (labels + failed).contains(where: { items[i].contains($0) }) }
+        let feed = isTransfer(all) || anchors.count > 1 || all.contains("支付消息") || anchors.contains { i in
+            i > 0 && find(time,in:items[i-1]) != nil
+        }
+        if !feed {
+            guard !failed.contains(where:{all.contains($0)}), let single = PaymentLayoutParser.parse(lines) else { return .unreadable }
+            return .payments([Payment(bill:single,clock:nil)],skipped:0)
+        }
+        var results = [Payment]()
+        for (offset, i) in anchors.enumerated() {
+            guard let label = labels.first(where:{ items[i].contains($0) }) else { continue }
+            let start = offset == 0 ? 0 : anchors[offset-1]+1
+            let end = offset+1 < anchors.count ? anchors[offset+1] : items.count
+            let previous = items[max(start,i-4)..<i]
+            let stampIndex = previous.indices.last(where:{ find(time,in:items[$0]) != nil }) ?? i
+            let stamp = stampIndex < i ? find(time,in:items[stampIndex]) : nil
+            let joinedName = stamp.map { items[stampIndex].components(separatedBy:$0)[0] } ?? ""
+            let prior = items[max(start,stampIndex-2)..<stampIndex].last { $0.count >= 2 && find(#"[\p{L}]"#,in:$0) != nil }
+            let fallback = label.contains("转") ? "账户互转" : ""
+            let raw = joinedName.isEmpty ? (prior ?? fallback) : joinedName
+            let name = raw.trimmingCharacters(in:CharacterSet(charactersIn:".…•>"))
+            guard !name.isEmpty, !["支付消息","查看详","红包","付款方式","支付方式","奖励","服务消息"].contains(where:{name.contains($0)}) else { continue }
+            let block = items[i..<end]
+            let pattern = "^[-+]?¥?" + decimal + "元?$"
+            var amount: Int?
+            var priceArea = ""
+            for token in block.prefix(3) {
+                if ["详情","查看","奖励","方式","红包","余额","优惠","领取"].contains(where:{ token.contains($0) }) { break }
+                priceArea += token.replacingOccurrences(of:label,with:"")
+                if let price = find(pattern,in:priceArea) { amount = cents(price); break }
+            }
+            guard let amount else { continue }
+            let method = block.first(where:{ $0.contains("付款方式") || $0.contains("支付方式") })?
+                .replacingOccurrences(of:#"^.*?(?:付款|支付)方式:?"#,with:"",options:.regularExpression) ?? ""
+            let kind: TransactionType
+            if label.contains("转") || name == "转账" || isTransfer(name) || (anchors.count == 1 && isTransfer(all)) { kind = .transfer }
+            else if label == "退款成功" { kind = .refund }
+            else if label == "收款成功" { kind = .income }
+            else { kind = .expense }
+            let bill = ParsedBill(channel:all.contains("支付宝") || all.contains("支付消息") ? .alipay : .unknown,
+                                  type:kind,amountCents:amount,merchant:name,paymentMethod:method,
+                                  suggestedNote:kind == .transfer ? label : "",confidence:0.9)
+            results.append(Payment(bill:bill,clock:stamp))
+        }
+        return results.isEmpty ? .unreadable : .payments(results,skipped:anchors.count-results.count)
+    }
+}

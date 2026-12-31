@@ -594,6 +594,29 @@ final class DatabaseManager {
         try dbPool.write { db in try Self.insert(tx, in: db, manual: manual) }
     }
 
+    // Recheck under the same write lock, including other rows in this import.
+    func insertReviewedCapture(_ rows: [TransactionRecord]) throws {
+        try dbPool.write { db in
+            for tx in rows {
+                try Self.validateAmounts(tx,in:db)
+                for key in [tx.accountId,tx.targetAccountId].compactMap({$0}) {
+                    guard let account = try Account.fetchOne(db,key:key), !account.isDeleted,
+                          (account.scope == .shared) == (tx.ledgerId == Self.familyLedgerID) else {
+                        throw LedgerError("账户已变更，请重新选择")
+                    }
+                }
+                let matches = try TransactionRecord.fetchAll(db, sql: """
+                    SELECT * FROM transactions WHERE ledger_id=? AND is_deleted=0 AND type=? AND amount_cents=?
+                    AND paid_by_member_id=? AND occurred_at BETWEEN ? AND ?
+                    """, arguments:[tx.ledgerId,tx.type.rawValue,tx.amountCents,tx.paidByMemberId,tx.occurredAt-60,tx.occurredAt+60])
+                if matches.contains(where:{ BillResolver.normalizeMerchantKey($0.merchant) == BillResolver.normalizeMerchantKey(tx.merchant) }) {
+                    throw LedgerError("「\(tx.merchant)」可能已记过。这次没有写入，请取消勾选重复项或核对时间。")
+                }
+                _ = try Self.insert(tx,in:db,manual:true)
+            }
+        }
+    }
+
     func insertBatch(_ records: [TransactionRecord]) throws -> (Int, Int) {
         try dbPool.write { db in
             var skipped = 0, review = 0

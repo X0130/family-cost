@@ -15,6 +15,7 @@ struct SpendingDashboard: View {
     let scope: ViewScope
     let familyLimit: Int
     let openCategory: (String) -> Void
+    var review = false
     @AppStorage("fc_personal_limit") private var personal = 0
     @AppStorage("fc15_revision") private var revision = 0
     @State private var angle: Int?
@@ -41,8 +42,8 @@ struct SpendingDashboard: View {
         let list = parts
         let spending = list.filter { $0.amount > 0 }
         let refunds = list.filter { $0.amount < 0 }
-        if !spending.isEmpty { breakdown(spending) }
-        if !refunds.isEmpty {
+        if !review && !spending.isEmpty { breakdown(spending) }
+        if !review && !refunds.isEmpty {
             Section {
                 ForEach(refunds) { item in
                     NavigationLink(value:BillBreakdown.category(item.id)) {
@@ -53,14 +54,14 @@ struct SpendingDashboard: View {
                 Text("净退款已从总支出扣除，不计入支出占比。")
             }
         }
-        if limit > 0 || !rows.isEmpty || scope != .all {
+        if review && !rows.isEmpty || !review && scope != .all {
             Section {
-                if limit > 0 {
+                if !review && limit > 0 {
                     NavigationLink(value:BillBreakdown.net) {
                         BudgetMeter(limit:limit,spent:total,month:date,hidden:false)
                     }
                 }
-                if !rows.isEmpty && elapsed > 0 {
+                if review && !rows.isEmpty && elapsed > 0 {
                     let used = Set(rows.filter { $0.type == .expense || $0.feeCents > 0 }.map { calendar.startOfDay(for:$0.occurredDate) }).count
                     DisclosureGroup {
                         LabeledContent("无消费天数",value:"\(max(0,elapsed-used)) 天")
@@ -71,13 +72,7 @@ struct SpendingDashboard: View {
                         LabeledContent("日均净支出",value:money(total/elapsed))
                     }
                 }
-                if scope != .all { categoryLimits }
-            }
-        }
-        if rows.contains(where:{ $0.netCost != 0 }) {
-            Section {
-                ConsumptionMap(rows:rows,anchor:date)
-                Ranking(rows:rows)
+                if !review && scope != .all { categoryLimits }
             }
         }
     }
@@ -97,7 +92,12 @@ struct SpendingDashboard: View {
                 }
             }
         }
-        NavigationLink("管理分类与预算") { CategoryStudio() }
+        if (limit > 0 && total > limit) || budgets.contains(where: { item in
+            let sum = rows.filter { $0.costCategory == item.id || BillCategory.find($0.costCategory).groupID == item.id }.reduce(0) { $0 + $1.netCost }
+            return sum > CategoryPrefs.limit(scope == .family,item.id)
+        }) {
+            NavigationLink("调整分类与预算") { CategoryStudio() }
+        }
     }
     private func category(at value: Int?, in list: [CostPart]) -> CostPart? {
         var end = 0
@@ -191,7 +191,7 @@ struct SpendingDashboard: View {
     }
 }
 
-private struct ConsumptionMap: View {
+struct ConsumptionMap: View {
     @Environment(\.ledgerAccent) private var accent
     let rows: [TransactionRecord]
     let anchor: Date
@@ -225,7 +225,7 @@ private struct ConsumptionMap: View {
     }
 }
 
-private struct Ranking: View {
+struct Ranking: View {
     let rows: [TransactionRecord]
     var body: some View {
         let bills = Dictionary(grouping:rows.filter { $0.netCost != 0 },by:\.merchant)

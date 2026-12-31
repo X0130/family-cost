@@ -79,7 +79,11 @@ struct MonthlyPlans: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { add = .custom } label: { Label("新建固定支出计划", systemImage: "plus") }
+                Menu {
+                    ForEach(PlanPreset.allCases) { option in
+                        Button { add = option } label: { Label(option.rawValue,systemImage:option.symbol) }
+                    }
+                } label: { Label("新建固定支出计划", systemImage: "plus") }
             }
         }
         .sheet(item: $add) { option in AddRecurringSheet(scope: model.scope, preset: option) }
@@ -220,15 +224,29 @@ struct AddRecurringSheet: View {
     @State private var category: String
     @State private var amount = ""
     @State private var installments = ""
-    @State private var nextMonth = false
+    @State private var firstMonth:Date
+    @State private var advanced = false
+    @State private var seeded: Bool
+    let scanned: CaptureParser.Loan?
+    let saved: (() -> Void)?
     @State private var cycle: RecurringCycle = .monthly
     @State private var day = 10
     @State private var month = Calendar.current.component(.month, from: Date())
 
-    init(scope: ViewScope, preset: PlanPreset = .custom) {
+    init(scope: ViewScope, preset: PlanPreset = .custom, scanned:CaptureParser.Loan? = nil,
+         periods:String = "", saved:(() -> Void)? = nil) {
+        self.scanned = scanned
+        self.saved = saved
         _personal = State(initialValue: scope != .family)
-        _name = State(initialValue: preset == .custom ? "" : preset.rawValue)
-        _category = State(initialValue: preset.category)
+        _name = State(initialValue: scanned?.name ?? (preset == .custom ? "" : preset.rawValue))
+        _seeded = State(initialValue: scanned != nil || preset != .custom)
+        _category = State(initialValue: scanned.map { PlanPreset(rawValue:$0.name)?.category ?? "other_expense" } ?? preset.category)
+        _firstMonth = State(initialValue: scanned?.due ?? Date())
+        if let scanned {
+            _amount = State(initialValue:String(format:"%.2f",Double(scanned.cents)/100))
+            _day = State(initialValue:Calendar.current.component(.day,from:scanned.due))
+            _installments = State(initialValue:periods)
+        }
     }
 
     private var cents: Int? { MoneyFormat.parse(amount.replacingOccurrences(of: ",", with: ".")) }
@@ -238,11 +256,41 @@ struct AddRecurringSheet: View {
     }
     private var first: Date {
         let c = Calendar.current
+        if cycle == .monthly { return c.dateInterval(of:.month,for:firstMonth)?.start ?? firstMonth }
         let current = c.dateInterval(of: .month, for: Date())?.start ?? Date()
-        let offset = cycle == .monthly ? (nextMonth ? 1 : 0) : (month - c.component(.month, from: current) + 12) % 12
-        return c.date(byAdding: .month, value: offset, to: current) ?? current
+        let offset = (month - c.component(.month, from: current) + 12) % 12
+        return c.date(byAdding:.month,value:offset,to:current) ?? current
     }
-    private var loan: Bool { category == "car.loan" || category == "housing.mortgage" }
+    private var loan: Bool { scanned != nil || category == "car.loan" || category == "housing.mortgage" }
+    private var monthOptions: [Date] {
+        let c = Calendar.current
+        let base = c.dateInterval(of:.month,for:Date())?.start ?? Date()
+        let choices = (0...11).compactMap { c.date(byAdding:.month,value:$0,to:base) }
+        let extra = scanned.flatMap { c.dateInterval(of:.month,for:$0.due)?.start }
+        return Array(Set(choices + [extra,first].compactMap{$0})).sorted()
+    }
+    private var title: String { seeded && !name.isEmpty ? name + "计划" : "新建固定支出计划" }
+    @ViewBuilder private var details: some View {
+                    LabeledContent("名称") {
+                        TextField("车贷、房贷或订阅", text: $name).multilineTextAlignment(.trailing)
+                            .onChange(of: name) { _, title in
+                                guard category == "utilities", let option = PlanPreset(rawValue: title),
+                                      option != .custom else { return }
+                                category = option.category
+                                if loan { cycle = .monthly }
+                            }
+                    }
+                    CategoryButton(kind: .expense, value: category) { id in
+                        category = id
+                        if loan { cycle = .monthly }
+                    }
+    }
+    private var scheduleText: String {
+        guard let due = ScheduleMath.due(in:first,day:day,annualMonth:nil) else { return "" }
+        let start = due.formatted(date:.abbreviated,time:.omitted)
+        guard let count, validCount, let end = ScheduleMath.lastDue(first:first,count:count,day:day) else { return "首期 " + start }
+        return start + " 至 " + end.formatted(date:.abbreviated,time:.omitted) + "，共 \(count) 期。"
+    }
     var body: some View {
         NavigationStack {
             Form {
@@ -253,41 +301,24 @@ struct AddRecurringSheet: View {
                             Text("家庭").tag(false)
                         }
                     }
-                    Menu {
-                        ForEach(PlanPreset.allCases) { option in
-                            Button {
-                                name = option == .custom ? "" : option.rawValue
-                                category = option.category
-                                cycle = .monthly
-                            } label: { Label(option.rawValue, systemImage: option.symbol) }
-                        }
-                    } label: {
-                        Label("车贷、房租等常用计划", systemImage: "square.grid.2x2")
-                    }
-                    LabeledContent("名称") {
-                        TextField("车贷、房贷或订阅", text: $name).multilineTextAlignment(.trailing)
-                            .onChange(of: name) { _, title in
-                                guard category == "utilities", let option = PlanPreset(rawValue: title),
-                                      option != .custom else { return }
-                                category = option.category
-                                if loan { cycle = .monthly }
+                    if !seeded {
+                        Menu {
+                            ForEach(PlanPreset.allCases) { option in
+                                Button {
+                                    name = option == .custom ? "" : option.rawValue
+                                    category = option.category
+                                    cycle = .monthly
+                                    seeded = option != .custom
+                                } label: { Label(option.rawValue, systemImage: option.symbol) }
                             }
+                        } label: { Label("从车贷、房租等模板开始", systemImage: "square.grid.2x2") }
+                        details
                     }
-                    LabeledContent(loan ? "每期金额（元）" : "金额（元）") {
+                    LabeledContent(loan ? "月供（元）" : "金额（元）") {
                         TextField("0.00", text: $amount).keyboardType(.decimalPad)
                             .multilineTextAlignment(.trailing).monospacedDigit()
                     }
-                    CategoryButton(kind: .expense, value: category) { id in
-                        category = id
-                        if loan { cycle = .monthly }
-                    }
-                } footer: {
-                    Text(personal ? "个人计划只保存在本机。" : "家庭计划与家人同步。")
-                }
-                Section {
-                    if loan {
-                        LabeledContent("周期", value: "每月")
-                    } else {
+                    if !loan {
                         Picker("周期", selection: $cycle) {
                             ForEach(RecurringCycle.allCases, id: \.self) { Text($0.displayName).tag($0) }
                         }
@@ -297,16 +328,18 @@ struct AddRecurringSheet: View {
                             ForEach(1...12, id: \.self) { Text("\($0) 月").tag($0) }
                         }
                     } else {
-                        Picker("首期", selection: $nextMonth) {
-                            Text("本月").tag(false)
-                            Text("下月").tag(true)
+                        Picker("首期",selection:Binding(get:{ first },set:{ firstMonth = $0 })) {
+                            ForEach(monthOptions,id:\.self) { option in
+                                Text(Calendar.current.isDate(option,equalTo:Date(),toGranularity:.month) ? "本月" :
+                                        option.formatted(.dateTime.year().month())).tag(option)
+                            }
                         }
                     }
                     Picker(loan ? "还款日" : "记账日", selection: $day) {
                         ForEach(1...31, id: \.self) { Text("\($0) 日").tag($0) }
                     }
                     if cycle == .monthly {
-                        LabeledContent("剩余期数") {
+                        LabeledContent("剩余期数（含首期）") {
                             TextField(loan ? "含首期，如 24" : "留空则长期重复", text: $installments)
                                 .keyboardType(.numberPad).multilineTextAlignment(.trailing)
                         }
@@ -316,21 +349,25 @@ struct AddRecurringSheet: View {
                     }
                 } footer: {
                     VStack(alignment: .leading, spacing: 4) {
-                        if let due = ScheduleMath.due(in: first, day: day, annualMonth: nil) {
-                            Text("首期 " + due.formatted(date: .abbreviated, time: .omitted))
-                            if due < Calendar.current.startOfDay(for: Date()) {
-                                Text("本期日期已过，保存后可手动入账。")
-                            }
+                        Text(scheduleText)
+                        if let due = ScheduleMath.due(in:first,day:day,annualMonth:nil), due < Calendar.current.startOfDay(for:Date()) {
+                            Text("首期已过，请核对月份。保存后可手动入账。")
                         }
-                        if let count, let last = ScheduleMath.lastDue(first: first, count: count, day: day) {
-                            Text("含首期共 \(count) 期，" + last.formatted(date: .abbreviated, time: .omitted) + " 后停止。")
-                        }
-                        if day > 28 { Text("当月没有这一天时按月末记账。") }
-                        Text("保存只创建计划。自动入账可在计划详情中开启。")
+                        if day > 28 { Text("短月按月末计算。") }
+                        if scanned != nil { Text("请确认每月金额相同，剩余期数需自行核对。") }
                     }
                 }
+                if seeded {
+                    Section {
+                        DisclosureGroup("更多设置",isExpanded:$advanced) { details }
+                    }
+                }
+                Section {
+                    Text((personal ? "仅本机可见。" : "家人可见。") + "保存后不自动记账。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }.listRowBackground(Color.clear)
             }
-            .navigationTitle("新建固定支出计划")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
@@ -340,6 +377,7 @@ struct AddRecurringSheet: View {
                         if model.addRecurringItem(name: name, cents: cents, cycle: cycle, billingDay: day,
                             billingMonth: month, categoryId: category, personal: personal, first: first, installments: count) {
                             dismiss()
+                            saved?()
                         }
                     }.disabled(!validCount || (cents ?? 0) <= 0 || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }

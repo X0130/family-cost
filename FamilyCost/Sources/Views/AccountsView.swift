@@ -11,12 +11,12 @@ struct AccountsView: View {
     @State private var editingAccount: Account?
     @State private var deletingAccount: Account?
     @AppStorage("wallet.tint.revision") private var tintRevision = 0
-    @State private var compact = false
+    @AppStorage("wallet.layout.compact") private var compact = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     let active: Bool
     @Environment(\.scenePhase) private var phase
     @Namespace private var cards
-    @State private var stacked = true
+    @AppStorage("wallet.layout.stacked") private var stacked = true
     @State private var expanded = Set<String>()
     @StateObject private var quotes = WalletQuotes()
     @AppStorage("fc15_market_auto") private var auto = true
@@ -124,23 +124,17 @@ struct AccountsView: View {
                     }
                 }
 
-                Section {
-                    ForEach(goals) { goal in
-                        savingsRow(goal)
-                            .contextMenu {
-                                Button(role:.destructive) {
-                                    viewModel.deleteSavingsGoal(goal)
-                                } label: { Label("删除目标",systemImage:"trash") }
-                            }
+                if !goals.isEmpty {
+                    Section(goalHeading) {
+                        ForEach(goals) { goal in
+                            savingsRow(goal)
+                                .contextMenu {
+                                    Button(role:.destructive) {
+                                        viewModel.deleteSavingsGoal(goal)
+                                    } label: { Label("删除目标",systemImage:"trash") }
+                                }
+                        }
                     }
-                    Button { showAddGoal = true } label: {
-                        Label("新建存钱目标",systemImage:"plus.circle")
-                            .font(.body.weight(.medium)).foregroundStyle(.primary)
-                            .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                } header: {
-                    if !goals.isEmpty { Text(goalHeading) }
                 }
             }
             .listSectionSpacing(14)
@@ -159,16 +153,10 @@ struct AccountsView: View {
                 ToolbarItem(placement:.topBarLeading) { HomeScopeMenu() }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Button { newAccount = .blank } label: { Label("新建账户",systemImage:"creditcard") }
-                        Button { newAccount = .pocket } label: { Label("支付宝小荷包",systemImage:"bag.fill") }
-                        Button { addInvestment = true } label: { Label("添加理财持仓",systemImage:"chart.line.uptrend.xyaxis") }
-                        Button { showAddPlan = true } label: { Label("新建固定支出计划",systemImage:"calendar.badge.plus") }
-                        Button { showAddGoal = true } label: { Label("新建存钱目标",systemImage:"target") }
-                        Menu("账户显示方式") {
-                            Button("卡片") { compact = false; stacked = false }
-                            Button("堆叠") { expanded.removeAll(); compact = false; stacked = true }
-                            Button("列表") { compact = true; stacked = false }
-                        }
+                        Button { newAccount = .blank } label: { Label("账户（银行卡、小荷包等）",systemImage:"creditcard") }
+                        Button { addInvestment = true } label: { Label("理财持仓",systemImage:"chart.line.uptrend.xyaxis") }
+                        Button { showAddPlan = true } label: { Label("固定支出计划",systemImage:"calendar.badge.plus") }
+                        Button { showAddGoal = true } label: { Label("存钱目标",systemImage:"target") }
                     } label: {
                         HStack(spacing:4) {
                             Image(systemName:"plus").font(.subheadline.weight(.medium))
@@ -313,6 +301,7 @@ struct AccountsView: View {
                 viewModel.reload()
             }
         } header: {
+            HStack {
             if canFold {
                 Button { setExpanded(folded,title:title) } label: {
                     HStack {
@@ -327,6 +316,21 @@ struct AccountsView: View {
                     if abs(d.height) > abs(d.width), abs(d.height) > 28 { setExpanded(d.height < 0,title:title) }
                 })
             } else { Text(title) }
+                Spacer(minLength:0)
+                Menu {
+                    Picker("账户显示方式", selection: Binding(get: { compact ? 2 : (stacked ? 1 : 0) }, set: { choice in
+                        expanded.removeAll()
+                        compact = choice == 2
+                        stacked = choice == 1
+                    })) {
+                        Text("卡片").tag(0)
+                        Text("堆叠").tag(1)
+                        Text("列表").tag(2)
+                    }
+                } label: {
+                    Image(systemName:"rectangle.3.group").frame(width:44,height:44)
+                }.accessibilityLabel("账户显示方式").tint(.secondary)
+            }
         }
     }
     private func setExpanded(_ value:Bool,title:String) {
@@ -750,15 +754,13 @@ private struct AccountMatching: View {
     var body: some View {
         Section {
             if choice == .pocket {
-                LabeledContent("匹配付款方式",value:Account.pocketName)
-            } else {
-                WalletField(title:"识别关键词",text:$keywords,prompt:"选填",numeric:false)
-            }
-        } footer: {
-            if choice == .pocket {
                 Text("余额需手动记录，不会连接支付宝。付款方式注明「小荷包」时才匹配。")
+                    .font(.footnote).foregroundStyle(.secondary)
             } else {
-                Text("自动记账时按关键词匹配账户。可填卡号后四位，多个关键词用逗号分隔。")
+                DisclosureGroup("自动匹配") {
+                    WalletField(title:"识别关键词",text:$keywords,prompt:"选填",numeric:false)
+                    Text("可填卡号后四位，多个关键词用逗号分隔。").font(.footnote).foregroundStyle(.secondary)
+                }
             }
         }
     }

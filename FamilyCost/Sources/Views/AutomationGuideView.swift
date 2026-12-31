@@ -82,8 +82,13 @@ struct AutomationGuideView: View {
     @State private var faceIDEnabled: Bool = AppLockManager.shared.isLockEnabled
     @State private var autoNotifyEnabled: Bool = AutoNotifyPreference.isEnabled
     @State private var notifyHint: String?
-    @AppStorage("fc_default_ledger") private var defaultLedger = "family"
     @AppStorage("fc_last_nas_success") private var lastSync = 0.0
+    @AppStorage("fc_automation_status") private var lastResult = ""
+    @AppStorage("fc_automation_error") private var lastFailure = false
+    @AppStorage("fc16_voice_family") private var familyHandsFree = false
+    @AppStorage("fc16_voice_personal") private var personalHandsFree = false
+    @AppStorage("fc16_voice_suggest") private var askAI = false
+    @State private var diagnosticsOnly = false
     @AppStorage("fc_last_sms") private var lastSMS = 0.0
     @AppStorage("fc_last_pay") private var lastPay = 0.0
     @AppStorage("fc_last_capture") private var lastCapture = 0.0
@@ -104,42 +109,18 @@ struct AutomationGuideView: View {
                         Label("问账本", systemImage: "text.bubble").foregroundStyle(.primary)
                     }
                     NavigationLink { CategoryStudio() } label: { Label("分类与预算", systemImage: "square.grid.2x2") }
-                    if viewModel.scope == .all {
-                        Picker("「全部」默认记入", selection: $defaultLedger) {
-                            Text("家庭账本").tag("family")
-                            Text("个人账本").tag("personal")
-                        }
-                    }
-                    NavigationLink { HomePreferences() } label: { Label("外观与偏好", systemImage: "paintpalette") }
-                    NavigationLink { privacySettings } label: { Label("隐私与提醒", systemImage: "lock.shield") }
                 }
-
                 Section {
-                    DisclosureGroup {
-                        Button { showShortcutWizard = true } label: {
-                            Label("设置快捷指令", systemImage: "square.on.square")
-                        }
-                        NavigationLink { ClassificationSettings() } label: {
-                            Label("智能分类", systemImage: "tag")
-                        }
-                        DisclosureGroup("上次处理时间") {
-                            activity("银行短信", lastSMS)
-                            activity("Apple Pay", lastPay)
-                            activity("支付截图", lastCapture)
-                        }
-                    } label: {
-                        Label("自动记账", systemImage: "bolt")
-                            .foregroundStyle(.primary)
-                    }
-                    NavigationLink { rulesList } label: {
-                        Label("商户规则", systemImage: "list.bullet")
-                    }
-                }
-
-                Section("数据管理") {
-                    NavigationLink { SafetyCenter() } label: { Label("数据安全中心", systemImage: "checkmark.shield") }
-                    NavigationLink { dataManagement } label: { Label("导入、备份与恢复", systemImage: "externaldrive") }
-                    NavigationLink { RecentlyDeleted() } label: { Label("最近删除", systemImage: "trash") }
+                    NavigationLink { HomePreferences() } label: { Label("记账与外观", systemImage: "paintpalette") }
+                    NavigationLink { automation } label: { Label("自动记账", systemImage: "bolt") }
+                    NavigationLink { privacySettings } label: { Label("隐私与提醒", systemImage: "lock.shield") }
+                    NavigationLink {
+                        List {
+                            NavigationLink { RecentlyDeleted() } label: { Label("最近删除",systemImage:"trash") }
+                            NavigationLink { SafetyCenter() } label: { Label("数据安全中心",systemImage:"checkmark.shield") }
+                            NavigationLink { dataManagement } label: { Label("导入、备份与恢复",systemImage:"externaldrive") }
+                        }.navigationTitle("数据管理")
+                    } label: { Label("数据管理",systemImage:"externaldrive") }
                 }
 
                 Section {
@@ -158,7 +139,7 @@ struct AutomationGuideView: View {
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showAskLedger) { AskLedger(initial: "") }
             .sheet(isPresented: $showShortcutWizard) {
-                OneTapShortcutSetupSheet(savedShortcutURL: $savedShortcutURL, savedSMSShortcutURL: $savedSMSShortcutURL)
+                OneTapShortcutSetupSheet(savedShortcutURL: $savedShortcutURL, savedSMSShortcutURL: $savedSMSShortcutURL, diagnosticsOnly:diagnosticsOnly)
                     .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
             }
@@ -223,45 +204,66 @@ struct AutomationGuideView: View {
     }
 
     private var familySettings: some View {
-        let cloud = viewModel.remoteConfig.syncMode.usesNAS && viewModel.remoteConfig.isConfigured
-        let retry = cloud && viewModel.pendingUploads > 0
+        let config = viewModel.remoteConfig
+        let cloud = config.syncMode.usesNAS && config.isConfigured
+        let pending = cloud && viewModel.pendingUploads > 0
+        let retry = pending || (cloud && !viewModel.remoteConnected && lastSync > 0)
+        let status = config.syncMode == .offline ? "仅本机" : pending ? "\(viewModel.pendingUploads) 笔待同步" :
+            viewModel.remoteConnected ? "已连接" : cloud && lastSync == 0 ? "等待首次同步" : "未连接"
         return Section {
-            NavigationLink { FamilyActivity() } label: {
-                Label("家庭动态与周报", systemImage: "person.2")
-            }
             NavigationLink { CloudSyncSettingsView() } label: {
-                Label {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("家庭同步")
-                        Text(viewModel.remoteStatusText)
-                            .font(.subheadline).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                } icon: {
-                    Image(systemName: viewModel.remoteConnected ? "icloud" : "icloud.slash")
+                LabeledContent { Text(status).font(.subheadline) } label: {
+                    Label("家庭同步", systemImage:viewModel.remoteConnected ? "icloud" : "icloud.slash")
                 }
             }
-            Button {
-                viewModel.triggerRemoteSync(reason: retry ? "手动重试" : "手动同步")
-            } label: {
-                HStack {
-                    Label(retry ? "重新同步" : "立即同步", systemImage: "arrow.triangle.2.circlepath")
-                    if retry {
-                        Spacer()
-                        Text("\(viewModel.pendingUploads) 笔待核对").font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-            }.disabled(viewModel.remoteConfig.syncMode == .offline)
-        } footer: {
-            if cloud {
-                if lastSync > 0 {
-                    let date = Date(timeIntervalSince1970: lastSync).formatted(date: .abbreviated, time: .shortened)
-                    Text(retry ? "上次云同步 \(date)" : "上次云同步 \(date)，没有待同步账单。")
-                } else {
-                    Text("等待首次云同步")
-                }
+            if retry {
+                Button("重新同步") { viewModel.triggerRemoteSync(reason:"手动重试") }
             }
         }
+    }
+
+    private func setup(_ diagnostics:Bool) {
+        diagnosticsOnly = diagnostics
+        showShortcutWizard = true
+    }
+
+    private var automation: some View {
+        let latest = max(lastSMS,lastPay,lastCapture)
+        return List {
+            Section("最近处理") {
+                if lastFailure {
+                    Button { setup(true) } label: {
+                        Label(lastResult + "，查看诊断", systemImage:"exclamationmark.circle")
+                    }
+                } else if latest > 0 {
+                    let source = latest == lastPay ? "Apple Pay" : latest == lastSMS ? "银行短信" : "支付截图"
+                    activity(lastResult.isEmpty ? source + " · 已处理" : lastResult, latest)
+                } else {
+                    Text("暂无处理记录").foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                Button { setup(false) } label: { Label("设置记账方式",systemImage:"square.on.square") }
+                NavigationLink { rulesList } label: { Label("商户规则", systemImage:"list.bullet") }
+                NavigationLink { ClassificationSettings() } label: { Label("智能分类",systemImage:"tag") }
+                NavigationLink {
+                    Form {
+                        Section {
+                            if viewModel.scope != .personal { Toggle("自动记入家庭账本",isOn:$familyHandsFree) }
+                            if viewModel.scope != .family { Toggle("自动记入我的账本",isOn:$personalHandsFree) }
+                        } footer: { Text("只在单一账本中生效。说完后可在倒计时结束前暂停核对，家庭账单会同步给家人。") }
+                        Section {
+                            Toggle("请千问建议分类",isOn:$askAI).disabled(!RemoteAIClassifier.isEnabled && !askAI)
+                        } footer: {
+                            Text("需先开启智能分类。未识别的支出事项会经家庭服务器发送给通义千问，可能消耗百炼额度。")
+                        }
+                    }.navigationTitle("语音记账")
+                } label: { Label("语音记账",systemImage:"waveform") }
+            }
+            Section {
+                Button { setup(true) } label: { Label("处理记录与诊断",systemImage:"stethoscope") }
+            }
+        }.navigationTitle("自动记账")
     }
 
     private func activity(_ name: String, _ timestamp: Double) -> some View {
@@ -376,9 +378,7 @@ struct AutomationGuideView: View {
 
 private struct ClassificationSettings: View {
     @State private var aiEnabled = RemoteAIClassifier.isEnabled
-    @State private var aiTestStatus: String?
-    @State private var testing = false
-    @State private var success = false
+
 
     var body: some View {
         Form {
@@ -389,23 +389,7 @@ private struct ClassificationSettings: View {
                     }
                 Text("先在本机记账。遇到未分类的陌生商户，家庭服务器会把商户名和支付渠道发给通义千问。分类和测试都可能消耗百炼额度。")
                     .font(.footnote).foregroundStyle(.secondary)
-                Button("用「途虎养车」测试分类") {
-                    aiTestStatus = "正在测试…"
-                    testing = true
-                    success = false
-                    Task {
-                        let (category, detail) = await RemoteAIClassifier.shared.classifyMerchant(merchant: "途虎养车", channel: "微信支付")
-                        aiTestStatus = detail
-                        success = category != nil
-                        testing = false
-                    }
-                }
-                .disabled(testing || !aiEnabled)
-                if let aiTestStatus {
-                    Text(aiTestStatus)
-                        .font(.footnote)
-                        .foregroundStyle(success ? Color.teal : Color.secondary)
-                }
+
             } header: {
                 Text("陌生商户")
             }
@@ -430,6 +414,7 @@ private struct CloudSyncSettingsView: View {
     @State private var expanded = false
     @State private var revealSecrets: Bool = false
     @State private var copiedHint: Bool = false
+    @AppStorage("fc_last_nas_success") private var lastSync = 0.0
 
     var body: some View {
         Form {
@@ -452,6 +437,14 @@ private struct CloudSyncSettingsView: View {
                 }
             }
 
+            if syncMode != .offline && syncMode == viewModel.remoteConfig.syncMode {
+                Section {
+                    Button("立即同步") { viewModel.triggerRemoteSync(reason:"手动同步") }
+                    if syncMode.usesNAS && lastSync > 0 {
+                        LabeledContent("上次云同步",value:Date(timeIntervalSince1970:lastSync).formatted(date:.abbreviated,time:.shortened))
+                    }
+                }
+            }
             if syncMode.usesLocalWifi {
                 Section {
                     Button("搜索附近的家人") {
@@ -557,6 +550,10 @@ private struct OneTapShortcutSetupSheet: View {
     @Environment(\.openURL) private var openURL
     @Binding var savedShortcutURL: String
     @Binding var savedSMSShortcutURL: String
+    let diagnosticsOnly: Bool
+    @State private var aiTestStatus: String?
+    @State private var testing = false
+    @State private var success = false
 
     @AppStorage("step_backtap_done") private var stepBackTapDone = false
     @AppStorage("step_sms_done") private var stepSmsDone = false
@@ -575,6 +572,36 @@ private struct OneTapShortcutSetupSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                if diagnosticsOnly {
+                    Section("上次处理时间") {
+                        ForEach(["银行短信","Apple Pay","支付截图"],id: \.self) { name in
+                            let key = name == "银行短信" ? "fc_last_sms" : name == "Apple Pay" ? "fc_last_pay" : "fc_last_capture"
+                            let date = UserDefaults.standard.double(forKey:key)
+                            LabeledContent(name, value: date > 0 ? Date(timeIntervalSince1970:date).formatted(date:.abbreviated,time:.shortened) : "暂无记录")
+                        }
+                    }
+                    diagnostics
+                    Section("智能分类") {
+                        Text("测试会发送示例商户和渠道，可能消耗百炼额度。").font(.footnote).foregroundStyle(.secondary)
+                Button("用「途虎养车」测试分类") {
+                    aiTestStatus = "正在测试…"
+                    testing = true
+                    success = false
+                    Task {
+                        let (category, detail) = await RemoteAIClassifier.shared.classifyMerchant(merchant: "途虎养车", channel: "微信支付")
+                        aiTestStatus = detail
+                        success = category != nil
+                        testing = false
+                    }
+                }
+                .disabled(testing || !RemoteAIClassifier.isEnabled)
+                if let aiTestStatus {
+                    Text(aiTestStatus)
+                        .font(.footnote)
+                        .foregroundStyle(success ? Color.teal : Color.secondary)
+                }
+                    }
+                } else {
                 if hasValidIcloudLink {
                     Section("添加快捷指令") {
                         Button {
@@ -622,9 +649,9 @@ private struct OneTapShortcutSetupSheet: View {
                     }
                     customShortcut
                 }
-                diagnostics
+                }
             }
-            .navigationTitle("快捷指令")
+            .navigationTitle(diagnosticsOnly ? "处理记录与诊断" : "设置记账方式")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

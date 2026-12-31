@@ -60,14 +60,21 @@ struct HomePreferences: View {
     @AppStorage("fc_defaults_v13") private var suggest = true
     @AppStorage("fc_icons_v13") private var icons = true
     @AppStorage("fc_color_amounts") private var colorAmounts = true
-    @AppStorage("fc_personal_limit") private var budget = 0
-    @AppStorage("fc_hide_amounts") private var hidden = false
-    @State private var input = ""
+    @AppStorage("fc_default_ledger") private var defaultLedger = "family"
     @State private var error = ""
     @State private var icon = UIApplication.shared.alternateIconName ?? ""
     var body: some View {
         List {
-            LedgerAppearanceSection()
+            Section("记一笔") {
+                if model.scope == .all {
+                    Picker("「全部」默认记入", selection: $defaultLedger) {
+                        Text("家庭账本").tag("family")
+                        Text("个人账本").tag("personal")
+                    }
+                }
+                if model.scope != .personal { EntryPreferences(family:true, showScope:model.scope == .all) }
+                if model.scope != .family { EntryPreferences(family:false, showScope:model.scope == .all) }
+            }
             Section("主题色") {
                 HStack {
                     ForEach(0..<5, id: \.self) { i in
@@ -103,7 +110,7 @@ struct HomePreferences: View {
                     WidgetOptions(style:"Assets",title:"资产概览")
                 } header: { Text("桌面小组件") } footer: {
                     Text("应用锁和全局隐藏优先。资产按最近估值显示，日内变化以当天首次显示金额时为准。")
-                }.onChange(of:budget) { WidgetSnapshot.refresh(scope:model.scope) }
+                }
             }
             Section("记账与首页") {
                 Toggle("根据历史推荐分类和账户", isOn: $suggest)
@@ -130,16 +137,43 @@ struct HomePreferences: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                LabeledContent("个人月预算", value: budget > 0 ? MoneyFormat.display(budget, hidden: hidden) : "未设置")
-                TextField("输入金额，填 0 关闭", text: $input).keyboardType(.decimalPad)
-                Button("更新预算") {
-                    guard let cents = MoneyFormat.parse(input), cents <= 99999999999 else { error = "请核对预算金额"; return }
-                    budget = cents; input = ""; error = ""
-                }.disabled(input.isEmpty)
-            } footer: { Text("个人预算仅保存在本机。长按账单可设为常用。") }
+            }
             }
             if !error.isEmpty { Text(error).foregroundStyle(.red) }
-        }.navigationTitle("外观与偏好")
+        }.navigationTitle("记账与外观")
+    }
+}
+
+struct EntryPreferences: View {
+    let family: Bool
+    let showScope: Bool
+    @AppStorage("fc15_entry_grid") private var legacyGrid = false
+    @AppStorage("fc15_entry_note") private var legacyNote = true
+    @AppStorage("fc17_family_grid") private var familyGrid: Bool?
+    @AppStorage("fc17_personal_grid") private var personalGrid: Bool?
+    @AppStorage("fc17_family_note") private var familyNote: Bool?
+    @AppStorage("fc17_personal_note") private var personalNote: Bool?
+    @AppStorage("fc17_family_recents") private var familyRecents = true
+    @AppStorage("fc17_personal_recents") private var personalRecents = true
+    private var prefix: String { showScope ? (family ? "家庭 · " : "我的 · ") : "" }
+    private var mode: Binding<Int> {
+        Binding(get:{
+            if (family ? familyGrid : personalGrid) ?? legacyGrid { return 2 }
+            return (family ? familyRecents : personalRecents) ? 1 : 0
+        },set:{ value in
+            if family { familyGrid = value == 2; familyRecents = value == 1 }
+            else { personalGrid = value == 2; personalRecents = value == 1 }
+        })
+    }
+    var body: some View {
+        Picker(prefix + "常用分类",selection:mode) {
+            Text("关闭").tag(0)
+            Text("最近常用").tag(1)
+            Text("网格").tag(2)
+        }
+        Toggle(prefix + "显示备注栏",isOn:Binding(get:{
+            (family ? familyNote : personalNote) ?? legacyNote
+        },set:{ if family { familyNote = $0 } else { personalNote = $0 } }))
     }
 }
 

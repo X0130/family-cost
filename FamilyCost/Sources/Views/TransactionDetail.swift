@@ -109,6 +109,14 @@ struct TransactionDetail: View {
         _current = State(initialValue: tx)
     }
 
+    @State private var commenting = false
+    @State private var historyOpen = false
+    @AppStorage("fc_alert_amount") private var threshold = 1000
+    private var needsAck: Bool {
+        current.type == .expense && current.amountCents >= threshold*100 && current.partnerAckBy.isEmpty &&
+        current.paidByMemberId != DatabaseManager.shared.currentMemberId
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -176,18 +184,24 @@ struct TransactionDetail: View {
                 }
                 if !hidden { BillMedia(tx: current) }
                 if current.isFamilyBill {
-                    Section("家庭留言") {
+                    Section {
                         if !current.partnerAckBy.isEmpty {
                             Label("\(current.partnerAckBy) 已阅", systemImage: "checkmark.circle")
-                            if !current.partnerComment.isEmpty { Text(current.partnerComment) }
+                            if !current.partnerComment.isEmpty { Text(hidden ? "留言已隐藏" : current.partnerComment) }
                         }
+                        if commenting || needsAck {
                         HStack {
                             TextField("留言（选填）", text: $comment, axis: .vertical).lineLimit(1...4)
                             Button("标为已阅") {
                                 model.acknowledgeTransaction(current, comment: comment)
-                                if model.problem == nil { comment = "" }
+                                if model.problem == nil { comment = ""; commenting = false }
                             }
                             .buttonStyle(.bordered)
+                        }
+                        } else {
+                            Button { commenting = true } label: {
+                                Label(current.partnerAckBy.isEmpty ? "留言或标为已阅" : "给家人留言", systemImage:"bubble.left")
+                            }
                         }
                     }
                 }
@@ -196,9 +210,7 @@ struct TransactionDetail: View {
                     if current.type == .expense {
                         Button { action = .refund } label: { Label("关联退款", systemImage: "arrow.uturn.backward") }
                     }
-                    NavigationLink { ChangeLog(id: current.id) } label: { Label("修改记录", systemImage: "clock.arrow.circlepath") }
                 }.tint(.primary)
-                Section { Button("删除账单", role: .destructive) { deleting = true } }
             }
             .listSectionSpacing(14)
             .contentMargins(.top, 12, for: .scrollContent)
@@ -208,8 +220,16 @@ struct TransactionDetail: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.tint(.primary) }
-                ToolbarItem(placement: .primaryAction) { Button("编辑") { action = .edit } }
+                ToolbarItem(placement:.primaryAction) {
+                    Menu {
+                        Button { action = .edit } label: { Label("编辑账单", systemImage:"pencil") }
+                        Button { historyOpen = true } label: { Label("修改记录", systemImage:"clock.arrow.circlepath") }
+                        Divider()
+                        Button(role:.destructive) { deleting = true } label: { Label("删除账单",systemImage:"trash") }
+                    } label: { Label("更多", systemImage:"ellipsis.circle") }
+                }
             }
+            .navigationDestination(isPresented:$historyOpen) { ChangeLog(id: current.id) }
             .confirmationDialog("删除这笔账单？", isPresented: $deleting, titleVisibility: .visible) {
                 Button("删除", role: .destructive) {
                     model.deleteTransaction(current)

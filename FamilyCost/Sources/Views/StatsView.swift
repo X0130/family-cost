@@ -132,11 +132,14 @@ struct StatsView: View {
                     if viewModel.scope != .personal {
                     NavigationLink { FamilyActivity() } label: { Label("家庭动态与周报",systemImage:"person.2") }
                     }
-                    NavigationLink { MonthlyPlans() } label: {
-                        Label("固定支出计划", systemImage: "calendar.badge.clock")
-                    }
-                    NavigationLink { eventList } label: {
-                        Label("专项消费 · 全部时间", systemImage: "tag")
+                    DisclosureGroup("更多报表") {
+                        if period == .month && !hideAmounts && displayed.contains(where:{ $0.netCost != 0 }) {
+                            ConsumptionMap(rows:displayed,anchor:viewModel.selectedMonth)
+                            Ranking(rows:displayed)
+                        }
+                        NavigationLink { eventList } label: {
+                            Label("专项消费 · 全部时间", systemImage: "tag")
+                        }
                     }
                 }
             }
@@ -169,7 +172,14 @@ struct StatsView: View {
     }
     @ViewBuilder private var moreReports: some View {
                 if period == .month && !hideAmounts {
-                    categories
+                    SpendingDashboard(rows:displayed,date:viewModel.selectedMonth,scope:viewModel.scope,familyLimit:viewModel.familyBudgetCents,openCategory:{ chartDetail = $0 },review:true).id(rangeID)
+                    let net = displayed.reduce(0) { $0 + $1.netCost }
+                    if period == .month, renderedRange == rangeID, !hideAmounts, let previous {
+                        let now = Calendar.current.isDate(viewModel.selectedMonth, equalTo: Date(), toGranularity: .month)
+                        let change = net - previous
+                        Text((now ? "较上月同期" : "较上月") + (change == 0 ? "持平" : (change > 0 ? "多 " : "少 ") + money(abs(change))))
+                            .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                    }
                     LocalChecks(date:viewModel.selectedMonth,scope:viewModel.scope)
                 }
                 if period == .month && renderedRange == rangeID && !hideAmounts && !trend.isEmpty {
@@ -322,12 +332,7 @@ struct StatsView: View {
                     Image(systemName:"chevron.right").font(.footnote).foregroundStyle(.secondary)
                 }.frame(minHeight:44).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityHint("查看净支出明细")
-            if period == .month, renderedRange == rangeID, !hideAmounts, let previous {
-                let now = Calendar.current.isDate(viewModel.selectedMonth, equalTo: Date(), toGranularity: .month)
-                let change = net - previous
-                Text((now ? "较上月同期" : "较上月") + (change == 0 ? "持平" : (change > 0 ? "多 " : "少 ") + money(abs(change))))
-                    .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
-            }
+
             Divider().padding(.vertical,6)
             layout {
                 metricButton("收入",income,.income)
@@ -406,10 +411,8 @@ struct StatsView: View {
         let insight = viewModel.familyHealthInsight
         let rest = viewModel.familyBudgetCents - insight.thisMonthExpenseCents
         return Section("家庭概览") {
-            NavigationLink {
-                MonthlyBudgetEditor()
-            } label: {
-                LabeledContent("家庭月预算", value: viewModel.familyBudgetCents > 0 ? money(viewModel.familyBudgetCents) : "未设置")
+            if rest < 0 && viewModel.familyBudgetCents > 0 {
+                NavigationLink("调整家庭月预算") { MonthlyBudgetEditor() }
             }
             if viewModel.familyBudgetCents > 0 {
                 NavigationLink(value:BillBreakdown.family) {
@@ -419,7 +422,7 @@ struct StatsView: View {
                     LabeledContent("剩余日均可用", value: money(insight.dailyRemainingCents))
                 }
             }
-            LabeledContent("每月固定支出", value: money(insight.fixedMonthlyCents))
+
             if insight.topCategoryCents > 0 {
                 LabeledContent("最大支出 · \(insight.topCategoryName)", value: money(insight.topCategoryCents))
             }
@@ -531,7 +534,11 @@ struct MonthlyChart: View {
     }
 }
 
-private struct MonthlyBudgetEditor: View {
+struct MonthlyBudgetEditor: View {
+    var personal = false
+    @AppStorage("fc_personal_limit") private var personalLimit = 0
+    private var budget: Int { personal ? personalLimit : model.familyBudgetCents }
+    private var valid: Bool { ((personal ? 0 : 1)...99_999_999_999).contains(cents ?? -1) }
     @EnvironmentObject private var model: AppViewModel
     @Environment(\.dismiss) private var dismiss
     @AppStorage("fc_hide_amounts") private var hidden = false
@@ -545,7 +552,7 @@ private struct MonthlyBudgetEditor: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("当前月预算", value: model.familyBudgetCents > 0 ? MoneyFormat.display(model.familyBudgetCents, hidden: hidden) : "未设置")
+                LabeledContent("当前月预算", value: budget > 0 ? MoneyFormat.display(budget, hidden: hidden) : "未设置")
                 HStack {
                     Text("新月预算")
                     TextField("金额（元）", text: $input)
@@ -554,18 +561,23 @@ private struct MonthlyBudgetEditor: View {
                         .focused($focused)
                 }
             } footer: {
-                Text("每个月共用这项预算，保存后会同步给家庭成员。")
+                Text(personal ? "个人预算仅保存在本机，填 0 关闭。" : "每个月共用这项预算，保存后会同步给家庭成员。")
             }
         }
-        .navigationTitle("家庭月预算")
+        .navigationTitle(personal ? "个人月预算" : "家庭月预算")
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("保存") {
-                    guard let cents, cents > 0 else { return }
-                    model.updateFamilyBudget(yuan: Double(cents) / 100)
-                    if model.problem == nil { dismiss() }
-                }
-                .disabled((cents ?? 0) <= 0)
+                    guard let cents, valid else { return }
+                    if personal {
+                        personalLimit = cents
+                        WidgetSnapshot.refresh(scope:model.scope)
+                        dismiss()
+                    } else {
+                        model.updateFamilyBudget(yuan: Double(cents) / 100)
+                        if model.problem == nil { dismiss() }
+                    }
+                }.disabled(!valid)
             }
         }
         .onAppear { focused = true }

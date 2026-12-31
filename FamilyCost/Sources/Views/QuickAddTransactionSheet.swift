@@ -57,12 +57,7 @@ struct QuickAddTransactionSheet: View {
     @AppStorage("fc17_personal_note") private var personalNote: Bool?
     private var grid: Bool { (isFamily ? familyGrid : personalGrid) ?? legacyGrid }
     private var showNote: Bool { (isFamily ? familyNote : personalNote) ?? legacyNote }
-    private var gridPreference: Binding<Bool> {
-        Binding(get:{grid},set:{ if isFamily { familyGrid = $0 } else { personalGrid = $0 } })
-    }
-    private var notePreference: Binding<Bool> {
-        Binding(get:{showNote},set:{ if isFamily { familyNote = $0 } else { personalNote = $0 } })
-    }
+    @State private var showPreferences = false
     private var presets: [EntryPreset] {
         (try? JSONDecoder().decode([EntryPreset].self,from:presetData)) ?? []
     }
@@ -255,7 +250,7 @@ struct QuickAddTransactionSheet: View {
                         .font(.title3).foregroundStyle(attachment == nil ? Color.secondary : entryTint)
                         .frame(width:44,height:44).contentShape(Rectangle())
                 }.buttonStyle(.borderless)
-                 .accessibilityLabel(attachment == nil ? "拍照、扫描小票或添加附件" : "查看或移除附件")
+                 .accessibilityLabel(attachment == nil ? "截图识别、拍照或添加附件" : "查看或移除附件")
             }
         }.listRowInsets(EdgeInsets(top:3,leading:16,bottom:3,trailing:6))
     }
@@ -442,10 +437,10 @@ struct QuickAddTransactionSheet: View {
         }
     }
 
+    @State private var importFinished = false
     private var scanner: some View {
         NavigationStack {
-            List {
-                ScanPanel(photo:$attachment) { name,amount in
+            ScreenshotReview(family:isFamily, attachment:$attachment, fill:{ name,amount in
                     beforeVoice = nil
                     merchant = name
                     amountString = amount
@@ -454,10 +449,21 @@ struct QuickAddTransactionSheet: View {
                     if !categoryFixed { categoryId = BillResolver.classifyCategoryNLP(merchant:name,note:"") }
                     suggest(name,for:.expense)
                     scan = false
-                }
-            }.navigationTitle("小票与附件").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { scan = false } } }
+            }, saved:{
+                importFinished = true
+                scan = false
+            })
+            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("关闭") { scan = false } } }
         }
+    }
+    private func finishScan() {
+        guard importFinished else { return }
+        importFinished = false
+        // Never discard a partially filled manual entry after importing a separate screenshot.
+        guard !hasChanges && attachment == nil else { return }
+        closing = true
+        onSaved()
+        dismiss()
     }
 
     private var bottomPad: some View {
@@ -786,21 +792,11 @@ struct QuickAddTransactionSheet: View {
                     Label(showSentence ? "收起文字输入" : "文字 / 多笔记账",systemImage:"text.alignleft")
                 }
             }
-            if allowScan && !showNote && note.isEmpty && attachment == nil {
-                Button { openScanner() } label: { Label("拍照或添加小票",systemImage:"camera") }
+            if allowScan {
+                Button { openScanner() } label: { Label("截图识别与小票",systemImage:"text.viewfinder") }
             }
-            Section("记账偏好") {
-                Toggle("显示最近常用分类",isOn:isFamily ? $familyRecents : $personalRecents).disabled(grid)
-                Toggle("常用分类网格",isOn:gridPreference)
-                Toggle("显示备注栏",isOn:notePreference)
-                if template == nil && initialScope != .all {
-                    Toggle("说完自动记入" + (initialScope == .family ? "家庭" : "我的") + "账本",
-                           isOn:initialScope == .family ? $familyHandsFree : $personalHandsFree)
-                }
-                if RemoteAIClassifier.isEnabled {
-                    Toggle("语音遇到未知支出时发送事项给千问",isOn:$askAI)
-                }
-            }
+            Divider()
+            Button { showPreferences = true } label: { Label("记账偏好",systemImage:"slider.horizontal.3") }
         }
     }
 
@@ -887,7 +883,14 @@ struct QuickAddTransactionSheet: View {
                     suggest(merchant,for:type)
                 }
             }
-            .sheet(isPresented:$scan) { scanner }
+            .sheet(isPresented:$scan,onDismiss:finishScan) { scanner }
+            .sheet(isPresented:$showPreferences) {
+                NavigationStack {
+                    HomePreferences().toolbar {
+                        ToolbarItem(placement:.confirmationAction) { Button("完成") { showPreferences = false } }
+                    }
+                }
+            }
             .sheet(isPresented:$showTemplates) { templateList }
             .sheet(item: $entryPicker) { picker in selectionSheet(picker).tint(entryTint) }
             .onChange(of:selectedAccountId) { if selectedAccountId == targetId { targetId = "" } }

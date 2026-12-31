@@ -22,17 +22,20 @@ struct RecordScreenshotIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ShowsSnippetView {
+        var finished = false
+        defer { if !finished { reportAutomation("支付截图未识别", failed:true) } }
         guard let image = UIImage(data: screenshot.data),
               let cgImage = image.cgImage else {
             return .result(view: BillSnippetView(state: .ignored))
         }
 
         let lines = try recognizeTextLines(in: cgImage)
-        guard let parsed = PaymentLayoutParser.parse(lines) else {
+        guard !CaptureParser.needsReview(lines), let parsed = PaymentLayoutParser.parse(lines) else {
             return .result(view: BillSnippetView(state: .ignored))
         }
 
         let state = try await persistAndBuildState(parsed: parsed)
+        finished = true
         return .result(view: BillSnippetView(state: state))
     }
 
@@ -80,7 +83,7 @@ struct RecordBankSMSIntent: AppIntent {
             SMSDebugLogStore.append(raw: content, outcome: "已忽略（非有效扣款或营销/失败提醒）")
             return .result(value: "已忽略：非动账短信")
         }
-        let summary = try await persistSilently(parsed: parsed)
+        let summary = try await automatedResult(parsed, source:"银行短信")
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "fc_last_sms")
         SMSDebugLogStore.append(raw: content, outcome: summary)
         return .result(value: summary)
@@ -117,10 +120,28 @@ struct RecordApplePayIntent: AppIntent {
             suggestedNote: "Apple Pay 无感入账",
             confidence: 0.98
         )
-        let summary = try await persistSilently(parsed: parsed)
+        let summary = try await automatedResult(parsed, source:"Apple Pay")
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "fc_last_pay")
         SMSDebugLogStore.append(raw: "Apple Pay \(merchant) \(cardName) ¥\(amount)", outcome: summary)
         return .result(value: summary)
+    }
+}
+
+// Store only a channel and outcome for the settings summary, never the original message.
+private func reportAutomation(_ status:String, failed:Bool = false) {
+    UserDefaults.standard.set(status, forKey:"fc_automation_status")
+    UserDefaults.standard.set(failed, forKey:"fc_automation_error")
+}
+
+private func automatedResult(_ parsed:ParsedBill, source:String) async throws -> String {
+    do {
+        let result = try await persistSilently(parsed:parsed)
+        let outcome = result.hasPrefix("已记账") ? "已记账" : result.hasPrefix("已去重") ? "跳过重复" : "待核对"
+        reportAutomation(source + " · " + outcome)
+        return result
+    } catch {
+        reportAutomation(source + "处理失败", failed:true)
+        throw error
     }
 }
 
@@ -165,6 +186,7 @@ private func persistAndBuildState(parsed: ParsedBill) async throws -> BillSnippe
     }
 
     UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "fc_last_capture")
+    reportAutomation("支付截图 · " + (isDuplicate ? "跳过重复" : saved.needsReview ? "待核对" : "已记账"))
     return .recorded(
         transaction: saved,
         reason: isDuplicate ? "重复订单已跳过" : saved.needsReview ? "请在待确认中核对" : "\(parsed.channel.rawValue) · \(resolved.routingReason)"

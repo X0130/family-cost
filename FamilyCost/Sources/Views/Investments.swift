@@ -245,6 +245,7 @@ struct InvestmentPage: View {
     private var currency: PortfolioCurrency { PortfolioCurrency(usd:usd,book:book) }
     @State private var adjusting: LedgerHolding?
     @State private var adding = false
+    @State private var showPrices = false
     @State private var removing: LedgerHolding?
     private var portfolio: PortfolioRows { PortfolioRows(scope:model.scope,privateData:data,goals:model.savingsGoals) }
     private var visibility: String {
@@ -278,11 +279,24 @@ struct InvestmentPage: View {
                     Button { importing = true } label: { Label("截图更新",systemImage:"text.viewfinder").frame(minHeight:44) }
                         .disabled(hidden)
                 }.buttonStyle(.borderless)
-            } header: { Text(model.scope.rawValue + "持仓") } footer: {
+            } header: {
+                HStack {
+                    Text(model.scope.rawValue + "持仓")
+                    Spacer()
+                    if !hidden && !portfolio.rows.isEmpty {
+                        Button { showPrices.toggle() } label: {
+                            Label(showPrices ? "收起单价" : "展开单价",systemImage:showPrices ? "chevron.up" : "chevron.down")
+                                .font(.subheadline).frame(minHeight:44)
+                        }
+                    }
+                }
+            } footer: {
                 if hidden { Text("在账户页显示金额后，可编辑或导入持仓。") }
             }
             Section {
-                DisclosureGroup("参考行情") {
+                NavigationLink {
+                    List {
+                        Section("参考行情") {
                     if quotes.failed.contains(where:{ $0 != "汇率" }) && !busy {
                         Text("部分行情未更新，下拉可重试。")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -301,7 +315,7 @@ struct InvestmentPage: View {
                         .font(.caption)
                     Link("美元行情与日内参考价由 CoinLore 提供",destination:URL(string:"https://www.coinlore.com/")!)
                         .font(.caption)
-                }
+                        }
                 if !hidden {
                     DisclosureGroup("到价提醒") {
                         ForEach(InvestmentKind.quoted,id:\.self) { kind in QuoteLimit(kind:kind) }
@@ -333,6 +347,9 @@ struct InvestmentPage: View {
                         }
                     }
                 }
+                    }.navigationTitle("行情与提醒").navigationBarTitleDisplayMode(.inline)
+                        .refreshable { await quotes.refresh(manual: true) }
+                } label: { Label("参考行情与提醒", systemImage: "chart.xyaxis.line") }
             }
         }
         .listSectionSpacing(14)
@@ -344,11 +361,14 @@ struct InvestmentPage: View {
         .navigationTitle("理财账户")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItemGroup(placement:.topBarTrailing) {
-                Button { adding = true } label: { Image(systemName:"plus") }.accessibilityLabel("添加理财持仓")
-                Button { usd.toggle() } label: {
-                    Text(usd ? "¥ CNY" : "$ USD").font(.subheadline.weight(.semibold))
-                }.accessibilityLabel(usd ? "切换到人民币" : "切换到美元")
+            ToolbarItem(placement:.topBarTrailing) {
+                Menu {
+                    Picker("显示币种", selection: $usd) {
+                        Text("人民币 CNY").tag(false)
+                        Text("美元 USD").tag(true)
+                    }
+                } label: { Text(usd ? "$ USD" : "¥ CNY").font(.subheadline.weight(.semibold)) }
+                .accessibilityLabel(usd ? "当前显示美元，切换币种" : "当前显示人民币，切换币种")
             }
         }
         .refreshable { await quotes.refresh(manual:true) }
@@ -530,7 +550,7 @@ struct InvestmentPage: View {
                         }
                         Text(hidden ? "••••" : item.units + " " + item.kind.unit).font(.subheadline.monospacedDigit())
                             .foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
-                        if !hidden, let unit = unitLabel(item) {
+                        if !hidden, showPrices, let unit = unitLabel(item) {
                             Text(unit).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                 .lineLimit(1).minimumScaleFactor(0.7).accessibilityLabel("单价 " + unit)
                         }

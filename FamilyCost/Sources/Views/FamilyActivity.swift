@@ -40,7 +40,7 @@ struct FamilyActivity: View {
             }
             if !message.isEmpty { Text(message).font(.footnote) }
             Section {
-                NavigationLink { Wishes() } label: { Label("家庭心愿清单", systemImage: "heart") }
+                NavigationLink { Wishes() } label: { Label(model.savingsGoals.contains(where: { $0.id.hasPrefix("wish_") }) ? "家庭心愿清单" : "添加家庭心愿", systemImage: "heart") }
                 DisclosureGroup("本机偏好") {
                     Toggle("列表隐藏商户和备注", isOn: $mask)
                     Toggle("记住我在账单详情中修改的分类", isOn: $learn)

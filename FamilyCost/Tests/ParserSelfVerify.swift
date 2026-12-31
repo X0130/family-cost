@@ -215,6 +215,41 @@ struct ParserSelfVerify {
             fputs("FAIL: Consecutive same-minute WeChat transfers distinct balance event IDs\n", stderr); exit(1)
         }
 
+        func capture(_ lines:[String]) -> [OCRLine] {
+            lines.enumerated().map { i, s in
+                OCRLine(text:s,box:CGRect(x:0.1,y:0.95-Double(i)*0.035,width:0.4,height:0.02))
+            }
+        }
+        let feed = capture(["支付消息","商户一","11：25","付款成功","￥ 2．00","查看详情","付款方式 余额宝",
+                            "测试药房","11:19","付款成功","¥","35.90","付款方式 测试卡(0000)","你有最高10元红包待领取",
+                            "支付宝小荷包","09:44","转入成功","¥1.00","查看详情","付款方式余额宝","转账"])
+        guard CaptureParser.needsReview(feed),
+              case let .payments(payments, missing) = CaptureParser.parse(Array(feed.reversed())),
+              payments.count == 3, missing == 0, payments[1].bill.merchant == "测试药房",
+              payments[1].bill.paymentMethod.contains("测试卡"), payments[0].clock == "11:25",
+              payments.map({$0.bill.amountCents}) == [200,3590,100], payments[2].bill.type == .transfer,
+              payments[2].bill.paymentMethod == "余额宝" else { fatalError("payment feed grouping") }
+        let loan = capture(["我的贷款","最近应还（元）O最近还款日","1，234·562029.02.21","未还本金总计：99，999·00",
+                            "场景消费贷","最近应还(元):1,234.56最近还款日:2029一02一21"])
+        guard case let .loan(plan) = CaptureParser.parse(loan), plan.cents == 123456,
+              plan.principal == 9999900, Calendar.current.component(.day,from:plan.due) == 21,
+              case .unreadable = CaptureParser.parse(capture(["我的贷款","未还本金 99,999.00","最近还款日 2029-02-21"])),
+              case .unreadable = CaptureParser.parse(capture(["我的贷款","最近应还(元):121.00","最近还款日 2029-02-30"])),
+              case .unreadable = CaptureParser.parse(capture(["支付消息","测试","10:30","付款失败","¥22.00","红包10元"])),
+              case .unreadable = CaptureParser.parse(capture(["支付消息","商店","10:30","付款成功","你有最高10元红包待领取"])) else {
+            fatalError("unsafe screenshot draft")
+        }
+        for action in ["转入成功","转出成功","转账成功"] {
+            let single = capture(["支付宝小荷包",action,"¥3.50","付款方式 余额宝"])
+            guard CaptureParser.needsReview(single), case let .payments(rows, _) = CaptureParser.parse(single),
+                  rows.count == 1, rows[0].bill.type == .transfer, rows[0].clock == nil else {
+                fatalError("single transfer must be reviewed")
+            }
+        }
+        let dueOnly = capture(["应还款","¥28.00","付款方式 余额宝"])
+        guard CaptureParser.needsReview(loan), CaptureParser.needsReview(dueOnly),
+              case .unreadable = CaptureParser.parse(dueOnly) else { fatalError("never post a loan notice") }
+        print("CAPTURE_DRAFT_CHECKS_PASSED")
         print("ALL_24_SWIFT_PARSER_CHECKS_PASSED")
     }
 }

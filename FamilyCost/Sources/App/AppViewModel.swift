@@ -617,6 +617,15 @@ final class AppViewModel: ObservableObject {
     var editingNotice: EntryNotice.ID?
     @Published var entryNotice: EntryNotice?
     @Published var jumpToBill: String?
+    func recordScreenshot(_ rows:[TransactionRecord]) throws {
+        guard !rows.isEmpty, rows.allSatisfy({ scope.matches(family:$0.isFamilyBill) && $0.paidByMemberId == DatabaseManager.shared.currentMemberId }) else {
+            throw LedgerError("账本已切换，请重新识别")
+        }
+        try DatabaseManager.shared.insertReviewedCapture(rows)
+        syncChanges(rows)
+        announceEntries(rows.map(\.id))
+    }
+
     func announceEntries(_ keys:[String]) {
         let rows = keys.compactMap { try? DatabaseManager.shared.transaction(id:$0) }
         guard !rows.isEmpty, rows.allSatisfy({ scope.matches(family:$0.isFamilyBill) }) else { return }
