@@ -27,6 +27,42 @@ struct ShortcutSelfCheckResult: Identifiable {
     let detail: String
 }
 
+private struct AboutFamilyCost: View {
+    private static func value(_ key: String) -> String {
+        guard let string = Bundle.main.object(forInfoDictionaryKey: key) as? String,
+              !string.isEmpty, !string.hasPrefix("$(") else { return "未知" }
+        return string
+    }
+
+    private static let version = value("CFBundleShortVersionString")
+    private static let build = value("CFBundleVersion")
+    static var summary: String { "\(version)（\(build)）" }
+    @State private var copyID: UUID?
+
+    var body: some View {
+        List {
+            Section("FamilyCost 家庭记账") {
+                LabeledContent("版本号", value: Self.version)
+                LabeledContent("构建号", value: Self.build)
+                Button {
+                    UIPasteboard.general.string = "FamilyCost \(Self.summary)"
+                    copyID = UUID()
+                } label: {
+                    Label(copyID == nil ? "复制版本信息" : "已复制版本信息",
+                          systemImage: copyID == nil ? "doc.on.doc" : "checkmark")
+                }
+                .task(id: copyID) {
+                    guard let current = copyID else { return }
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    if copyID == current { copyID = nil }
+                }
+            }
+        }
+        .navigationTitle("关于")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct AutomationGuideView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var viewModel: AppViewModel
@@ -58,6 +94,7 @@ struct AutomationGuideView: View {
         NavigationStack {
             List {
                 FamilyHeader()
+                LedgerAppearanceSection()
                 if viewModel.scope != .personal {
                     familySettings
                 }
@@ -104,8 +141,18 @@ struct AutomationGuideView: View {
                     NavigationLink { dataManagement } label: { Label("导入、备份与恢复", systemImage: "externaldrive") }
                     NavigationLink { RecentlyDeleted() } label: { Label("最近删除", systemImage: "trash") }
                 }
+
+                Section {
+                    NavigationLink { AboutFamilyCost() } label: {
+                        LabeledContent {
+                            Text(AboutFamilyCost.summary).monospacedDigit().foregroundStyle(.secondary)
+                        } label: {
+                            Label("关于", systemImage: "info.circle")
+                        }
+                    }
+                }
             }
-            .navigationTitle("设置")
+            .navigationTitle("我的")
             .ledgerAlert(viewModel)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             .navigationBarTitleDisplayMode(.inline)

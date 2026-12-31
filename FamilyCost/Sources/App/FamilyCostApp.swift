@@ -1,7 +1,29 @@
 import SwiftUI
 
+enum LedgerAppearance: String, CaseIterable {
+    static let key = "fc_appearance_mode_v1"
+    case system, light, dark
+
+    var title: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+
+    var scheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
 @main
 struct FamilyCostApp: App {
+    @AppStorage(LedgerAppearance.key) private var appearance = LedgerAppearance.system
     @UIApplicationDelegateAdaptor(ShortcutDelegate.self) private var shortcutDelegate
     @StateObject private var viewModel = AppViewModel()
     @StateObject private var lockManager = AppLockManager.shared
@@ -11,6 +33,7 @@ struct FamilyCostApp: App {
         WindowGroup {
             if let failure = DatabaseManager.shared.startupError {
                 RecoveryScreen(failure: failure)
+                    .preferredColorScheme(appearance.scheme)
             } else {
                 ZStack {
                     ContentView()
@@ -42,6 +65,7 @@ struct FamilyCostApp: App {
                         .transition(.opacity)
                     }
                 }
+                .preferredColorScheme(appearance.scheme)
                 .onOpenURL { url in
                     if url.scheme == WidgetStore.scheme, let mode = url.host {
                         let book = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first { $0.name == "book" }?.value

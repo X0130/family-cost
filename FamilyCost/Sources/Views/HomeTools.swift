@@ -25,6 +25,30 @@ enum HomeLayout {
     }
 }
 
+struct LedgerAppearanceSection: View {
+    @AppStorage(LedgerAppearance.key) private var appearance = LedgerAppearance.system
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    private var options: some View {
+        Picker("外观模式", selection: $appearance) {
+            ForEach(LedgerAppearance.allCases, id: \.self) { mode in
+                Text(mode.title).tag(mode)
+            }
+        }
+        .labelsHidden()
+    }
+
+    var body: some View {
+        Section("外观模式") {
+            if textSize >= .xxLarge {
+                options.pickerStyle(.inline)
+            } else {
+                options.pickerStyle(.segmented)
+            }
+        }
+    }
+}
+
 struct HomePreferences: View {
     @AppStorage("fc15_localOnly") private var personal = false
     @EnvironmentObject private var model: AppViewModel
@@ -43,6 +67,7 @@ struct HomePreferences: View {
     @State private var icon = UIApplication.shared.alternateIconName ?? ""
     var body: some View {
         List {
+            LedgerAppearanceSection()
             Section("主题色") {
                 HStack {
                     ForEach(0..<5, id: \.self) { i in
@@ -97,7 +122,14 @@ struct HomePreferences: View {
             }.environment(\.editMode, .constant(.active))
             if model.scope != .family {
             Section {
-                Toggle("默认打开我的账本",isOn:$personal)
+                Toggle(isOn: $personal) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("默认打开我的账本")
+                        Text("开启后，小组件只显示个人账本，家庭记账链接和持仓跨账本移动将停用。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 LabeledContent("个人月预算", value: budget > 0 ? MoneyFormat.display(budget, hidden: hidden) : "未设置")
                 TextField("输入金额，填 0 关闭", text: $input).keyboardType(.decimalPad)
                 Button("更新预算") {

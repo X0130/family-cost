@@ -27,6 +27,7 @@ struct MemberAvatar: View {
 
 struct ProfileButton: View {
     @EnvironmentObject private var model: AppViewModel
+    @AppStorage(LedgerAppearance.key) private var appearance = LedgerAppearance.system
     @State private var open = false
     var body: some View {
         Button { open = true } label: {
@@ -41,10 +42,13 @@ struct ProfileButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("头像与设置")
+        .accessibilityLabel("我的与设置")
+        .accessibilityHint("更改外观模式、管理账本或查看版本")
         .accessibilityValue(model.pendingUploads > 0 && model.remoteConfig.isConfigured ? "\(model.pendingUploads) 笔待核对" : "")
         .sheet(isPresented: $open) {
-            AutomationGuideView().presentationDragIndicator(.visible)
+            AutomationGuideView()
+                .preferredColorScheme(appearance.scheme)
+                .presentationDragIndicator(.visible)
         }
     }
 }
