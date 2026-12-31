@@ -634,6 +634,7 @@ private struct OneTapShortcutSetupSheet: View {
 
                 Section {
                     DisclosureGroup("轻点背面截屏") {
+                        Text("单笔截屏默认记入家庭账本，消费优先使用「日常消费」。仅本机模式记入个人账本。").font(.subheadline)
                         Text("打开系统「设置」中的「辅助功能」，进入「触控」和「轻点背面」。为「轻点两下」选择已添加的截屏快捷指令。")
                             .font(.subheadline)
                     }

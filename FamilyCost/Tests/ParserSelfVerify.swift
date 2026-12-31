@@ -269,6 +269,29 @@ struct ParserSelfVerify {
         let dueOnly = capture(["应还款","¥28.00","付款方式 余额宝"])
         guard CaptureParser.needsReview(loan), CaptureParser.needsReview(dueOnly),
               case .unreadable = CaptureParser.parse(dueOnly) else { fatalError("never post a loan notice") }
+        let chargeDetail = capture(["账单详情","-2.00","交易成功","付款方式余额宝 >","商品说明 2.0元充电_12345678_1-平台代收",
+                                    "支付奖励立即领取4积分","收单机构测试支付公司","收款方全称 测试物业服务有限公司","更多","2026年度总结"])
+        guard let captured = ScreenshotPolicy.automaticBill(chargeDetail), captured.merchant == "测试物业服务有限公司",
+              captured.amountCents == 200, captured.type == .expense, captured.suggestedNote == "充电" else { fatalError("charge detail") }
+        var splitCharge = chargeDetail
+        splitCharge[7] = OCRLine(text:"收款方全称",box:CGRect(x:0.04,y:0.32,width:0.21,height:0.02))
+        splitCharge.append(OCRLine(text:"甲方服务公司",box:CGRect(x:0.4,y:0.32,width:0.43,height:0.02)))
+        precondition(ScreenshotPolicy.automaticBill(splitCharge)?.merchant == "甲方服务公司")
+        precondition(ScreenshotPolicy.dailyIndex(["固定储蓄","日常消费","消费账户"]) == 1)
+        precondition(ScreenshotPolicy.dailyIndex(["日常消费", "日常消费账户"]) == nil)
+        precondition(ScreenshotPolicy.dailyIndex(["消费账户"]) == nil)
+        precondition(ScreenshotPolicy.automaticBill(feed) == nil && ScreenshotPolicy.automaticBill(loan) == nil)
+        precondition(ScreenshotPolicy.automaticBill(wx)?.merchant == "山姆会员商店")
+        precondition(ScreenshotPolicy.automaticBill(takeaway)?.amountCents == 4680)
+        for screen in [["付款失败","¥36.00","付款方式余额宝"],["待付款","订单金额¥80.00","立即支付"],
+                       ["账单详情","付款方式余额宝","仅限 45 积分","2026年度总结"],["收款方全称","订单金额¥2.00"]] {
+            precondition(ScreenshotPolicy.automaticBill(capture(screen)) == nil)
+        }
+        let spaced = capture(["支付成功","甲店","¥ 12.34","支付方式 余额宝"])
+        precondition(ScreenshotPolicy.automaticBill(spaced)?.amountCents == 1234)
+        let unpaid = capture(["待支付","¥ 12.34","付款方式 余额宝","商品说明 充电"])
+        precondition(ScreenshotPolicy.automaticBill(unpaid) == nil)
+        print("SCREENSHOT_RECEIPT_CHECKS_PASSED")
         #if POCKET_TESTS
         let filtered = PocketStatement.screenshot(feed)
         let mixed = capture(["支付消息","甲店","11:25","付款成功","¥12.50","付款方式支付宝小荷包(家用)",

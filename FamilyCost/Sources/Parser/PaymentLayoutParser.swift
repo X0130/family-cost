@@ -27,6 +27,48 @@ struct ParsedBill {
     let confidence: Double
 }
 
+// This policy belongs to single-screen capture only. SMS, Apple Pay and
+// general CSV reconciliation keep their own rules.
+enum ScreenshotPolicy {
+    static func dailyIndex(_ names:[String]) -> Int? {
+        let matches = names.indices.filter { i in
+            let name = names[i].filter { !$0.isWhitespace }
+            return name == "日常消费" || name == "日常消费账户"
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+    static func isCharge(_ text:String) -> Bool {
+        let s = text.filter { !$0.isWhitespace }
+        return !s.contains("充电宝") && !s.contains("充电器") && !s.contains("充电线") &&
+            ["元充电","充电桩","充电服务","充电费","汽车充电","电瓶车充电"].contains(where:{ s.contains($0) })
+    }
+    static func automaticBill(_ lines:[OCRLine]) -> ParsedBill? {
+        let rows = CaptureParser.rows(lines)
+        let text = rows.joined(separator:"|")
+        let blocked = ["交易失败","交易取消","支付取消","付款取消","尚未支付","已关闭","未支付","等待付款","未付款","待扣费","支付待确认","待确认付款","待收款",
+                       "等待支付","去付款","立即付款","立即支付","待扣款","付款中","支付中","退款失败","还款成功","提现成功","转账","提现到"]
+        guard !blocked.contains(where:{ text.contains($0) }), !CaptureParser.needsReview(lines),
+              var bill = PaymentLayoutParser.parse(lines), bill.type != .transfer else { return nil }
+        let prices = rows.filter { CaptureParser.find(#"^[+\-−]?[¥￥]?\d+(?:,\d{3})*\.\d{2}元?$"#,in:$0) != nil }
+        if prices.count > 1 && !text.contains("实付") && bill.channel != .paperReceipt { return nil }
+        if bill.type == .refund && !["已退款","退款成功","已退回","退款到账","退款完成"].contains(where:{ text.contains($0) }) { return nil }
+        if bill.channel != .paperReceipt && bill.channel != .takeawayOrder &&
+            !["支付成功","付款成功","交易成功","收款成功","已完成","已支付","已付款","已收款","已存入","实付","实际支付","退款","已退回"].contains(where:{ text.contains($0) }) {
+            let method = ["付款方式","支付方式","扣款方式"].contains(where:{ text.contains($0) })
+            let detail = ["账单详情","交易详情","收款方","交易单号","付款时间","交易时间","商品说明"].contains(where:{ text.contains($0) })
+            guard method && detail else { return nil }
+        }
+        if bill.channel == .takeawayOrder && !["实付","已付款","已支付","已完成"].contains(where:{ text.contains($0) }) { return nil }
+        // Avoid copying payment references or device numbers from the goods field to a shared note.
+        if isCharge(bill.suggestedNote) {
+            bill.suggestedNote = "充电"
+        } else {
+            bill.suggestedNote = bill.suggestedNote.replacingOccurrences(of:#"[A-Za-z0-9_-]*\d{6,}[A-Za-z0-9_-]*"#,with:"",options:.regularExpression)
+        }
+        return bill
+    }
+}
+
 enum PaymentLayoutParser {
     private static let standardAnchors = [
         "支付成功", "付款成功", "付款方式", "支付方式", "扣款方式",
@@ -59,7 +101,9 @@ enum PaymentLayoutParser {
     /// Tier 2: Non-standard takeaway orders (Meituan/Ele.me), e-commerce orders, and photographed paper receipts.
     static func parse(_ rawLines: [OCRLine]) -> ParsedBill? {
         let lines = rawLines
-            .map { OCRLine(text: $0.text.trimmingCharacters(in: .whitespacesAndNewlines), box: $0.box) }
+            .map { OCRLine(text: $0.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of:"−",with:"-").replacingOccurrences(of:"．",with:".")
+                .replacingOccurrences(of:"收款方 全称",with:"收款方全称"), box: $0.box) }
             .filter { !$0.text.isEmpty }
 
         guard isPaymentScreen(lines) else { return nil }
@@ -193,7 +237,9 @@ enum PaymentLayoutParser {
     }
 
     private static func detectTransactionType(joined: String) -> TransactionType {
-        if refundKeywords.contains(where: { joined.contains($0) }) {
+        let status = joined.replacingOccurrences(of:"申请退款",with:"").replacingOccurrences(of:"退款入口",with:"")
+            .replacingOccurrences(of:"退款规则",with:"").replacingOccurrences(of:"退款/售后",with:"")
+        if refundKeywords.contains(where: { status.contains($0) }) {
             return .refund
         }
         if transferKeywords.contains(where: { joined.contains($0) }) {
@@ -220,11 +266,14 @@ enum PaymentLayoutParser {
         var bestCandidate: (cents: Int, score: Double, line: OCRLine)?
 
         for line in lines {
-            if line.text.contains(":") || line.text.count > 18 { continue }
-            if line.text.contains("优惠") || line.text.contains("满减") || line.text.contains("立减") { continue }
-            let ns = line.text as NSString
+            let raw = line.text.filter { !$0.isWhitespace }
+            let money = #"^(?:(?:实付金额|实付款|实付|实际支付|付款金额|支付金额|订单金额|交易金额|合计|总计|退款金额|收款金额|支付成功|付款成功)[:：]?)?[+-]?[¥￥]?[+-]?(?:\d{1,3}(?:,\d{3})+|\d{1,7})(?:\.\d{1,2})?元?$"#
+            guard raw.range(of:money,options:.regularExpression) != nil,
+                  raw.contains(".") || raw.contains("¥") || raw.contains("￥") || raw.contains("元") ||
+                    raw.contains("付") || raw.contains("金额") || raw.hasPrefix("-") || raw.hasPrefix("+") else { continue }
+            let ns = raw as NSString
             let range = NSRange(location: 0, length: ns.length)
-            guard let match = regex?.firstMatch(in: line.text, range: range),
+            guard let match = regex?.firstMatch(in: raw, range: range),
                   match.numberOfRanges >= 2 else { continue }
 
             let numStr = ns.substring(with: match.range(at: 1)).replacingOccurrences(of: ",", with: "")
@@ -232,6 +281,7 @@ enum PaymentLayoutParser {
             let cents = Int((value * 100.0).rounded())
 
             var score = Double(line.box.height) * 100.0
+            if raw.contains("实付") || raw.contains("实际支付") { score += 18 }
             if line.text.contains("¥") || line.text.contains("￥") || line.text.hasPrefix("-") {
                 score += 6.0
             }
@@ -252,16 +302,24 @@ enum PaymentLayoutParser {
     }
 
     private static func extractMerchant(from lines: [OCRLine], amountLine: OCRLine, channel: PaymentChannel) -> String {
-        let labelKeys = ["收款方", "商家", "商户全称", "商品说明", "交易对方"]
-        if let value = findAdjacentValue(forLabels: labelKeys, in: lines) {
-            return cleanMerchant(value)
+        let keys = ["收款方全称","商户全称","收款方名称","商户名称","交易对方","收款方","商家名称","商家"]
+        let priority = lines.sorted { a,b in
+            let left = keys.firstIndex(where:{ a.text.hasPrefix($0) }) ?? keys.count
+            let right = keys.firstIndex(where:{ b.text.hasPrefix($0) }) ?? keys.count
+            return left < right
+        }
+        if let value = findAdjacentValue(forLabels:keys,in:priority) {
+            let candidate = cleanMerchant(value)
+            if !["","全称","名称","详情","商户","商家","收款方","收款方全称","商户全称"].contains(candidate) {
+                return candidate
+            }
         }
 
         let candidatesAbove = lines
             .filter { $0.box.midY > amountLine.box.maxY && $0.box.midY < amountLine.box.maxY + 0.14 }
             .filter { line in
                 let t = line.text
-                return !t.contains("支付成功") && !t.contains("付款成功") && !t.contains("完成") && t.count >= 2
+                return !["支付成功","付款成功","交易成功","已完成","账单详情","付款方式","商品说明","全称","交易详情","收款方","订单号"].contains(where:{ t.contains($0) }) && t.count >= 2 && t.contains(where:{ $0.isLetter })
             }
             .sorted { $0.box.midY < $1.box.midY }
 
@@ -269,6 +327,7 @@ enum PaymentLayoutParser {
             return cleanMerchant(nearest.text)
         }
 
+        if let item = findAdjacentValue(forLabels:["商品说明"], in:lines), ScreenshotPolicy.isCharge(item) { return "充电服务" }
         return channel == .unknown ? "未知商户" : "\(channel.rawValue)消费"
     }
 
@@ -289,22 +348,22 @@ enum PaymentLayoutParser {
     private static func findAdjacentValue(forLabels labels: [String], in lines: [OCRLine]) -> String? {
         let sortedLabels = labels.sorted { $0.count > $1.count }
         for labelLine in lines {
-            guard let matchedKey = sortedLabels.first(where: { labelLine.text.contains($0) }),
+            guard let matchedKey = sortedLabels.first(where: { labelLine.text.hasPrefix($0) }),
                   let range = labelLine.text.range(of: matchedKey) else { continue }
 
             let suffix = labelLine.text[range.upperBound...]
                 .trimmingCharacters(in: CharacterSet(charactersIn: " ：:>\t"))
-            if !suffix.isEmpty {
+            if !suffix.isEmpty && suffix != "全称" && suffix != "名称" {
                 return suffix
             }
 
             let sameRow = lines
-                .filter { $0.box.minX > labelLine.box.maxX - 0.02 }
-                .filter { abs($0.box.midY - labelLine.box.midY) < 0.04 }
+                .filter { $0.box.minX > labelLine.box.maxX - 0.02 && !["全称","名称","：",":"].contains($0.text) }
+                .filter { abs($0.box.midY - labelLine.box.midY) < max(0.012,0.65 * max(labelLine.box.height,$0.box.height)) }
                 .sorted { $0.box.minX < $1.box.minX }
 
             if let rightValue = sameRow.first {
-                return rightValue.text.trimmingCharacters(in: CharacterSet(charactersIn: " >"))
+                return rightValue.text.trimmingCharacters(in: CharacterSet(charactersIn: " >›〉→"))
             }
         }
         return nil
@@ -314,7 +373,7 @@ enum PaymentLayoutParser {
         raw
             .replacingOccurrences(of: "付款给", with: "")
             .replacingOccurrences(of: "收款方", with: "")
-            .trimmingCharacters(in: CharacterSet(charactersIn: " ：:>-"))
+            .trimmingCharacters(in: CharacterSet(charactersIn: " ：:>›〉→-"))
     }
 }
 
@@ -349,7 +408,7 @@ enum CaptureParser {
     }
 
     private static let labels = ["付款成功","支付成功","转入成功","转出成功","转账成功","退款成功","收款成功"]
-    private static let failed = ["付款失败","支付失败","交易关闭","转入失败","已取消","待付款","退款中"]
+    private static let failed = ["付款失败","支付失败","交易关闭","转入失败","已取消","待付款","待支付","退款中"]
     private static let decimal = #"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,10})[.][0-9]{2}"#
     private static let time = #"(?<![0-9])(?:[01][0-9]|2[0-3]):[0-5][0-9](?![0-9])"#
     private static func clean(_ s: String) -> String {

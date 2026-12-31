@@ -871,8 +871,8 @@ final class AppViewModel: ObservableObject {
 
     #if !FAMILY_TESTFLIGHT
     func simulateScreenshotParse(sample: SamplePaymentScreen) {
-        guard let parsed = PaymentLayoutParser.parse(sample.ocrLines),
-              let resolved = try? BillResolver.resolve(parsed),
+        guard let parsed = ScreenshotPolicy.automaticBill(sample.ocrLines),
+              let resolved = try? BillResolver.resolve(parsed,screenshot:true),
               let result = attempt({ try DatabaseManager.shared.insertTransaction(resolved.record) }) else {
             syncBannerText = "非支付截屏，已自动忽略"
             return

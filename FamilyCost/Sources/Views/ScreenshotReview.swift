@@ -25,7 +25,12 @@ private struct ScannedEntry: Identifiable {
         selected = value
     }
     mutating func rematch(_ accounts:[Account]) {
-        source = kind != .transfer || fromMethod ? Self.account(method,accounts) : ""
+        if (kind == .expense || kind == .refund), !method.contains(Account.pocketKeyword),
+           let daily = BillResolver.dailyAccount(in:accounts) {
+            source = daily.id
+        } else {
+            source = kind != .transfer || fromMethod ? Self.account(method,accounts) : ""
+        }
         target = kind == .transfer && pocketTransfer ? Self.account(merchant,accounts) : ""
     }
     var expanded = false
@@ -40,7 +45,7 @@ private struct ScannedEntry: Identifiable {
         channel = bill.channel.rawValue
         amount = String(format:"%.2f", Double(bill.amountCents)/100)
         kind = bill.type
-        category = Self.suggested(bill.type, bill.merchant)
+        category = bill.type == .expense ? BillResolver.classifyCategoryNLP(merchant:bill.merchant,note:bill.suggestedNote) : Self.suggested(bill.type,bill.merchant)
         let clock = item.clock?.split(separator:":").compactMap { Int($0) } ?? []
         date = clock.count == 2 ? Calendar.current.date(bySettingHour:clock[0],minute:clock[1],second:0,of:day) ?? day : day
         fromMethod = bill.suggestedNote == "转入成功"

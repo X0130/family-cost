@@ -6,7 +6,7 @@ import Vision
 
 struct RecordScreenshotIntent: AppIntent {
     static var title: LocalizedStringResource = "截屏自动记账"
-    static var description = IntentDescription("识别微信/支付宝支付页、外卖订单或小票截图，自动入账并同步家庭账本。")
+    static var description = IntentDescription("识别单笔支付截图，默认记入家庭账本的日常消费账户。仅本机模式使用个人账本。")
     static var openAppWhenRun: Bool = false
     static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
@@ -30,7 +30,7 @@ struct RecordScreenshotIntent: AppIntent {
         }
 
         let lines = try recognizeTextLines(in: cgImage)
-        guard !CaptureParser.needsReview(lines), let parsed = PaymentLayoutParser.parse(lines) else {
+        guard let parsed = ScreenshotPolicy.automaticBill(lines) else {
             return .result(view: BillSnippetView(state: .ignored))
         }
 
@@ -170,27 +170,31 @@ private func persistSilently(parsed: ParsedBill) async throws -> String {
 }
 
 private func persistAndBuildState(parsed: ParsedBill) async throws -> BillSnippetView.State {
-    let resolved = try BillResolver.resolve(parsed)
-    let (saved, isDuplicate) = try DatabaseManager.shared.insertTransaction(resolved.record)
-
-    if !isDuplicate {
-        await RemoteAIClassifier.shared.refineTransactionIfNeeded(saved, channel: parsed.channel.rawValue)
+    let resolved = try BillResolver.resolve(parsed,screenshot:true)
+    let db = DatabaseManager.shared
+    let (saved, isDuplicate) = try db.insertScreenshot(resolved.record)
+    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey:"fc_last_capture")
+    if isDuplicate {
+        reportAutomation("支付截图 · 跳过重复")
+        return .skipped
     }
-    if !isDuplicate && saved.ledgerId == DatabaseManager.familyLedgerID {
-        await CloudKitSyncManager.shared.enqueueTransactionUpload(saved)
-        await RemoteCloudSyncManager.shared.syncNow(reason: "自动入账")
+    if saved.isFamilyBill && !saved.needsReview {
+        await RemoteAIClassifier.shared.refineTransactionIfNeeded(saved,channel:parsed.channel.rawValue)
+    }
+    // Fetch the category actually saved by the classifier. Do not enqueue the earlier snapshot.
+    let current = try db.transaction(id:saved.id)
+    if let current, current.isFamilyBill {
+        await CloudKitSyncManager.shared.enqueueTransactionUpload(current)
+        await RemoteCloudSyncManager.shared.syncNow(reason:"自动入账")
     }
     await MainActor.run {
         WidgetSnapshot.refresh()
-        NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
+        NotificationCenter.default.post(name:.familyCostDataDidChange,object:nil)
     }
-
-    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "fc_last_capture")
-    reportAutomation("支付截图 · " + (isDuplicate ? "跳过重复" : saved.needsReview ? "待核对" : "已记账"))
-    return .recorded(
-        transaction: saved,
-        reason: isDuplicate ? "重复订单已跳过" : saved.needsReview ? "请在待确认中核对" : "\(parsed.channel.rawValue) · \(resolved.routingReason)"
-    )
+    guard let current else { return .undone }
+    reportAutomation(current.needsReview ? "支付截图 · 待核对" : "支付截图 · 已记账")
+    if current.needsReview { return .pending }
+    return .recorded(transaction:current,reason:"")
 }
 
 struct ToggleTransactionLedgerIntent: AppIntent {
@@ -344,97 +348,80 @@ struct FamilyCostShortcuts: AppShortcutsProvider {
 struct BillSnippetView: View {
     enum State {
         case recorded(transaction: TransactionRecord, reason: String)
-        case undone
-        case ignored
+        case undone, ignored, skipped, pending
     }
-
     let state: State
 
-    private let quickCategoryIds = ["dining", "groceries", "transport", "shopping", "utilities"]
-
     var body: some View {
-        switch state {
-        case .ignored:
-            HStack(spacing: 8) {
-                Image(systemName: "eye.slash")
-                    .foregroundStyle(Color.secondary)
-                Text("未识别到账单，未入账")
-                    .font(.subheadline)
-                    .foregroundStyle(Color.secondary)
+        Group {
+            switch state {
+            case .ignored: status("未识别到已完成的单笔交易，未入账",icon:"viewfinder")
+            case .undone: status("已撤销这笔记录",icon:"arrow.uturn.backward")
+            case .skipped: status("已记过这笔，未重复入账",icon:"checkmark.circle")
+            case .pending: status("疑似重复，已放入待核对，未计入余额",icon:"clock")
+            case let .recorded(tx,reason): receipt(tx,reason:reason)
             }
-            .padding(.vertical, 10)
+        }.padding(.horizontal,6).padding(.vertical,4)
+    }
 
-        case .undone:
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.uturn.backward.circle.fill")
-                    .foregroundStyle(Color.secondary)
-                Text("已撤销该笔账单")
-                    .font(.subheadline.weight(.medium))
+    private func status(_ title:String,icon:String) -> some View {
+        Label(title,systemImage:icon).font(.subheadline.weight(.medium))
+            .frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+    }
+
+    private func receipt(_ tx:TransactionRecord,reason:String) -> some View {
+        let hidden = MoneyFormat.isHidden
+        let category = BillCategory.find(tx.categoryId)
+        let book = tx.isFamilyBill ? "家庭" : "个人"
+        let target = hidden || tx.paymentLabel.isEmpty ? book : book + " · " + tx.paymentLabel
+        let title = hidden || tx.merchant.isEmpty ? category.name : tx.merchant
+        return VStack(alignment:.leading,spacing:6) {
+            HStack(spacing:8) {
+                Image(systemName:"checkmark.circle.fill")
+                    .foregroundStyle(LedgerPalette.pine).accessibilityHidden(true)
+                Text("已记入" + target).font(.subheadline.weight(.medium)).lineLimit(2)
+                Spacer(minLength:4)
+                Button(intent:UndoTransactionIntent(transactionId:tx.id)) {
+                    Text("撤销").font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary).frame(minWidth:44,minHeight:44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityLabel("撤销本笔记账")
             }
-            .padding(.vertical, 10)
-
-        case let .recorded(tx, reason):
-            let isFamily = tx.ledgerId == DatabaseManager.familyLedgerID
-            let category = BillCategory.find(tx.categoryId)
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(alignment:.firstTextBaseline) {
-                    Text(tx.merchant.isEmpty ? category.name : tx.merchant)
-                        .font(.headline).lineLimit(2)
-                    Spacer(minLength:8)
-                    Text(tx.amountLabel(hidden: MoneyFormat.isHidden))
-                        .font(.title3.bold().monospacedDigit())
-                        .lineLimit(1).minimumScaleFactor(0.6).layoutPriority(1)
+            ViewThatFits(in:.horizontal) {
+                HStack(alignment:.center,spacing:12) {
+                    identity(title,category:category,hidden:hidden).fixedSize(horizontal:true,vertical:true)
+                    Spacer(minLength:4)
+                    amount(tx,hidden:hidden).fixedSize()
                 }
-
-                Text([isFamily ? "家庭账本" : "个人账本", category.name, tx.paymentLabel]
-                    .filter { !$0.isEmpty }.joined(separator:" · "))
-                    .font(.subheadline).foregroundStyle(.secondary)
-                if !tx.note.isEmpty {
-                    Text(tx.note).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
-                }
-                if !reason.isEmpty {
-                    Text(reason).font(.footnote).foregroundStyle(.secondary)
-                }
-
-                if tx.type == .expense {
-                    LazyVGrid(columns:[GridItem(.adaptive(minimum:78),spacing:6)],spacing:4) {
-                        ForEach(quickCategoryIds, id: \.self) { cid in
-                            let active = tx.categoryId == cid
-                            Button(intent: UpdateTransactionCategoryIntent(transactionId: tx.id, categoryId: cid)) {
-                                Text(BillCategory.find(cid).name)
-                                    .font(.footnote.weight(active ? .semibold : .regular))
-                                    .frame(maxWidth:.infinity,minHeight:44)
-                                    .background(active ? Color.primary.opacity(0.10) : Color.clear,
-                                                in:RoundedRectangle(cornerRadius:10))
-                                    .contentShape(Rectangle())
-                            }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
-                        }
-                    }
-                }
-
-                HStack(spacing: 8) {
-                    Button(intent: ToggleTransactionLedgerIntent(transactionId: tx.id)) {
-                        Text(isFamily ? "切至个人" : "转入家庭")
-                            .font(.caption.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-
-                    Button(intent: AddTransactionNoteIntent(transactionId: tx.id)) {
-                        Label("加备注", systemImage: "pencil.line")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.bordered)
-
-                    Button(intent: UndoTransactionIntent(transactionId: tx.id)) {
-                        Text("撤销")
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.red)
+                VStack(alignment:.leading,spacing:6) {
+                    amount(tx,hidden:hidden)
+                    identity(title,category:category,hidden:hidden)
                 }
             }
-            .padding(12)
-        }
+            if !reason.isEmpty && !hidden {
+                Text(reason).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+            }
+        }.padding(.bottom,5)
+    }
+
+    private func identity(_ merchant:String,category:BillCategory,hidden:Bool) -> some View {
+        HStack(spacing:10) {
+            Image(systemName:category.symbol).font(.body.weight(.medium))
+                .foregroundStyle(LedgerPalette.apricot)
+                .frame(width:38,height:38).background(LedgerPalette.peach,in:Circle())
+                .accessibilityHidden(true)
+            VStack(alignment:.leading,spacing:3) {
+                Text(merchant).font(.headline).lineLimit(2)
+                if !hidden && merchant != category.name {
+                    Text(category.name).font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+        }.accessibilityElement(children:.combine)
+    }
+
+    private func amount(_ tx:TransactionRecord,hidden:Bool) -> some View {
+        Text(tx.amountLabel(hidden:hidden)).font(.system(.title2,design:.rounded,weight:.semibold))
+            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
     }
 }

@@ -58,7 +58,7 @@ enum BillResolver {
     /// 1) Account keyword matching (shared account -> automatically routes to family ledger)
     /// 2) User's past merchant_rules memory
     /// 3) Local NLP weighted category + household heuristic
-    static func resolve(_ bill: ParsedBill, now: Date = Date()) throws -> ResolvedBill {
+    static func resolve(_ bill: ParsedBill, now: Date = Date(), screenshot: Bool = false) throws -> ResolvedBill {
         let db = DatabaseManager.shared
         let accounts = try db.fetchActiveAccounts()
         let merchantKey = normalizeMerchantKey(bill.merchant)
@@ -66,8 +66,21 @@ enum BillResolver {
         let semanticText = "\(bill.merchant) \(bill.suggestedNote)"
 
         let archived = WalletPrefs.archived
-        var matchedAccount = matchAccount(paymentMethod: bill.paymentMethod, accounts: accounts.filter { !archived.contains($0.id) })
-        if matchedAccount == nil, !bill.paymentMethod.contains(Account.pocketKeyword), let tail = extractFourDigitTail(in: bill.paymentMethod) {
+        let familyCapture = screenshot && !UserDefaults.standard.bool(forKey:"fc15_localOnly")
+        let visible = accounts.filter { !archived.contains($0.id) }
+        let eligible = visible.filter { account in
+            if !screenshot { return true }
+            return familyCapture
+                ? account.scope == .shared && account.ledgerId == DatabaseManager.familyLedgerID
+                : account.scope == .private && account.ledgerId == DatabaseManager.personalLedgerID
+        }
+        var matchedAccount:Account?
+        if familyCapture && (bill.type == .expense || bill.type == .refund) {
+            matchedAccount = dailyAccount(in:eligible)
+        } else {
+            matchedAccount = matchAccount(paymentMethod:bill.paymentMethod,accounts:eligible)
+        }
+        if !screenshot, matchedAccount == nil, !bill.paymentMethod.contains(Account.pocketKeyword), let tail = extractFourDigitTail(in: bill.paymentMethod) {
             matchedAccount = autoCreatePrivateCardAccount(
                 paymentMethod: bill.paymentMethod,
                 tail: tail,
@@ -78,7 +91,10 @@ enum BillResolver {
 
         let ledgerId: String
         let reason: String
-        if let rule = memoryRule {
+        if screenshot {
+            ledgerId = familyCapture ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID
+            reason = familyCapture ? "截屏记入家庭账本" : "仅本机模式"
+        } else if let rule = memoryRule {
             ledgerId = rule.defaultLedgerId
             reason = "命中历史商户偏好"
         } else if let acc = matchedAccount, acc.scope == .shared {
@@ -99,7 +115,7 @@ enum BillResolver {
             categoryId = "refund"
         } else if bill.type == .income {
             categoryId = semanticText.contains("工资") ? "salary" : "other_income"
-        } else if let rule = memoryRule {
+        } else if let rule = memoryRule, !screenshot || rule.categoryId != "other_expense" {
             categoryId = BillCategory.find(rule.categoryId).type == .expense ? rule.categoryId : "other_expense"
         } else {
             categoryId = classifyCategoryNLP(merchant: bill.merchant, note: bill.suggestedNote)
@@ -108,6 +124,8 @@ enum BillResolver {
         let paymentLabel: String
         if let acc = matchedAccount {
             paymentLabel = acc.name
+        } else if screenshot {
+            paymentLabel = "未关联账户"
         } else if !bill.paymentMethod.isEmpty {
             paymentLabel = bill.paymentMethod
         } else {
@@ -143,6 +161,12 @@ enum BillResolver {
         )
 
         return ResolvedBill(record: record, matchedAccount: matchedAccount, routingReason: reason)
+    }
+
+    static func dailyAccount(in accounts:[Account]) -> Account? {
+        let family = accounts.filter { !$0.isDeleted && $0.scope == .shared && $0.ledgerId == DatabaseManager.familyLedgerID }
+        guard let i = ScreenshotPolicy.dailyIndex(family.map(\.name)) else { return nil }
+        return family[i]
     }
 
     /// Automatically registers a newly encountered 4-digit bank card tail as a private account
@@ -243,6 +267,7 @@ enum BillResolver {
     /// Zero extra binary size and safe inside background AppIntent memory limits.
     static func classifyCategoryNLP(merchant: String, note: String) -> String {
         let combined = "\(merchant) \(note)"
+        if note == "充电" || ScreenshotPolicy.isCharge(combined) { return "transport" }
         let tokenizer = NLTokenizer(unit: .word)
         tokenizer.string = combined
         tokenizer.setLanguage(.simplifiedChinese)

@@ -623,6 +623,26 @@ final class DatabaseManager {
         try dbPool.write { db in try Self.insert(tx, in: db, manual: manual) }
     }
 
+    func insertScreenshot(_ input: TransactionRecord) throws -> (record:TransactionRecord,isDuplicate:Bool) {
+        try dbPool.write { db in
+            let local = UserDefaults.standard.bool(forKey:"fc15_localOnly")
+            guard input.ledgerId == (local ? Self.personalLedgerID : Self.familyLedgerID), input.type != .transfer else {
+                throw LedgerError("账本已切换，请重新截屏")
+            }
+            var tx = input
+            if let id = tx.accountId {
+                let account = try Account.fetchOne(db,key:id)
+                if account?.ledgerId != tx.ledgerId || account?.isDeleted != false ||
+                   account?.scope != (local ? AccountScope.private : AccountScope.shared) || WalletPrefs.archived.contains(id) {
+                    tx.accountId = nil
+                    tx.paymentLabel = "未关联账户"
+                }
+            }
+            try Self.validateAmounts(tx,in:db)
+            return try Self.insert(tx,in:db,manual:false)
+        }
+    }
+
     // The reverse of matches(_:item:month:). Never merge an equal payment without confirmation.
     private static func nearbyPlan(_ db: Database, _ tx: TransactionRecord) throws -> TransactionRecord? {
         guard tx.type == .expense, !tx.id.hasPrefix("scheduled_"),
