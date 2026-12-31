@@ -50,6 +50,7 @@ struct AccountsView: View {
     @State private var showingAccount: Account?
     @State private var showAddGoal = false
     @State private var showAddPlan = false
+    @State private var pocketReview = false
     @State private var contributingGoal: SavingsGoal?
     @State private var wide = false
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -154,6 +155,9 @@ struct AccountsView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button { newAccount = .blank } label: { Label("账户（银行卡、小荷包等）",systemImage:"creditcard") }
+                        if viewModel.scope != .personal {
+                            Button { pocketReview = true } label: { Label("小荷包智能对账",systemImage:"checklist") }
+                        }
                         Button { addInvestment = true } label: { Label("理财持仓",systemImage:"chart.line.uptrend.xyaxis") }
                         Button { showAddPlan = true } label: { Label("固定支出计划",systemImage:"calendar.badge.plus") }
                         Button { showAddGoal = true } label: { Label("存钱目标",systemImage:"target") }
@@ -176,6 +180,7 @@ struct AccountsView: View {
                 HoldingEditor(onSaved:{ savedInvestment = true })
             }
             .navigationDestination(isPresented:$showingMarkets) { InvestmentPage(quotes:quotes) }
+            .sheet(isPresented:$pocketReview) { PocketReview() }
             .sheet(isPresented: $showAddPlan) { AddRecurringSheet(scope: viewModel.scope) }
             .sheet(item:$newAccount) { preset in
                 AddAccountSheet(scope:viewModel.scope == .personal || preset == .personal ? .private : .shared,pocket:preset == .pocket)
@@ -470,6 +475,7 @@ private struct AccountDetails: View {
     @State private var transactions: [TransactionRecord] = []
     private enum HistoryState: Equatable { case loading, loaded, failed }
     @State private var historyState = HistoryState.loading
+    @State private var pocketReview = false
     @State private var retry = 0
     @State private var edit = false
     @AppStorage("wallet.tint.revision") private var tintRevision = 0
@@ -561,7 +567,12 @@ private struct AccountDetails: View {
     var body: some View {
         List {
             if let summary {
-                Section { overview(summary) }
+                Section {
+                    overview(summary)
+                    if summary.account.isAlipayPocket && summary.account.scope == .shared {
+                        Button { pocketReview = true } label: { Label("小荷包智能对账",systemImage:"checklist") }
+                    }
+                }
                 if !hidden && historyState == .loaded && !transactions.isEmpty {
                     Section("近六个月余额") {
                         MonthlyChart(values: balances(summary.currentBalanceCents), selection: $selection)
@@ -591,6 +602,7 @@ private struct AccountDetails: View {
             }
         }
         .modifier(LedgerWidth())
+        .sheet(isPresented:$pocketReview) { PocketReview(accountID:accountID) }
         .navigationTitle("账户详情")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -676,14 +688,16 @@ private struct AccountChoicePicker: View {
     }
 }
 
-private struct AddAccountSheet: View {
+struct AddAccountSheet: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
 
     @State private var name = ""
     @State private var scope: AccountScope = .shared
     @State private var choice: AccountChoice
+    private let presetPocket: Bool
     init(scope:AccountScope,pocket:Bool) {
+        presetPocket = pocket
         _scope = State(initialValue:scope)
         _choice = State(initialValue:pocket ? .pocket : .standard(scope == .private ? .debit : .sharedPot))
         _name = State(initialValue:pocket ? Account.pocketName : "")
@@ -698,13 +712,14 @@ private struct AddAccountSheet: View {
             Form {
                 Section {
                     WalletField(title:"账户名称",text:$name,prompt:"必填",numeric:false)
-                    if viewModel.scope == .all {
+                    if presetPocket { LabeledContent("账本",value:"家庭") }
+                    else if viewModel.scope == .all {
                         Picker("可见范围", selection: $scope) {
                             Text("家庭共享").tag(AccountScope.shared)
                             Text("仅自己可见").tag(AccountScope.private)
                         }
                     } else { LabeledContent("账本",value:viewModel.scope.rawValue) }
-                    AccountChoicePicker(choice:$choice,name:$name,keywords:$keywordsText)
+                    if !presetPocket { AccountChoicePicker(choice:$choice,name:$name,keywords:$keywordsText) }
                     WalletField(title:"期初余额（元）",text:$initialText)
                 }
                 AccountMatching(choice:choice,keywords:$keywordsText)
@@ -754,7 +769,7 @@ private struct AccountMatching: View {
     var body: some View {
         Section {
             if choice == .pocket {
-                Text("余额需手动记录，不会连接支付宝。付款方式注明「小荷包」时才匹配。")
+                Text("家庭小荷包可用截图或 CSV 对账。期初余额不含准备补录的交易。")
                     .font(.footnote).foregroundStyle(.secondary)
             } else {
                 DisclosureGroup("自动匹配") {

@@ -6,7 +6,7 @@ enum AppTab: Int, CaseIterable, Hashable {
     case stats = 2
 }
 
-private struct ImportedBills: View {
+struct ImportedBills: View {
     @EnvironmentObject private var model:AppViewModel
     @Environment(\.dismiss) private var dismiss
     @AppStorage("fc_hide_amounts") private var hidden = false
@@ -187,7 +187,8 @@ struct ContentView: View {
             if lock.isLocked { presenting = nil } else { deliverRequest() }
         }
         .sheet(item: $presenting) { request in
-            if request.mode == "ask" { AskLedger(initial: request.text) }
+            if request.mode == "pocket" { PocketReview() }
+            else if request.mode == "ask" { AskLedger(initial: request.text) }
             else {
                 QuickAddTransactionSheet(
                     initialScope: viewModel.scope,

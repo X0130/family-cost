@@ -1,0 +1,638 @@
+import SwiftUI
+import PhotosUI
+import Vision
+import UniformTypeIdentifiers
+import UserNotifications
+
+private struct PocketDraft: Identifiable {
+    let id = UUID().uuidString
+    var line: PocketLine
+    var memberID: String
+    var useBatchMember: Bool
+    var category: String
+    var otherID = ""
+    var manualCategory = false
+    var match = PocketMatch()
+    var picked: Bool?
+    var selected = false
+    var needsCheck: Bool
+    var billID: String { line.order.isEmpty ? id : "pocket_" + String(line.order.dropFirst(6).prefix(32)) }
+    var key: PocketKey {
+        PocketKey(id:billID,order:line.order,cents:line.cents,type:line.type,date:line.date,
+                  merchant:line.merchant,pocket:true,missingTime:line.missingClock)
+    }
+    var title: String { line.type == .transfer ? (line.incoming ? "转入" : "转出") : BillCategory.find(category).name }
+    var effect: Int {
+        line.type == .expense || (line.type == .transfer && !line.incoming) ? -line.cents : line.cents
+    }
+    static func category(_ kind:TransactionType,merchant:String) -> String {
+        switch kind {
+        case .transfer: return "transfer"
+        case .income: return "other_income"
+        case .expense,.refund: return BillResolver.classifyCategoryNLP(merchant:merchant,note:"")
+        }
+    }
+    init(line:PocketLine,members:[String:String],me:String,multiple:Bool) {
+        self.line = line
+        let ids = members.filter { $0.value == line.member }.keys
+        useBatchMember = line.member.isEmpty
+        memberID = line.member.isEmpty ? me : (ids.count == 1 ? ids.first ?? "" : "")
+        category = Self.category(line.type,merchant:line.merchant)
+        needsCheck = multiple || line.uncertain || !members.keys.contains(memberID)
+    }
+    func write(to account:Account,others:[Account],members:[String:String]) throws -> PocketWrite {
+        guard selected, !match.exact, let name = members[memberID] else { throw LedgerError("请核对付款成员") }
+        let other = others.first { $0.id == otherID }
+        let transfer = line.type == .transfer
+        if transfer && other == nil { throw LedgerError("请核对转账账户") }
+        let stamp = Int64(line.date.timeIntervalSince1970)
+        let tag = line.missingClock ? "pocket-day:" : "pocket:"
+        let fingerprint = line.order.isEmpty ? tag + PocketStatement.digest("\(stamp)|\(line.cents)|\(line.type.rawValue)|\(line.merchant)") : line.order
+        let incoming = transfer && line.incoming
+        let source = incoming ? other ?? account : account
+        let bill = TransactionRecord(id:billID,ledgerId:DatabaseManager.familyLedgerID,accountId:source.id,
+            targetAccountId:transfer ? (incoming ? account.id : other?.id) : nil,type:line.type,
+            amountCents:line.cents,categoryId:category,merchant:line.merchant,note:"",occurredAt:stamp,
+            paidByMemberId:memberID,paidByName:name,paymentLabel:source.name,
+            fingerprint:fingerprint,isDeleted:false,updatedAt:Int64(Date().timeIntervalSince1970))
+        return PocketWrite(bill:bill,approved:match)
+    }
+}
+
+private enum PocketReader {
+    static func file(_ url:URL) throws -> PocketStatement {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        guard let size = try url.resourceValues(forKeys:[.fileSizeKey]).fileSize, size <= 12_000_000 else {
+            throw LedgerError("文件过大，请按月份分批导出")
+        }
+        let data = try Data(contentsOf:url)
+        guard let text = BillCSVImporter.decodeCSVText(from:data), let result = PocketStatement.csv(text) else {
+            throw LedgerError("请选择解压后的支付宝 CSV 原文件，需包含付款方式和交易状态。")
+        }
+        return result
+    }
+
+    static func image(_ raw: Data) throws -> PocketStatement {
+        let bytes = try LocalMedia.shrink(raw,size:3200)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLanguages = ["zh-Hans","en-US"]
+        request.recognitionLevel = .accurate
+        try VNImageRequestHandler(data:bytes,options:[:]).perform([request])
+        let lines = (request.results ?? []).compactMap { observation -> OCRLine? in
+            guard let top = observation.topCandidates(1).first else { return nil }
+            return OCRLine(text:top.string,box:observation.boundingBox)
+        }
+        return PocketStatement.screenshot(lines)
+    }
+}
+
+struct PocketReview: View {
+    @EnvironmentObject private var model: AppViewModel
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("fc_hide_amounts") private var hidden = false
+    @AppStorage("fc15_localOnly") private var localOnly = false
+    @State private var chosen: String
+    @State private var filePicker = false
+    @State private var photos: [PhotosPickerItem] = []
+    @State private var create = false
+    @State private var busy = false
+    @State private var issue: String?
+    @State private var notice = ""
+    @State private var drafts: [PocketDraft] = []
+    @State private var saved: [TransactionRecord] = []
+    @State private var editing: PocketDraft?
+    @State private var members: [String:String] = [:]
+    @State private var defaultMember = ""
+    @State private var previous: [String:TransactionRecord] = [:]
+    @State private var history = PocketIndex()
+    @State private var ignored = 0
+    @State private var failed = 0
+    @State private var assumedDay = Date()
+    @State private var confirm = false
+    @State private var discard = false
+    @State private var reviewSaved = false
+    @State private var useAI = false
+    @State private var reminding = false
+    @State private var pendingReminder = false
+    private let reminderID = "familycost.pocket.review"
+    init(accountID:String? = nil) { _chosen = State(initialValue:accountID ?? "") }
+
+    private var accounts: [Account] { model.sharedAccounts.map(\.account).filter { $0.isAlipayPocket } }
+    private var account: Account? {
+        if chosen.isEmpty && accounts.count == 1 { return accounts.first }
+        return accounts.first { $0.id == chosen }
+    }
+    private var others: [Account] { model.sharedAccounts.map(\.account).filter { $0.id != account?.id } }
+    private var selection: [PocketDraft] { drafts.filter(\.selected) }
+    private var effect: Int { selection.reduce(0) { $0 + $1.effect } }
+    private var canReview: Bool { !hidden && !localOnly && model.scope != .personal }
+    private var me: String { DatabaseManager.shared.currentMemberId }
+
+    var body: some View {
+        NavigationStack {
+            content
+                .navigationTitle("小荷包智能对账").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement:.cancellationAction) {
+                        Button(saved.isEmpty ? "取消" : "完成") {
+                            if drafts.isEmpty { dismiss() } else { discard = true }
+                        }.disabled(busy)
+                        .confirmationDialog("放弃这次对账？",isPresented:$discard,titleVisibility:.visible) {
+                            Button("放弃并退出",role:.destructive) { dismiss() }
+                        } message: { Text("尚未补录的内容不会保存。") }
+                    }
+                }
+                .sheet(isPresented:$create) { AddAccountSheet(scope:.shared,pocket:true) }
+                .sheet(isPresented:$reviewSaved,onDismiss:{ dismiss() }) { ImportedBills(rows:saved) }
+                .sheet(item:$editing) { item in
+                    if canReview, let account {
+                        PocketEdit(draft:item,account:account,others:others,members:members) { updated in
+                            guard let i = drafts.firstIndex(where:{ $0.id == updated.id }) else { return }
+                            drafts[i] = updated
+                            recheck()
+                        }
+                    }
+                }
+                .alert("小荷包对账",isPresented:Binding(get:{issue != nil},set:{ if !$0 { issue = nil } })) {
+                    Button("好") { issue = nil }
+                } message: { Text(issue ?? "") }
+        }
+        .interactiveDismissDisabled(busy || !drafts.isEmpty)
+        .task {
+            let center = UNUserNotificationCenter.current()
+            let requests = await center.pendingNotificationRequests()
+            reminding = requests.contains { $0.identifier == reminderID }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if hidden || localOnly {
+            ContentUnavailableView(hidden ? "请先在账户页显示金额" : "仅本机模式下无法补录家庭账本",systemImage:"lock")
+        } else if model.scope == .personal {
+            ContentUnavailableView {
+                Label("家庭账本专用",systemImage:"person.2")
+            } description: { Text("小荷包对账只读取家庭记录。") } actions: { Button("切换到家庭账本") { model.scope = .family } }
+        } else if !saved.isEmpty {
+            ContentUnavailableView {
+                Label("已补录 \(saved.count) 笔",systemImage:"checkmark.circle")
+            } description: {
+                Text("已记入家庭账本 · " + (account?.name ?? "小荷包"))
+            } actions: {
+                Button("查看或撤销本次补录") { reviewSaved = true }
+            }
+        } else {
+            reviewList
+        }
+    }
+
+    private var reviewList: some View {
+        List {
+            Section {
+                if accounts.isEmpty {
+                    Button { create = true } label: { Label("新建家庭小荷包",systemImage:"plus.circle") }
+                } else if accounts.count == 1 && account != nil {
+                    LabeledContent("家庭账本",value:account?.name ?? "")
+                } else {
+                    Picker("家庭账本",selection:$chosen) {
+                        Text("请选择小荷包").tag("")
+                        ForEach(accounts) { Text($0.name).tag($0.id) }
+                    }.disabled(!drafts.isEmpty)
+                }
+                if let account {
+                    sources(account)
+                } else if !drafts.isEmpty {
+                    Text("原账户已变更，请退出后重新对账。").foregroundStyle(.secondary)
+                }
+            } footer: {
+                if drafts.isEmpty {
+                    Text("保留截图上的小荷包明细标题，或导入解压后的支付宝 CSV。只筛选小荷包交易，原图和文件留在本机。")
+                }
+            }
+            if busy { ProgressView("正在处理…") }
+            if !notice.isEmpty { Text(notice).font(.footnote).foregroundStyle(.secondary) }
+            if drafts.isEmpty {
+                Toggle("每天 22:00 提醒对账",isOn:Binding(get:{reminding},set:{ setReminder($0) }))
+                    .disabled(pendingReminder)
+            } else if account != nil {
+                results
+            }
+        }
+        .modifier(LedgerWidth())
+        .disabled(busy)
+        .safeAreaInset(edge:.bottom) {
+            if !drafts.isEmpty, let account { saveBar(account) }
+        }
+    }
+
+    private func sources(_ account:Account) -> some View {
+        Group {
+            PhotosPicker(selection:$photos,maxSelectionCount:6,matching:.images) {
+                Label(drafts.isEmpty ? "识别截图" : "继续添加截图",systemImage:"photo.on.rectangle")
+            }
+            .onChange(of:photos) { _, items in
+                guard !items.isEmpty else { return }
+                photos = []
+                read(account) {
+                    var combined = PocketStatement()
+                    for item in items {
+                        do {
+                            guard let data = try await item.loadTransferable(type:Data.self) else { combined.failed += 1; continue }
+                            let one = try await Task.detached(priority:.userInitiated) { try PocketReader.image(data) }.value
+                            combined.rows += one.rows
+                            combined.ignored += one.ignored
+                            combined.failed += one.failed + (one.rows.isEmpty && one.ignored == 0 ? 1 : 0)
+                        } catch { combined.failed += 1 }
+                    }
+                    return combined
+                }
+            }
+            Button { filePicker = true } label: { Label("导入支付宝账单",systemImage:"doc.badge.plus") }
+                .fileImporter(isPresented:$filePicker,allowedContentTypes:[.commaSeparatedText,.plainText]) { result in
+                    switch result {
+                    case .success(let url):
+                        read(account) { try await Task.detached(priority:.userInitiated) { try PocketReader.file(url) }.value }
+                    case .failure: issue = "未能打开文件，请重新选择 CSV。"
+                    }
+                }
+        }
+    }
+
+    @ViewBuilder private var results: some View {
+        let exact = drafts.filter { $0.match.exact }
+        let possible = drafts.filter { !$0.match.exact && !$0.match.clear }
+        let pending = drafts.filter { $0.match.clear && ($0.needsCheck || $0.line.type == .transfer) }
+        let fresh = drafts.filter { $0.match.clear && !$0.needsCheck && $0.line.type != .transfer }
+        Section {
+            if drafts.contains(where:{ $0.useBatchMember && !$0.match.exact }) {
+                Picker("未标明付款人",selection:Binding(get:{ defaultMember.isEmpty ? me : defaultMember },set:{ id in
+                    defaultMember = id
+                    for i in drafts.indices where drafts[i].useBatchMember { drafts[i].memberID = id }
+                    recheck()
+                })) {
+                    ForEach(members.keys.sorted(),id:\.self) { id in Text(members[id] ?? "").tag(id) }
+                }
+            }
+            if drafts.contains(where:{ $0.line.inferredDay }) {
+                DatePicker("无日期截图按",selection:$assumedDay,in:...Date(),displayedComponents:.date)
+                    .environment(\.timeZone,PocketStatement.calendar.timeZone)
+                    .onChange(of:assumedDay) { _, day in applyDay(day) }
+            }
+            if !fresh.isEmpty {
+                let all = fresh.allSatisfy(\.selected)
+                Button(all ? "取消全选待补录" : "全选待补录") {
+                    for i in drafts.indices where drafts[i].match.clear && !drafts[i].needsCheck && drafts[i].line.type != .transfer {
+                        drafts[i].picked = !all
+                    }
+                    recheck()
+                }
+            }
+            if RemoteAIClassifier.isEnabled && selection.contains(where:{ $0.line.type == .expense && !$0.manualCategory }) {
+                Button("千问建议分类") { useAI = true }
+                    .confirmationDialog("用千问辅助分类？",isPresented:$useAI,titleVisibility:.visible) {
+                        Button("发送商户名称") { classify() }
+                    } message: { Text("仅发送已选支出的商户名称（去除数字和符号），每次最多 30 笔。") }
+            }
+        } header: {
+            Text("识别 \(drafts.count) 笔 · 已跳过 \(exact.count) 笔重复")
+        } footer: {
+            VStack(alignment:.leading,spacing:3) {
+                let count = selection.filter(\.useBatchMember).count
+                if count > 0 {
+                    let payer = members[defaultMember.isEmpty ? me : defaultMember] ?? model.memberName
+                    Text("有 \(count) 笔未标明付款人，将记在「\(payer)」名下。请核对，也可逐笔修改。")
+                }
+                if ignored > 0 { Text("已过滤其他交易或未完成记录 \(ignored) 条") }
+                if failed > 0 { Text("有 \(failed) 处未读清，请核对原图或账单。") }
+            }
+        }
+        if !fresh.isEmpty {
+            Section("待补录 · \(fresh.count)") { ForEach(fresh) { row($0) } }
+        }
+        if !pending.isEmpty {
+            Section("请核对 · \(pending.count)") {
+                ForEach(pending) { row($0) }
+            }
+        }
+        if !possible.isEmpty {
+            Section {
+                ForEach(possible) { row($0) }
+            } header: {
+                Text("疑似重复 · \(possible.count)")
+            } footer: {
+                Text("金额与时间相近，默认不选。确认是不同交易后可单独补录。")
+            }
+        }
+        if !exact.isEmpty {
+            DisclosureGroup("订单相同，已跳过 \(exact.count) 笔") {
+                ForEach(exact) { item in
+                    LabeledContent(item.line.merchant,value:MoneyFormat.yuan(fromCents:item.line.cents))
+                }
+            }
+        }
+    }
+
+    private func row(_ item:PocketDraft) -> some View {
+        HStack(spacing:8) {
+            Button {
+                if !item.selected && (!item.match.clear || item.needsCheck || item.line.type == .transfer) {
+                    editing = item
+                } else if let i = drafts.firstIndex(where:{ $0.id == item.id }) {
+                    drafts[i].picked = !item.selected
+                    recheck()
+                }
+            } label: {
+                Image(systemName:item.selected ? "checkmark.circle.fill" : "circle").font(.title3)
+                    .frame(width:44,height:44).contentShape(Rectangle())
+            }.buttonStyle(.borderless)
+                .accessibilityLabel((item.selected ? "取消选择" : "选择") + item.line.merchant)
+            Button { editing = item } label: {
+                VStack(alignment:.leading,spacing:5) {
+                    ViewThatFits(in:.horizontal) {
+                        HStack {
+                            Text(item.line.merchant).fixedSize()
+                            Spacer(minLength:8)
+                            amount(item).fixedSize()
+                        }
+                        VStack(alignment:.leading) { Text(item.line.merchant).lineLimit(2); amount(item) }
+                    }
+                    Text(detail(item)).font(.caption).foregroundStyle(.secondary)
+                    if !item.match.clear {
+                        Text(comparison(item)).font(.caption).foregroundStyle(.secondary)
+                    } else if item.line.type == .transfer {
+                        Text(others.first(where:{ $0.id == item.otherID })?.name ?? "选择另一家庭账户")
+                            .font(.caption).foregroundStyle(.tint)
+                    } else if item.needsCheck {
+                        Text(item.line.method + " · 点开核对").font(.caption).foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }
+    }
+    private func amount(_ item:PocketDraft) -> some View {
+        Text(MoneyFormat.yuan(fromCents:item.effect,signed:true)).fontWeight(.semibold).monospacedDigit()
+    }
+    private func detail(_ item:PocketDraft) -> String {
+        let line = item.line
+        let stamp = Self.formatter.string(from:line.date)
+        return stamp + (line.missingClock ? "（时间待核）" : "") + " · " + item.title + " · " + (members[item.memberID] ?? "待选成员")
+    }
+    private func comparison(_ item:PocketDraft) -> String {
+        if let old = item.match.possible.compactMap({ previous[$0] }).first {
+            return "账本已有 " + old.merchant + " · " + old.paidByName + " · " + Self.formatter.string(from:old.occurredDate)
+        }
+        return "本次导入中有相近交易"
+    }
+    private func saveBar(_ account:Account) -> some View {
+        VStack(spacing:8) {
+            if !selection.isEmpty {
+                Text("小荷包余额变化 " + MoneyFormat.yuan(fromCents:effect,signed:true))
+                    .monospacedDigit().font(.footnote).foregroundStyle(.secondary)
+            }
+            Button { confirm = true } label: {
+                Text(selection.isEmpty ? "未选择补录记录" : "补录 \(selection.count) 笔到家庭账本")
+                    .fontWeight(.semibold).frame(maxWidth:.infinity,minHeight:36)
+            }.buttonStyle(.borderedProminent).disabled(selection.isEmpty || busy)
+            .confirmationDialog("确认补录到家庭账本？",isPresented:$confirm,titleVisibility:.visible) {
+                Button("确认补录 \(selection.count) 笔") { save(account) }
+            } message: {
+                let count = selection.filter { !$0.match.clear }.count
+                Text("「\(account.name)」余额变化 " + MoneyFormat.yuan(fromCents:effect,signed:true) +
+                     (count > 0 ? "。含 \(count) 笔疑似重复。" : "。") + "已开启家庭同步时，家人也能看到这些交易。")
+            }
+        }.frame(maxWidth:600).padding().frame(maxWidth:.infinity).background(.bar)
+    }
+
+    private static let formatter:DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = PocketStatement.calendar
+        f.timeZone = f.calendar.timeZone
+        f.dateFormat = "yyyy/M/d HH:mm"
+        return f
+    }()
+
+    private func read(_ account:Account, parse:@escaping () async throws -> PocketStatement) {
+        guard !busy, canReview else { return }
+        chosen = account.id
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let result = try await parse()
+                guard canReview, self.account == account else { throw LedgerError("账户已变更，请重新选择") }
+                guard !result.rows.isEmpty else {
+                    throw LedgerError("没有读到可补录的小荷包交易。请保留小荷包标题、时间和金额，或检查 CSV 的付款方式。")
+                }
+                guard drafts.count + result.rows.count <= 1500 else { throw LedgerError("请分批导入，每次最多核对 1500 笔。") }
+                let rows = try await Task.detached(priority:.userInitiated) {
+                    try DatabaseManager.shared.fetchTransactions(scope:.family)
+                }.value
+                guard canReview, self.account == account else { return }
+                loadHistory(rows,account)
+                ignored += result.ignored
+                failed += result.failed
+                let multiple = accounts.count > 1 || Set(result.rows.map(\.method)).count > 1
+                let memberMap = members, user = defaultMember.isEmpty ? me : defaultMember
+                drafts += result.rows.map { PocketDraft(line:$0,members:memberMap,me:user,multiple:multiple) }
+                notice = ""
+                applyDay(assumedDay)
+            } catch { issue = error.localizedDescription }
+        }
+    }
+    private func loadHistory(_ rows:[TransactionRecord],_ account:Account) {
+        var index = PocketIndex(), names = [me:model.memberName]
+        for row in rows {
+            index.add(row.pocketKey(account.id))
+            if !row.paidByMemberId.isEmpty && !row.paidByName.isEmpty && names[row.paidByMemberId] == nil {
+                names[row.paidByMemberId] = row.paidByName
+            }
+        }
+        history = index
+        previous = Dictionary(uniqueKeysWithValues:rows.map { ($0.id,$0) })
+        members = names
+    }
+
+    private func applyDay(_ day:Date) {
+        let c = PocketStatement.calendar
+        var changes = drafts
+        for i in changes.indices where changes[i].line.inferredDay {
+            let old = changes[i].line.date
+            let time = c.dateComponents([.hour,.minute,.second],from:old)
+            if !c.isDate(day,inSameDayAs:old),
+               let updated = c.date(bySettingHour:time.hour ?? 0,minute:time.minute ?? 0,second:time.second ?? 0,of:day) {
+                changes[i].line.date = updated
+            }
+        }
+        drafts = changes
+        recheck()
+    }
+    private func recheck() {
+        var index = history, rows = drafts
+        let valid = Set(others.map(\.id))
+        for i in rows.indices {
+            var item = rows[i]
+            let next = index.match(item.key)
+            item.picked = next.retainedChoice(item.picked,previous:item.match)
+            item.match = next
+            let ready = item.line.date <= Date() && members[item.memberID] != nil &&
+                (item.line.type != .transfer || valid.contains(item.otherID))
+            if !ready { item.needsCheck = true }
+            item.selected = ready && !next.exact && (item.picked ?? (next.clear && !item.needsCheck && item.line.type != .transfer))
+            rows[i] = item
+            if !next.exact { index.add(item.key) }
+        }
+        drafts = rows
+    }
+    private func save(_ account:Account) {
+        guard !busy, canReview, !selection.isEmpty, self.account == account else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let counter = others, names = members
+            let batch = try selection.map { try $0.write(to:account,others:counter,members:names) }
+            saved = try model.recordPocket(batch,account:account)
+            drafts = []
+            previous = [:]
+            history = PocketIndex()
+        } catch {
+            if let current = try? DatabaseManager.shared.fetchTransactions(scope:.family) {
+                loadHistory(current,account)
+                recheck()
+            }
+            issue = error.localizedDescription
+        }
+    }
+
+    private func classify() {
+        guard RemoteAIClassifier.isEnabled, !busy, canReview else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            var count = 0
+            let items = selection.filter { $0.line.type == .expense && !$0.manualCategory }.prefix(30)
+            for row in items {
+                guard canReview, !Task.isCancelled, RemoteAIClassifier.isEnabled else { return }
+                let safe = row.line.merchant.filter { $0.isLetter }
+                guard safe.count >= 2 else { continue }
+                let suggested = await RemoteAIClassifier.shared.classifyMerchant(merchant:String(safe),channel:"支付宝")
+                if let id = suggested.category, BillCategory.all.contains(where:{ $0.id == id && $0.type == .expense }),
+                   let i = drafts.firstIndex(where:{ $0.id == row.id }) {
+                    drafts[i].category = id
+                    count += 1
+                }
+            }
+            notice = count > 0 ? "已为 \(count) 笔建议分类，可点开修改。" : "未获得新分类，已保留本机结果。"
+        }
+    }
+
+    private func setReminder(_ on:Bool) {
+        let center = UNUserNotificationCenter.current()
+        if !on {
+            center.removePendingNotificationRequests(withIdentifiers:[reminderID])
+            reminding = false
+            return
+        }
+        pendingReminder = true
+        Task {
+            defer { pendingReminder = false }
+            do {
+                guard try await center.requestAuthorization(options:[.alert,.sound]) else {
+                    issue = "请在系统设置中允许 FamilyCost 发送通知。"
+                    return
+                }
+                let content = UNMutableNotificationContent()
+                content.title = "小荷包对账"
+                content.body = "用截图或账单核对今天的记录。"
+                content.sound = .default
+                let trigger = UNCalendarNotificationTrigger(dateMatching:DateComponents(hour:22,minute:0),repeats:true)
+                try await center.add(UNNotificationRequest(identifier:reminderID,content:content,trigger:trigger))
+                reminding = true
+            } catch { issue = "提醒未能开启，请检查通知权限。" }
+        }
+    }
+}
+
+private struct PocketEdit: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var draft: PocketDraft
+    let account: Account
+    let others: [Account]
+    let members: [String:String]
+    let apply: (PocketDraft) -> Void
+    @State private var amount = ""
+    @State private var original: PocketDraft?
+    private var cents: Int { MoneyFormat.parse(amount) ?? 0 }
+    private var valid: Bool {
+        (1..<1_000_000_000_000).contains(cents) && draft.line.date <= Date() &&
+        !draft.line.merchant.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty &&
+        members[draft.memberID] != nil && (draft.line.type != .transfer || others.contains { $0.id == draft.otherID })
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("类型",selection:$draft.line.type) {
+                        ForEach(TransactionType.allCases,id:\.self) { Text($0.displayName).tag($0) }
+                    }.pickerStyle(.segmented)
+                    .onChange(of:draft.line.type) { _, value in
+                        draft.category = PocketDraft.category(value,merchant:draft.line.merchant)
+                        draft.manualCategory = false
+                    }
+                    LabeledContent("金额（元）") {
+                        TextField("金额",text:$amount).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                    }
+                    LabeledContent("交易对方") {
+                        TextField("商户或说明",text:$draft.line.merchant).multilineTextAlignment(.trailing)
+                    }
+                    DatePicker("交易时间",selection:$draft.line.date,in:...Date())
+                        .environment(\.timeZone,PocketStatement.calendar.timeZone)
+                    Picker("成员",selection:$draft.memberID) {
+                        if draft.memberID.isEmpty { Text("请选择").tag("") }
+                        ForEach(members.keys.sorted(),id:\.self) { id in Text(members[id] ?? "").tag(id) }
+                    }
+                    if draft.line.type == .transfer {
+                        Picker(account.name,selection:$draft.line.incoming) {
+                            Text("转入小荷包").tag(true)
+                            Text("从小荷包转出").tag(false)
+                        }
+                        Picker(draft.line.incoming ? "转出账户" : "转入账户",selection:$draft.otherID) {
+                            Text("请选择").tag("")
+                            ForEach(others) { Text($0.name).tag($0.id) }
+                        }
+                        if others.isEmpty { Text("需要另一个家庭账户才能记录转账。可先跳过这笔。") }
+                    } else {
+                        CategoryButton(kind:draft.line.type == .income ? .income : .expense,value:draft.category) {
+                            draft.category = $0
+                            draft.manualCategory = true
+                        }
+                    }
+                } footer: {
+                    Text("家庭账本 · \(account.name)\n原记录 · " + draft.line.method + (draft.line.member.isEmpty ? "" : " · " + draft.line.member))
+                }
+                if !draft.match.clear { Text("疑似重复，请确认这是另一笔交易。").foregroundStyle(.secondary) }
+                Button(draft.match.clear ? "选中这笔" : "确认是不同交易，仍选中") {
+                    draft.line.cents = cents
+                    draft.line.merchant = draft.line.merchant.trimmingCharacters(in:.whitespacesAndNewlines)
+                    draft.useBatchMember = false
+                    draft.line.inferredDay = false
+                    if original?.line.date != draft.line.date { draft.line.missingClock = false }
+                    draft.needsCheck = false
+                    draft.picked = true
+                    apply(draft)
+                    dismiss()
+                }.disabled(!valid)
+                Button("跳过这笔") {
+                    var old = original ?? draft
+                    old.picked = false
+                    apply(old)
+                    dismiss()
+                }
+            }
+            .onAppear {
+                if original == nil { original = draft; amount = String(format:"%.2f",Double(draft.line.cents)/100) }
+            }
+            .navigationTitle("核对交易").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } } }
+        }
+    }
+}

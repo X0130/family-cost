@@ -681,6 +681,17 @@ final class AppViewModel: ObservableObject {
 
     // MARK: - Official WeChat / Alipay CSV Reconciler
 
+    func recordPocket(_ edits:[PocketWrite], account:Account) throws -> [TransactionRecord] {
+        guard scope != .personal, !UserDefaults.standard.bool(forKey:"fc15_localOnly"),
+              !UserDefaults.standard.bool(forKey:"fc_hide_amounts"),
+              sharedAccounts.contains(where:{ $0.account == account }) else {
+            throw LedgerError("请在家庭账本中重新核对小荷包")
+        }
+        let saved = try DatabaseManager.shared.insertPocket(edits,account:account)
+        syncChanges(saved)
+        return saved
+    }
+
     func importBillCSV(data: Data) async throws -> CSVImportReport {
         let report = try await Task.detached(priority: .userInitiated) { try BillCSVImporter.importAndReconcile(data: data) }.value
         if report.importedCount > 0 {

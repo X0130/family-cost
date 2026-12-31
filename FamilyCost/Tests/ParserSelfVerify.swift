@@ -269,6 +269,54 @@ struct ParserSelfVerify {
         let dueOnly = capture(["应还款","¥28.00","付款方式 余额宝"])
         guard CaptureParser.needsReview(loan), CaptureParser.needsReview(dueOnly),
               case .unreadable = CaptureParser.parse(dueOnly) else { fatalError("never post a loan notice") }
+        #if POCKET_TESTS
+        let filtered = PocketStatement.screenshot(feed)
+        let mixed = capture(["支付消息","甲店","11:25","付款成功","¥12.50","付款方式支付宝小荷包(家用)",
+                             "个人","11:19","付款成功","¥14.90","付款方式余额宝"])
+        let screened = PocketStatement.screenshot(mixed)
+        precondition(screened.rows.count == 1 && screened.rows[0].cents == 1250 && screened.ignored == 1)
+        precondition(filtered.rows.count == 1 && filtered.rows[0].incoming && filtered.rows[0].type == .transfer)
+        let list = capture(["支付宝小荷包","收支明细","今日余额¥123.00","2025年2月2日","早餐店-12.50","09:06","转入+1,000.00","11:20","原路退款+3.01","12:15"])
+        let pocketList = PocketStatement.screenshot(list)
+        precondition(pocketList.rows.map(\.cents) == [1250,100000,301])
+        precondition(pocketList.rows.map(\.type) == [.expense,.transfer,.refund])
+        precondition(PocketStatement.calendar.component(.day,from:pocketList.rows[0].date) == 2)
+        precondition(PocketStatement.calendar.component(.month,from:pocketList.rows[2].date) == 2)
+        precondition(PocketStatement.screenshot(capture(["账单明细","餐饮-23.00","08:44"])).rows.isEmpty)
+        let exampleCSV = """
+        支付宝交易明细
+        交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额（元）,收/付款方式,交易状态,交易订单号,商家订单号,备注
+        2025-02-02 10:11:04,餐饮,"甲,乙",abc,咖啡,支出,22.00,支付宝小荷包(家用),交易成功,111222333444,,
+        2025-02-02 10:11:04,餐饮,个人,abc,小荷包,支出,22.00,余额宝,交易成功,111222333445,,
+        2025-02-02 10:11:04,餐饮,失败,abc,咖啡,支出,22.00,支付宝小荷包,交易关闭,111222333446,,
+        2025-02-02 11:15:00,转账,支付宝小荷包,abc,转入,支出,55.00,余额宝,交易成功,111222333447,,
+        2025-02-02 11:30:00,退款,甲店,abc,退款,收入,3.00,小荷包,退款成功,111222333448,,
+        """
+        let csv = PocketStatement.csv(exampleCSV)!
+        precondition(csv.rows.count == 3 && csv.rows[0].merchant == "甲,乙" && csv.ignored == 2)
+        precondition(csv.rows[1].type == .transfer && csv.rows[1].incoming && csv.rows[2].type == .refund)
+        let knownOrder = csv.rows[0].order
+        precondition(knownOrder.hasPrefix("order:") && !knownOrder.contains("111222333444"))
+        var lookup = PocketIndex()
+        func key(_ order:String,_ seconds:Double) -> PocketKey {
+            PocketKey(id:"a",order:order,cents:2200,type:.expense,date:csv.rows[0].date.addingTimeInterval(seconds),merchant:"店铺",pocket:true)
+        }
+        lookup.add(key(knownOrder,0))
+        precondition(lookup.match(key(knownOrder,1000)).exact)
+        precondition(lookup.match(key("another",0)).clear)
+        precondition(!lookup.match(key("",-45)).clear && lookup.match(key("",160)).clear)
+        let hiddenOrder = exampleCSV.replacingOccurrences(of:"111222333444",with:"111***444")
+        precondition(PocketStatement.csv(hiddenOrder)?.rows.first?.order == "")
+        precondition(PocketStatement.csv("交易时间,金额,交易对方\n2025-03-04,5,小荷包") == nil)
+        let personalList = capture(["18:00","账单明细","支付宝小荷包","-12.50","09:32","个人午餐-52.00","10:00"])
+        precondition(PocketStatement.screenshot(personalList).rows.isEmpty)
+        precondition(PocketStatement.screenshot(capture(["18:00","小荷包明细","午餐-20.00","12:30"])).rows.count == 1)
+        let uncertain = PocketMatch(possible:["existing"])
+        precondition(uncertain.retainedChoice(false,previous:PocketMatch()) == false)
+        precondition(PocketMatch().retainedChoice(false,previous:uncertain) == false)
+        precondition(uncertain.retainedChoice(true,previous:PocketMatch()) == nil)
+        print("POCKET_IMPORT_CHECKS_PASSED")
+        #endif
         print("CAPTURE_DRAFT_CHECKS_PASSED")
         print("ALL_24_SWIFT_PARSER_CHECKS_PASSED")
     }

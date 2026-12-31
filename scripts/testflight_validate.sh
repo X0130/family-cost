@@ -8,7 +8,7 @@ start=$SECONDS
 python3 scripts/testflight_checks.py
 (
   cd FamilyCost
-  swiftc -parse-as-library Sources/Parser/{PaymentLayoutParser,BankTextParser}.swift Tests/ParserSelfVerify.swift -o "$RUNNER_TEMP/payment"
+  swiftc -D POCKET_TESTS -parse-as-library Sources/Parser/{PaymentLayoutParser,BankTextParser,PocketStatement}.swift Tests/ParserSelfVerify.swift -o "$RUNNER_TEMP/payment"
   "$RUNNER_TEMP/payment"
   swiftc -parse-as-library Sources/Models/MoneyFormat.swift Sources/Parser/SpokenEntry.swift Tests/EntrySelfVerify.swift -o "$RUNNER_TEMP/entry"
   "$RUNNER_TEMP/entry"

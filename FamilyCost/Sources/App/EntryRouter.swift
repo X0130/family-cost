@@ -1,6 +1,7 @@
 import SwiftUI
 import AppIntents
 import WidgetKit
+import UserNotifications
 
 @MainActor final class EntryRouter: ObservableObject {
     static let shared = EntryRouter()
@@ -17,7 +18,23 @@ import WidgetKit
     }
 }
 
-final class ShortcutDelegate: NSObject, UIApplicationDelegate {
+final class ShortcutDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey:Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
+    nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter, didReceive response:UNNotificationResponse,
+                                            withCompletionHandler completionHandler:@escaping () -> Void) {
+        if response.notification.request.identifier == "familycost.pocket.review",
+           response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            Task { @MainActor in
+                EntryRouter.shared.request = EntryRouter.Request(mode:"pocket",text:"",book:nil)
+            }
+        }
+        completionHandler()
+    }
+
     func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         let config = UISceneConfiguration(name: nil, sessionRole: session.role)

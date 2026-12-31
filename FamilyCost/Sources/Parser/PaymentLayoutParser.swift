@@ -377,7 +377,7 @@ enum CaptureParser {
             failed.contains(where:{ all.contains($0) }) ||
             text.filter { s in labels.contains(where:{ s.contains($0) }) }.count > 1
     }
-    private static func rows(_ lines:[OCRLine]) -> [String] {
+    static func rows(_ lines:[OCRLine]) -> [String] {
         let sorted = lines.sorted { $0.box.midY > $1.box.midY }
         var grouped = [[OCRLine]]()
         for line in sorted where !line.text.isEmpty {

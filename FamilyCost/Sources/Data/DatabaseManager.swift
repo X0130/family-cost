@@ -21,6 +21,20 @@ struct CaptureChoice {
     let useExisting: Bool
 }
 
+struct PocketWrite {
+    let bill: TransactionRecord
+    let approved: PocketMatch
+}
+
+extension TransactionRecord {
+    func pocketKey(_ account:String) -> PocketKey {
+        PocketKey(id:id,order:fingerprint.hasPrefix("order:") ? fingerprint : "",
+                  cents:amountCents,type:type,date:occurredDate,merchant:merchant,
+                  pocket:accountId == account || targetAccountId == account,
+                  scheduled:id.hasPrefix("scheduled_"),missingTime:fingerprint.hasPrefix("pocket-day:"))
+    }
+}
+
 final class DatabaseManager {
     static let shared = DatabaseManager()
     // The TestFlight app has its own sandbox. Only formatted widget totals are shared.
@@ -676,6 +690,54 @@ final class DatabaseManager {
                 else if result.record.needsReview { review += 1 }
             }
             return (skipped, review)
+        }
+    }
+
+    // Recheck inside the same writer transaction as the entire batch. A family sync
+    // while the review sheet is open must not silently change the approved result.
+    func insertPocket(_ edits:[PocketWrite], account:Account) throws -> [TransactionRecord] {
+        try dbPool.write { db in
+            let archived = WalletPrefs.archived
+            guard !edits.isEmpty, !account.isDeleted, account.scope == .shared, account.isAlipayPocket,
+                  account.ledgerId == Self.familyLedgerID, !archived.contains(account.id),
+                  try Account.fetchOne(db,key:account.id) == account else {
+                throw LedgerError("小荷包账户已变更，请重新核对")
+            }
+            let rows = try TransactionRecord.fetchAll(db,sql:"""
+                SELECT * FROM transactions WHERE ledger_id=? AND is_deleted=0
+                    AND duplicate_of IS NULL AND unresolved_transfer=0
+                """,arguments:[Self.familyLedgerID])
+            var index = PocketIndex()
+            for row in rows { index.add(row.pocketKey(account.id)) }
+            var saved = [TransactionRecord]()
+            for edit in edits {
+                var tx = edit.bill
+                guard tx.ledgerId == Self.familyLedgerID, !tx.isDeleted, tx.duplicateOf == nil,
+                      !tx.paidByMemberId.isEmpty, !tx.merchant.isEmpty, tx.occurredAt <= Int64(Date().timeIntervalSince1970),
+                      tx.accountId == account.id || (tx.type == .transfer && tx.targetAccountId == account.id) else {
+                    throw LedgerError("请核对补录账户、时间和成员")
+                }
+                if tx.type == .transfer {
+                    let counter = tx.accountId == account.id ? tx.targetAccountId : tx.accountId
+                    guard let id = counter, id != account.id, !archived.contains(id),
+                          let other = try Account.fetchOne(db,key:id), !other.isDeleted,
+                          other.scope == .shared, other.ledgerId == Self.familyLedgerID else {
+                        throw LedgerError("请选择另一个有效的家庭账户")
+                    }
+                } else if tx.targetAccountId != nil { throw LedgerError("请核对收支账户") }
+                let key = tx.pocketKey(account.id)
+                let match = index.match(key)
+                guard !edit.approved.exact, !match.exact, match.possible.isSubset(of:edit.approved.possible) else {
+                    throw LedgerError("发现新的重复记录，本次未写入。请核对更新后的列表。")
+                }
+                // Never overwrite a tombstone or a transaction moved to a private book.
+                if try TransactionRecord.fetchOne(db,key:tx.id) != nil { tx.id = UUID().uuidString }
+                try Self.validateAmounts(tx,in:db)
+                let row = try Self.insert(tx,in:db,manual:true).record
+                saved.append(row)
+                index.add(row.pocketKey(account.id))
+            }
+            return saved
         }
     }
 
