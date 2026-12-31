@@ -12,6 +12,7 @@ struct PocketLine {
     var member = ""
     var method = ""
     var order = ""
+    var priorTransfer = ""
     var inferredDay = false
     var missingClock = false
     var uncertain = false
@@ -28,10 +29,7 @@ struct PocketStatement {
     }
 
     static func orderKey(_ number:String, type:TransactionType) -> String {
-        let order = number.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard order.count >= 8, order.count <= 100, !order.contains("*"), !order.uppercased().contains("E+") else { return "" }
-        let key = PaymentChannel.alipay.rawValue + "|" + order + "|" + type.rawValue
-        return "order:" + digest(key)
+        PaymentOrder.key(number,type:type)
     }
 
     static func digest(_ s:String) -> String {
@@ -88,7 +86,7 @@ struct PocketStatement {
               let method = index("收/付款方式","付款方式","支付方式","收付款方式"),
               let state = index("交易状态","当前状态"),
               header.contains("商品说明") || header.contains("收/付款方式") else { return nil }
-        let order = index("交易订单号","交易号","交易单号","交易流水号")
+        let order = index("交易订单号","交易号","交易单号","交易流水号","订单号")
         let category = index("交易分类","交易类型"), goods = index("商品说明"), member = index("付款成员","成员","付款人")
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier:"en_US_POSIX")
@@ -138,7 +136,8 @@ struct PocketStatement {
                 uncertain = true
             } else { result.failed += 1; continue }
             result.rows.append(PocketLine(merchant:party,cents:cents,type:type,date:date,incoming:incoming,
-                member:field(member),method:explicitPocket ? pay : party,order:orderKey(field(order),type:type),uncertain:uncertain || pay.contains("+") || pay.contains("组合")))
+                member:field(member),method:explicitPocket ? pay : party,order:orderKey(field(order),type:type),
+                priorTransfer:(type == .transfer || type == .expense) ? PaymentOrder.priorTransferKey(field(order)) : "",uncertain:uncertain || pay.contains("+") || pay.contains("组合")))
         }
         return result
     }
@@ -186,6 +185,15 @@ struct PocketStatement {
     static func screenshot(_ lines:[OCRLine], now:Date = Date()) -> PocketStatement {
         let tokens = CaptureParser.rows(lines)
         var result = PocketStatement()
+        if PaymentOrder.isMemberDetail(tokens) {
+            guard let b = PaymentOrder.memberExpense(tokens,now:now), let created = b.created else {
+                result.failed = 1
+                return result
+            }
+            result.rows = [PocketLine(merchant:b.merchant,cents:b.amountCents,type:.expense,date:created,
+                member:b.payerLabel,method:"小荷包",order:b.orderKey,priorTransfer:b.priorTransfer,uncertain:b.orderKey.isEmpty)]
+            return result
+        }
         let messages = tokens.contains { $0.contains("支付消息") || $0.contains("付款成功") || $0.contains("支付成功") || $0.contains("转入成功") || $0.contains("转出成功") }
         if messages || !dedicatedPage(tokens) || tokens.contains(where:{ $0.contains("付款方式") || $0.contains("支付方式") || $0.contains("扣款方式") }) {
             if case let .payments(items,skipped) = CaptureParser.parse(lines) {
@@ -204,7 +212,7 @@ struct PocketStatement {
                     let clock = entry.clock ?? (items.count == 1 ? tokens.dropFirst().compactMap { CaptureParser.find(clockPattern,in:$0) }.first : nil)
                     guard let date = dateFor(day,clock,now:now) else { result.failed += 1; continue }
                     result.rows.append(PocketLine(merchant:b.merchant,cents:b.amountCents,type:b.type,date:date,
-                        incoming:b.suggestedNote.contains("转入"),method:method ? b.paymentMethod : b.merchant,
+                        incoming:b.suggestedNote.contains("转入"),method:method ? b.paymentMethod : b.merchant,order:b.orderKey,priorTransfer:b.priorTransfer,
                         inferredDay:day == nil,missingClock:clock == nil,uncertain:clock == nil || b.type == .transfer || b.paymentMethod.contains("+") || b.paymentMethod.contains("组合")))
                 }
             }
@@ -262,6 +270,7 @@ struct PocketKey {
     let pocket:Bool
     var scheduled = false
     var missingTime = false
+    var priorTransfer = ""
 
     var bucket:String { "\(type.rawValue)|\(cents)" }
     var normalized:String { merchant.precomposedStringWithCompatibilityMapping.lowercased().filter { $0.isNumber || $0.isLetter } }
@@ -269,6 +278,7 @@ struct PocketKey {
 
 struct PocketMatch:Equatable {
     var exact = false
+    var existingID: String?
     var possible:Set<String> = []
     var clear:Bool { !exact && possible.isEmpty }
 
@@ -289,12 +299,12 @@ struct PocketIndex {
     }
 
     func match(_ row:PocketKey) -> PocketMatch {
-        if !row.order.isEmpty, let old = orders[row.order] {
+        if !row.order.isEmpty, let old = orders[row.order] ?? orders[row.priorTransfer] {
             // Distinct partial refunds may share a parent order number.
             if old.cents != row.cents || (row.type == .refund && abs(old.date.timeIntervalSince(row.date)) > 90) {
                 return PocketMatch(possible:[old.id])
             }
-            return PocketMatch(exact:true)
+            return PocketMatch(exact:true,existingID:old.id)
         }
         var result = PocketMatch()
         for old in amounts[row.bucket] ?? [] {

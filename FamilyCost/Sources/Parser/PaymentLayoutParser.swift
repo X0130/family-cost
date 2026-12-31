@@ -1,3 +1,4 @@
+import CryptoKit
 import CoreGraphics
 import Foundation
 
@@ -25,7 +26,121 @@ struct ParsedBill {
     var suggestedNote: String = ""
     var externalEventId: String? = nil
     let confidence: Double
+    var orderKey = ""
+    var priorTransfer = ""
+    var payerLabel = ""
+    var created: Date?
 }
+
+// Only the digest is stored in a transaction. A shared order must have the same
+// identity on two offline devices, irrespective of who captured it or when.
+enum PaymentOrder {
+    static func key(_ number:String,type:TransactionType,channel:PaymentChannel = .alipay) -> String {
+        // The bank export may call a member withdrawal a transfer. It is the
+        // same Alipay order, but refunds and receipts retain their own identity.
+        let kind:TransactionType = channel == .alipay && type == .transfer ? .expense : type
+        return typedKey(number,type:kind,channel:channel)
+    }
+
+    static func priorTransferKey(_ number:String) -> String {
+        typedKey(number,type:.transfer,channel:.alipay)
+    }
+
+    private static func typedKey(_ number:String,type:TransactionType,channel:PaymentChannel) -> String {
+        let order = number.precomposedStringWithCompatibilityMapping.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard (8...100).contains(order.count), order.range(of:#"^[a-zA-Z0-9_-]+$"#,options:.regularExpression) != nil else { return "" }
+        let data = Data((channel.rawValue + "|" + order + "|" + type.rawValue).utf8)
+        return "order:" + SHA256.hash(data:data).map { String(format:"%02x",$0) }.joined()
+    }
+
+    static func sharedID(_ key:String) -> String? {
+        guard key.hasPrefix("order:"), key.count == 70 else { return nil }
+        // Keep compatibility with records made by the Pocket importer.
+        return "pocket_" + String(key.dropFirst(6).prefix(32))
+    }
+
+    static func aliases(_ raw:String) -> Set<String> {
+        let name = raw.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }.replacingOccurrences(of:"·",with:".")
+        let parts = name.split(whereSeparator:{ $0 == "(" || $0 == ")" }).map(String.init)
+        return Set(parts.filter { !$0.contains("*") && !$0.contains("…") && !["我","本人","家人","成员","自己"].contains($0) })
+    }
+
+    static func member(_ raw:String,among members:[String:String]) -> String? {
+        let names = aliases(raw)
+        let ids = members.keys.filter { id in
+            !names.isDisjoint(with:aliases(members[id] ?? ""))
+        }
+        return ids.count == 1 ? ids.first : nil
+    }
+
+    private static func field(_ label:String,rows:[String]) -> String? {
+        let indices = rows.indices.filter { rows[$0].hasPrefix(label) }
+        guard indices.count == 1, let i = indices.first else { return nil }
+        var value = String(rows[i].dropFirst(label.count)).trimmingCharacters(in:CharacterSet(charactersIn:":>›〉"))
+        if value.isEmpty && i+1 < rows.count { value = rows[i+1] }
+        return value.trimmingCharacters(in:CharacterSet(charactersIn:":>›〉"))
+    }
+
+    static func alipayKey(_ rows:[String],priorTransfer:Bool = false) -> String {
+        let labels = ["交易订单号","支付宝交易号","交易号","订单号","交易单号"]
+        let found = rows.indices.filter { i in labels.contains { rows[i].hasPrefix($0) } }
+        guard found.count == 1, let i = found.first,
+              let label = labels.first(where:{ rows[i].hasPrefix($0) }),
+              let number = field(label,rows:rows),
+              number.range(of:#"^20[0-9]{18,38}$"#,options:.regularExpression) != nil else { return "" }
+        let end = rows[i].contains(number) ? i : i+1
+        if end+1 < rows.count, rows[end+1].allSatisfy({ $0.isNumber }) { return "" }
+        return priorTransfer ? priorTransferKey(number) : key(number,type:.expense)
+    }
+
+    private static func creationTime(_ rows:[String]) -> Date? {
+        guard let value = field("创建时间",rows:rows),
+              value.range(of:#"^20[0-9]{2}[-/.年][0-9]{2}[-/.月][0-9]{2}日?[0-9]{2}:[0-9]{2}:[0-9]{2}$"#,options:.regularExpression) != nil else { return nil }
+        let numbers = value.filter(\.isNumber)
+        let f = DateFormatter()
+        f.locale = Locale(identifier:"en_US_POSIX")
+        f.timeZone = TimeZone(identifier:"Asia/Shanghai")
+        f.dateFormat = "yyyyMMddHHmmss"
+        f.isLenient = false
+        guard let date = f.date(from:numbers), f.string(from:date) == numbers else { return nil }
+        return date
+    }
+
+    static func isMemberDetail(_ rows:[String]) -> Bool {
+        rows.contains(where:{ $0.contains("账单详情") }) &&
+            rows.contains(where:{ $0.contains("转出到余额") })
+    }
+
+    // This specific Alipay detail represents a member's annotated withdrawal.
+    // Unannotated balance movements and ordinary transfers stay out of expenses.
+    static func memberExpense(_ rows:[String],now:Date = Date()) -> ParsedBill? {
+        guard isMemberDetail(rows), rows.filter({ $0 == "交易成功" }).count == 1,
+              !rows.contains(where:{ row in ["已取消","关闭","失败","待支付","待付款","退款","支付消息","处理中"].contains(where:{ row.contains($0) }) }),
+              field("转账说明",rows:rows) == "转出到余额", field("账单分类",rows:rows) == "账户存取",
+              let created = creationTime(rows), created <= now,
+              let note = field("账单备注",rows:rows), (1...80).contains(note.count),
+              note != "无", note.range(of:#"\d{8,}"#,options:.regularExpression) == nil,
+              !["订单号","创建时间","收起","展开","账单动态","添加备注","点击添加","暂无","转账","转出","转入","提现","还款","存钱","充值"].contains(where:{ note.contains($0) }),
+              note.contains(where:{ $0.isLetter }) else { return nil }
+        let amounts = rows.indices.filter { i in
+            CaptureParser.find(#"^(?:-[¥]?|¥-)(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,9})\.[0-9]{2}元?$"#,in:rows[i]) != nil
+        }
+        guard amounts.count == 1, let index = amounts.first,
+              let cents = Int(rows[index].filter(\.isNumber)), cents > 0,
+              let heading = rows[..<index].lastIndex(where:{ $0.contains("账单详情") }) else { return nil }
+        let candidates = rows[(heading+1)..<index].compactMap { text -> String? in
+            let name = text.replacingOccurrences(of:#"20\d{2}[-/.年]\d{2}[-/.月]\d{2}日?\d{2}:\d{2}(:\d{2})?$"#,with:"",options:.regularExpression)
+            guard name.range(of:#"^[\p{L}\p{N}._·-]{1,24}(?:\([\p{L}\p{N}._·-]{1,24}\))?$"#,options:.regularExpression) != nil,
+                  name.contains(where:{ $0.isLetter }) else { return nil }
+            return name
+        }
+        guard candidates.count == 1, let member = candidates.first else { return nil }
+        return ParsedBill(channel:.alipay,type:.expense,amountCents:cents,merchant:note,paymentMethod:"支付宝小荷包",
+            suggestedNote:note,confidence:0.98,orderKey:alipayKey(rows),priorTransfer:alipayKey(rows,priorTransfer:true),
+            payerLabel:member,created:created)
+    }
+}
+
 
 // This policy belongs to single-screen capture only. SMS, Apple Pay and
 // general CSV reconciliation keep their own rules.
@@ -44,6 +159,10 @@ enum ScreenshotPolicy {
     }
     static func automaticBill(_ lines:[OCRLine]) -> ParsedBill? {
         let rows = CaptureParser.rows(lines)
+        if PaymentOrder.isMemberDetail(rows) {
+            guard let bill = PaymentOrder.memberExpense(rows), !bill.orderKey.isEmpty else { return nil }
+            return bill
+        }
         let text = rows.joined(separator:"|")
         let blocked = ["交易失败","交易取消","支付取消","付款取消","尚未支付","已关闭","未支付","等待付款","未付款","待扣费","支付待确认","待确认付款","待收款",
                        "等待支付","去付款","立即付款","立即支付","待扣款","付款中","支付中","退款失败","还款成功","提现成功","转账","提现到"]
@@ -110,7 +229,15 @@ enum PaymentLayoutParser {
 
         let joined = lines.map(\.text).joined(separator: " ")
         if standardAnchors.contains(where: { joined.contains($0) }) {
-            return parseStandardPayment(lines: lines, joined: joined)
+            let rows = CaptureParser.rows(lines)
+            if PaymentOrder.isMemberDetail(rows) { return PaymentOrder.memberExpense(rows) }
+            guard var bill = parseStandardPayment(lines:lines,joined:joined) else { return nil }
+            if bill.type == .expense, bill.channel == .alipay ||
+                (joined.contains("账单详情") && joined.contains("交易成功") && !joined.contains("微信")) {
+                bill.orderKey = PaymentOrder.alipayKey(rows)
+                bill.priorTransfer = PaymentOrder.alipayKey(rows,priorTransfer:true)
+            }
+            return bill
         }
         return parseFallbackReceiptOrOrder(lines: lines, joined: joined)
     }
@@ -414,6 +541,7 @@ enum CaptureParser {
     private static func clean(_ s: String) -> String {
         s.precomposedStringWithCompatibilityMapping.filter { !$0.isWhitespace }
             .replacingOccurrences(of:"·",with:".").replacingOccurrences(of:"￥",with:"¥")
+            .replacingOccurrences(of:"−",with:"-").replacingOccurrences(of:"–",with:"-")
     }
     static func find(_ pattern:String, in s:String) -> String? {
         guard let range = s.range(of:pattern,options:.regularExpression) else { return nil }
@@ -481,6 +609,10 @@ enum CaptureParser {
 
     static func parse(_ lines:[OCRLine]) -> Result {
         let items = rows(lines)
+        if PaymentOrder.isMemberDetail(items) {
+            guard let bill = PaymentOrder.memberExpense(items) else { return .unreadable }
+            return .payments([Payment(bill:bill,clock:nil)],skipped:0)
+        }
         let all = items.joined(separator:"|")
         if isLoan(all) {
             if let plan = loan(items) { return .loan(plan) }
@@ -525,9 +657,13 @@ enum CaptureParser {
             else if label == "退款成功" { kind = .refund }
             else if label == "收款成功" { kind = .income }
             else { kind = .expense }
-            let bill = ParsedBill(channel:all.contains("支付宝") || all.contains("支付消息") ? .alipay : .unknown,
+            var bill = ParsedBill(channel:all.contains("支付宝") || all.contains("支付消息") ? .alipay : .unknown,
                                   type:kind,amountCents:amount,merchant:name,paymentMethod:method,
                                   suggestedNote:kind == .transfer ? label : "",confidence:0.9)
+            if anchors.count == 1, bill.channel == .alipay, kind == .expense {
+                bill.orderKey = PaymentOrder.alipayKey(items)
+                bill.priorTransfer = PaymentOrder.alipayKey(items,priorTransfer:true)
+            }
             results.append(Payment(bill:bill,clock:stamp))
         }
         return results.isEmpty ? .unreadable : .payments(results,skipped:anchors.count-results.count)

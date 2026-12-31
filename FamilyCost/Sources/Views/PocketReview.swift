@@ -9,6 +9,7 @@ private struct PocketDraft: Identifiable {
     var line: PocketLine
     var memberID: String
     var useBatchMember: Bool
+    var rememberPayer = false
     var category: String
     var otherID = ""
     var manualCategory = false
@@ -16,10 +17,10 @@ private struct PocketDraft: Identifiable {
     var picked: Bool?
     var selected = false
     var needsCheck: Bool
-    var billID: String { line.order.isEmpty ? id : "pocket_" + String(line.order.dropFirst(6).prefix(32)) }
+    var billID: String { PaymentOrder.sharedID(line.order) ?? id }
     var key: PocketKey {
         PocketKey(id:billID,order:line.order,cents:line.cents,type:line.type,date:line.date,
-                  merchant:line.merchant,pocket:true,missingTime:line.missingClock)
+                  merchant:line.merchant,pocket:true,missingTime:line.missingClock,priorTransfer:line.priorTransfer)
     }
     var title: String { line.type == .transfer ? (line.incoming ? "转入" : "转出") : BillCategory.find(category).name }
     var effect: Int {
@@ -34,9 +35,8 @@ private struct PocketDraft: Identifiable {
     }
     init(line:PocketLine,members:[String:String],me:String,multiple:Bool) {
         self.line = line
-        let ids = members.filter { $0.value == line.member }.keys
         useBatchMember = line.member.isEmpty
-        memberID = line.member.isEmpty ? me : (ids.count == 1 ? ids.first ?? "" : "")
+        memberID = line.member.isEmpty ? me : (DatabaseManager.shared.receiptPayer(line.member,members:members) ?? "")
         category = Self.category(line.type,merchant:line.merchant)
         needsCheck = multiple || line.uncertain || !members.keys.contains(memberID)
     }
@@ -55,7 +55,7 @@ private struct PocketDraft: Identifiable {
             amountCents:line.cents,categoryId:category,merchant:line.merchant,note:"",occurredAt:stamp,
             paidByMemberId:memberID,paidByName:name,paymentLabel:source.name,
             fingerprint:fingerprint,isDeleted:false,updatedAt:Int64(Date().timeIntervalSince1970))
-        return PocketWrite(bill:bill,approved:match)
+        return PocketWrite(bill:bill,approved:match,priorTransfer:line.priorTransfer)
     }
 }
 
@@ -324,9 +324,25 @@ struct PocketReview: View {
             }
         }
         if !exact.isEmpty {
-            DisclosureGroup("订单相同，已跳过 \(exact.count) 笔") {
-                ForEach(exact) { item in
-                    LabeledContent(item.line.merchant,value:MoneyFormat.yuan(fromCents:item.line.cents))
+            let membersToCheck = exact.filter { !$0.line.member.isEmpty && $0.line.type == .expense && previous[$0.match.existingID ?? ""] != nil }
+            if !membersToCheck.isEmpty {
+                Section("家庭账本已有此订单") {
+                    ForEach(membersToCheck) { item in
+                        if let old = previous[item.match.existingID ?? ""] {
+                            LabeledContent(item.line.merchant,value:MoneyFormat.yuan(fromCents:item.line.cents))
+                            OrderCorrection(existing:old,order:item.line.order,priorTransfer:item.line.priorTransfer,
+                                label:item.line.member,members:members,proposed:item.memberID,purpose:item.line.merchant,
+                                category:item.category,account:account)
+                        }
+                    }
+                }
+            }
+            let shown = Set(membersToCheck.map(\.id))
+            if shown.count < exact.count {
+                DisclosureGroup("其他重复订单 · 已跳过 \(exact.count - shown.count) 笔") {
+                    ForEach(exact.filter { !shown.contains($0.id) }) { item in
+                        LabeledContent(item.line.merchant,value:MoneyFormat.yuan(fromCents:item.line.cents))
+                    }
                 }
             }
         }
@@ -425,7 +441,7 @@ struct PocketReview: View {
                 }
                 guard drafts.count + result.rows.count <= 1500 else { throw LedgerError("请分批导入，每次最多核对 1500 笔。") }
                 let rows = try await Task.detached(priority:.userInitiated) {
-                    try DatabaseManager.shared.fetchTransactions(scope:.family)
+                    try DatabaseManager.shared.pocketHistory()
                 }.value
                 guard canReview, self.account == account else { return }
                 loadHistory(rows,account)
@@ -490,12 +506,16 @@ struct PocketReview: View {
         do {
             let counter = others, names = members
             let batch = try selection.map { try $0.write(to:account,others:counter,members:names) }
+            let included = selection
             saved = try model.recordPocket(batch,account:account)
+            for row in included where !row.line.member.isEmpty && row.rememberPayer {
+                DatabaseManager.shared.rememberReceiptPayer(row.memberID,label:row.line.member)
+            }
             drafts = []
             previous = [:]
             history = PocketIndex()
         } catch {
-            if let current = try? DatabaseManager.shared.fetchTransactions(scope:.family) {
+            if let current = try? DatabaseManager.shared.pocketHistory() {
                 loadHistory(current,account)
                 recheck()
             }
@@ -589,6 +609,10 @@ private struct PocketEdit: View {
                     Picker("成员",selection:$draft.memberID) {
                         if draft.memberID.isEmpty { Text("请选择").tag("") }
                         ForEach(members.keys.sorted(),id:\.self) { id in Text(members[id] ?? "").tag(id) }
+                    }
+                    if !draft.line.member.isEmpty {
+                        Text("原付款人 · " + draft.line.member).foregroundStyle(.secondary)
+                        Toggle("在本机记住这个称呼",isOn:$draft.rememberPayer)
                     }
                     if draft.line.type == .transfer {
                         Picker(account.name,selection:$draft.line.incoming) {

@@ -25,7 +25,7 @@ enum BillResolver {
          ["国家电网", "电费", "水费", "燃气", "物业", "暖气", "供暖"],
          ["能源", "自来水", "电网", "煤气", "物业费"]),
         ("transport",
-         ["滴滴", "高德打车", "地铁", "公交", "铁路", "12306", "中石化", "中石油", "加油", "充电桩", "停车", "ETC"],
+         ["滴滴", "打车", "高德打车", "地铁", "公交", "铁路", "12306", "中石化", "中石油", "加油", "充电桩", "停车", "ETC"],
          ["出行", "打车", "高速", "航空", "机票", "火车", "车费", "洗车", "保养"]),
         ("housing",
          ["房贷", "房租", "链家", "自如", "贝壳", "公积金"],
@@ -132,9 +132,20 @@ enum BillResolver {
             paymentLabel = bill.channel.rawValue
         }
 
-        let epoch = Int64(now.timeIntervalSince1970)
+        var payerID = db.currentMemberId
+        var payerName = db.currentMemberName
+        if !bill.payerLabel.isEmpty {
+            guard familyCapture else { throw LedgerError("成员支出只能记入家庭账本") }
+            let members = try db.receiptMembers()
+            guard let id = db.receiptPayer(bill.payerLabel,members:members), let name = members[id] else {
+                throw LedgerError("未匹配到唯一家庭成员，请在家庭账本的截图识别中选一次付款人")
+            }
+            payerID = id
+            payerName = name
+        }
+        let epoch = Int64((bill.created ?? now).timeIntervalSince1970)
         let minuteBucket = epoch / 60
-        let fingerprint = bill.externalEventId ?? "\(minuteBucket)_\(bill.amountCents)_\(merchantKey)"
+        let fingerprint = !bill.orderKey.isEmpty ? bill.orderKey : (bill.externalEventId ?? "\(minuteBucket)_\(bill.amountCents)_\(merchantKey)")
 
         let record = TransactionRecord(
             id: UUID().uuidString,
@@ -147,8 +158,8 @@ enum BillResolver {
             merchant: bill.merchant,
             note: bill.suggestedNote,
             occurredAt: epoch,
-            paidByMemberId: db.currentMemberId,
-            paidByName: db.currentMemberName,
+            paidByMemberId: payerID,
+            paidByName: payerName,
             paymentLabel: paymentLabel,
             fingerprint: fingerprint,
             isDeleted: false,

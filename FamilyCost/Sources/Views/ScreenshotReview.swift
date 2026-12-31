@@ -17,15 +17,24 @@ private struct ScannedEntry: Identifiable {
     var userSelection: Bool?
     var manualCategory = false
     var duplicate = false
+    var existing: TransactionRecord?
+    var sameOrder: Bool { existing != nil }
+    let priorTransfer: String
+    var differentAmount = false
+    let orderKey: String
+    let payerLabel: String
+    var payerID = ""
+    var rememberPayer = false
     let pocketTransfer: Bool
     let fromMethod: Bool
 
     mutating func choose(_ value:Bool) {
+        guard !sameOrder else { return }
         userSelection = value
         selected = value
     }
     mutating func rematch(_ accounts:[Account]) {
-        if (kind == .expense || kind == .refund), !method.contains(Account.pocketKeyword),
+        if (kind == .expense || kind == .refund), (!method.contains(Account.pocketKeyword) || !payerLabel.isEmpty),
            let daily = BillResolver.dailyAccount(in:accounts) {
             source = daily.id
         } else {
@@ -41,13 +50,16 @@ private struct ScannedEntry: Identifiable {
     init(_ item:CaptureParser.Payment, accounts:[Account], day:Date) {
         let bill = item.bill
         merchant = bill.merchant
+        payerLabel = bill.payerLabel
+        orderKey = bill.orderKey
+        priorTransfer = bill.priorTransfer
         method = bill.paymentMethod
         channel = bill.channel.rawValue
         amount = String(format:"%.2f", Double(bill.amountCents)/100)
         kind = bill.type
         category = bill.type == .expense ? BillResolver.classifyCategoryNLP(merchant:bill.merchant,note:bill.suggestedNote) : Self.suggested(bill.type,bill.merchant)
         let clock = item.clock?.split(separator:":").compactMap { Int($0) } ?? []
-        date = clock.count == 2 ? Calendar.current.date(bySettingHour:clock[0],minute:clock[1],second:0,of:day) ?? day : day
+        date = bill.created ?? (clock.count == 2 ? Calendar.current.date(bySettingHour:clock[0],minute:clock[1],second:0,of:day) ?? day : day)
         fromMethod = bill.suggestedNote == "转入成功"
         pocketTransfer = bill.type == .transfer && fromMethod && bill.merchant.contains(Account.pocketKeyword)
         source = ""
@@ -72,23 +84,89 @@ private struct ScannedEntry: Identifiable {
         }
     }
 
-    func record(family:Bool, accounts:[Account]) throws -> TransactionRecord {
+    func record(family:Bool, accounts:[Account],members:[String:String]) throws -> TransactionRecord {
         let name = merchant.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !name.isEmpty, cents > 0, date <= Date(), !needsAccounts,
               BillCategory.all.contains(where:{ $0.id == category && $0.type == categoryType }) else {
             throw LedgerError("请检查商户、分类、时间和账户")
         }
         let db = DatabaseManager.shared
+        let payer = payerLabel.isEmpty ? db.currentMemberId : payerID
+        guard !sameOrder, payerLabel.isEmpty || (family && kind == .expense && members[payer] != nil) else {
+            throw LedgerError("请核对这笔家庭支出的付款人")
+        }
         let now = Int64(date.timeIntervalSince1970)
         let account = accounts.first { $0.id == source }
         guard source.isEmpty || account != nil else { throw LedgerError("付款账户已变更") }
         return TransactionRecord(id:id.uuidString, ledgerId:family ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID,
             accountId:account?.id,targetAccountId:kind == .transfer ? target : nil,type:kind,amountCents:cents,
-            categoryId:category,merchant:name,note:"",occurredAt:now,paidByMemberId:db.currentMemberId,
-            paidByName:db.currentMemberName,paymentLabel:account?.name ?? "截图记账",
-            fingerprint:"\(now/60)_\(cents)_\(BillResolver.normalizeMerchantKey(name))",
+            categoryId:category,merchant:name,note:payerLabel.isEmpty ? "" : name,occurredAt:now,paidByMemberId:payer,
+            paidByName:members[payer] ?? db.currentMemberName,paymentLabel:account?.name ?? "截图记账",
+            fingerprint:kind == .expense && !orderKey.isEmpty ? orderKey : "\(now/60)_\(cents)_\(BillResolver.normalizeMerchantKey(name))",
             isDeleted:false,movedOutOfFamilyAt:nil,eventTag:"",partnerAckBy:"",partnerComment:"",
             needsReview:false,updatedAt:Int64(Date().timeIntervalSince1970))
+    }
+}
+
+// Used by both screenshot entry and Pocket reconciliation. A matched order
+// never goes through the new-entry flow, even if its payer needs correction.
+struct OrderCorrection: View {
+    @EnvironmentObject private var model: AppViewModel
+    let existing: TransactionRecord
+    let order: String
+    let priorTransfer: String
+    let label: String
+    let members: [String:String]
+    let proposed: String
+    let purpose: String
+    let category: String
+    let account: Account?
+    @State private var choice: String?
+    @State private var confirm = false
+    @State private var done = false
+    @State private var issue = ""
+
+    private var payer: String { choice ?? proposed }
+    private var transfer: Bool { existing.type == .transfer }
+    private var action: String { transfer ? "把原转账改为支出" : "更正付款人" }
+    var body: some View {
+        VStack(alignment:.leading,spacing:6) {
+            if done {
+                Label("原账单已更正，未新增账单",systemImage:"checkmark.circle")
+            } else if !transfer && !proposed.isEmpty && existing.paidByMemberId == proposed {
+                Text("已记在「\(existing.paidByName)」名下 · 已跳过")
+            } else {
+                Text("原单 · \(existing.type.displayName) · \(existing.paidByName)")
+                Text("截图显示「\(label)」").foregroundStyle(.secondary)
+                Picker("实际付款人",selection:Binding(get:{ payer },set:{ choice = $0 })) {
+                    if payer.isEmpty { Text("请选择").tag("") }
+                    ForEach(members.keys.sorted(),id:\.self) { id in
+                        Text((members[id] ?? "") + (id == DatabaseManager.shared.currentMemberId ? "（本人）" : "")).tag(id)
+                    }
+                }
+                if members.count == 1 && payer.isEmpty { Text("请先同步家人的首笔家庭账单。") }
+                if transfer || existing.paidByMemberId != payer {
+                    Button(action) { confirm = true }
+                        .buttonStyle(.borderless).frame(minHeight:44)
+                        .disabled(members[payer] == nil)
+                        .confirmationDialog(action + "？",isPresented:$confirm,titleVisibility:.visible) {
+                            Button("确认更正") {
+                                do {
+                                    try model.correctFamilyOrder(existing,order:order,priorTransfer:priorTransfer,
+                                        payer:payer,purpose:purpose,category:category,account:account)
+                                    done = true
+                                } catch { issue = error.localizedDescription }
+                            }
+                            Button("保留原单",role:.cancel) {}
+                        } message: {
+                            let name = members[payer] ?? ""
+                            let source = account?.name ?? "未关联账户"
+                            Text(transfer ? "将移除原转账的收支影响，改为「\(name)」的「\(purpose)」支出 · \(source)。" : "将原单付款人改为「\(name)」，金额与账户保持不变。")
+                        }
+                }
+                if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
+            }
+        }.font(.subheadline)
     }
 }
 
@@ -112,6 +190,7 @@ struct ScreenshotReview: View {
     @State private var image: PhotosPickerItem?
     @State private var busy = false
     @State private var entries = [ScannedEntry]()
+    @State private var payers: [String:String] = [:]
     @State private var skipped = 0
     @State private var loan: CaptureParser.Loan?
     @State private var plan = false
@@ -136,7 +215,7 @@ struct ScreenshotReview: View {
     private var scopeName: String { family ? "家庭" : "我的" }
     private var invalid: Bool {
         selection.isEmpty || selection.contains {
-            $0.cents < 1 || $0.needsAccounts || $0.date > Date() || $0.merchant.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+            (!$0.payerLabel.isEmpty && (!family || payers[$0.payerID] == nil)) || $0.sameOrder || $0.cents < 1 || $0.needsAccounts || $0.date > Date() || $0.merchant.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
         }
     }
     var body: some View {
@@ -175,7 +254,7 @@ struct ScreenshotReview: View {
                 } footer: {
                     if !hasDraft && !busy { Text("支持支付消息、账单和还款计划。原图只在本机识别。") }
                 }
-                if model.scope == .all && !entries.isEmpty {
+                if model.scope == .all && !entries.isEmpty && !entries.contains(where:{ !$0.payerLabel.isEmpty }) {
                     Picker("记入账本",selection:$family) {
                         Text("我的").tag(false)
                         Text("家庭").tag(true)
@@ -300,11 +379,25 @@ struct ScreenshotReview: View {
                     }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityHint("展开修改这笔账单")
             }
-            if row.duplicate {
+            .disabled(row.sameOrder)
+            if let existing = row.existing {
+                if row.differentAmount {
+                    Text("订单号相同但金额不同 · 请核对原账单").font(.footnote).foregroundStyle(.secondary)
+                } else if !row.payerLabel.isEmpty && existing.duplicateOf == nil {
+                    OrderCorrection(existing:existing,order:row.orderKey,priorTransfer:row.priorTransfer,
+                        label:row.payerLabel,members:payers,proposed:row.payerID,purpose:row.merchant,
+                        category:row.category,account:accounts.first { $0.id == row.source })
+                } else {
+                    Text("家庭账本已有此订单 · 已跳过").font(.footnote).foregroundStyle(.secondary)
+                }
+            } else if row.duplicate {
                 Text(row.selected ? "疑似重复，保存前将再次核对" : "疑似重复 · 已跳过").font(.footnote).foregroundStyle(.secondary)
             }
             if row.selected && row.date > Date() { Text("时间晚于现在，请调整日期或时间。").font(.footnote).foregroundStyle(.orange) }
-            if row.expanded {
+            if !row.payerLabel.isEmpty && !row.sameOrder {
+                payerPicker(binding)
+            }
+            if row.expanded && !row.sameOrder {
                 Divider()
                 TextField("商户",text:binding.merchant)
                 LabeledContent("金额") { TextField("0.00",text:binding.amount).multilineTextAlignment(.trailing).keyboardType(.decimalPad) }
@@ -312,14 +405,16 @@ struct ScreenshotReview: View {
                     .onChange(of:row.date) { _,_ in excludeDuplicates() }
                     .onChange(of:row.amount) { _,_ in queueCheck() }
                     .onChange(of:row.merchant) { _,_ in queueCheck() }
-                Picker("类型",selection:binding.kind) {
-                    ForEach(TransactionType.allCases,id:\.self) { Text($0.displayName).tag($0) }
-                }.pickerStyle(.segmented).onChange(of:row.kind) { _, kind in
-                    binding.wrappedValue.category = ScannedEntry.suggested(kind,row.merchant)
-                    binding.wrappedValue.manualCategory = false
-                    binding.wrappedValue.target = ""
-                    if kind == .transfer { binding.wrappedValue.choose(false) }
-                    excludeDuplicates()
+                if row.payerLabel.isEmpty {
+                    Picker("类型",selection:binding.kind) {
+                        ForEach(TransactionType.allCases,id:\.self) { Text($0.displayName).tag($0) }
+                    }.pickerStyle(.segmented).onChange(of:row.kind) { _, kind in
+                        binding.wrappedValue.category = ScannedEntry.suggested(kind,row.merchant)
+                        binding.wrappedValue.manualCategory = false
+                        binding.wrappedValue.target = ""
+                        if kind == .transfer { binding.wrappedValue.choose(false) }
+                        excludeDuplicates()
+                    }
                 }
                 if row.kind != .transfer {
                     CategoryButton(kind:row.categoryType,value:row.category) {
@@ -327,7 +422,7 @@ struct ScreenshotReview: View {
                         binding.wrappedValue.manualCategory = true
                     }
                 }
-                if !row.method.isEmpty { Text("图中付款方式 · " + row.method).font(.footnote).foregroundStyle(.secondary) }
+                if !row.method.isEmpty && row.payerLabel.isEmpty { Text("图中付款方式 · " + row.method).font(.footnote).foregroundStyle(.secondary) }
                 accountPicker(row.kind == .transfer ? "转出" : "账户",binding.source)
                 if row.kind == .transfer {
                     accountPicker("转入",binding.target)
@@ -336,6 +431,28 @@ struct ScreenshotReview: View {
             }
         }.padding(.vertical,4)
     }
+    private func payerPicker(_ binding:Binding<ScannedEntry>) -> some View {
+        let row = binding.wrappedValue
+        let me = DatabaseManager.shared.currentMemberId
+        return VStack(alignment:.leading,spacing:4) {
+            Picker("付款人",selection:binding.payerID) {
+                if row.payerID.isEmpty { Text("请选择").tag("") }
+                ForEach(payers.keys.sorted(),id:\.self) { id in
+                    let name = payers[id] ?? ""
+                    Text(id == me ? name + "（本人）" : (name == "我" ? "家人" : name)).tag(id)
+                }
+            }.onChange(of:row.payerID) { _,_ in excludeDuplicates() }
+            if row.payerID.isEmpty || row.expanded || row.rememberPayer {
+                Text("截图显示「\(row.payerLabel)」").font(.footnote).foregroundStyle(.secondary)
+                if !row.payerID.isEmpty {
+                    Toggle("在本机记住这个称呼",isOn:binding.rememberPayer)
+                }
+                if payers.count == 1 { Text("家人同步首笔家庭账单后，即可选择对方。").font(.footnote) }
+            }
+            if row.orderKey.isEmpty { Text("未读清订单号，请先核对是否已记。").font(.footnote) }
+        }
+    }
+
     private func accountPicker(_ title:String,_ value:Binding<String>) -> some View {
         LabeledContent(title) {
             Picker(title,selection:value) {
@@ -347,7 +464,9 @@ struct ScreenshotReview: View {
     private var footer: some View {
         VStack(alignment:.leading,spacing:8) {
             if !error.isEmpty { Text(error).font(.footnote).foregroundStyle(.red) }
-            if linkedOnly {
+            if !entries.isEmpty && entries.allSatisfy(\.sameOrder) {
+                Button("完成") { saved() }.buttonStyle(.borderedProminent)
+            } else if linkedOnly {
                 Button("已沿用已有账单 · 完成") { saved() }.buttonStyle(.borderedProminent)
             } else if hasDraft && !busy {
                 if !answer.isEmpty { Text(answer).font(.footnote).foregroundStyle(.secondary).accessibilityAddTraits(.updatesFrequently) }
@@ -397,10 +516,26 @@ struct ScreenshotReview: View {
                 loan = info
             case .payments(let items,let missing):
                 clearReview()
-                let today = Date()
-                day = today
+                let hasPayer = items.contains { !$0.bill.payerLabel.isEmpty }
+                if hasPayer {
+                    guard model.scope != .personal && !UserDefaults.standard.bool(forKey:"fc15_localOnly") else {
+                        error = "请切换到家庭账本再识别成员支出。"
+                        return
+                    }
+                    family = true
+                    payers = try DatabaseManager.shared.receiptMembers()
+                }
+                let date = items.first?.bill.created ?? Date()
+                day = date
                 skipped = missing
-                entries = items.map { ScannedEntry($0,accounts:accounts,day:today) }
+                entries = items.map { item in
+                    var row = ScannedEntry(item,accounts:accounts,day:date)
+                    if !row.payerLabel.isEmpty {
+                        row.payerID = DatabaseManager.shared.receiptPayer(row.payerLabel,members:payers) ?? ""
+                        row.expanded = row.payerID.isEmpty
+                    }
+                    return row
+                }
                 excludeDuplicates()
             case .unreadable: error = "没有识别到完整交易或还款计划。请换一张清晰截图，或使用小票和手动记账。"
             }
@@ -408,7 +543,7 @@ struct ScreenshotReview: View {
     }
 
     private func clearReview() {
-        entries = []; loan = nil; terms = ""; question = ""; answer = ""; skipped = 0
+        entries = []; payers = [:]; loan = nil; terms = ""; question = ""; answer = ""; skipped = 0
         choices = [:]; batch = []; linkedOnly = false; written = false
     }
     @State private var recheck: Task<Void,Never>?
@@ -427,6 +562,14 @@ struct ScreenshotReview: View {
         let scope: ViewScope = family ? .family : .personal
         for i in entries.indices {
             let row = entries[i]
+            if family && row.kind == .expense && !row.orderKey.isEmpty,
+               let existing = try? db.familyOrder(order:row.orderKey,priorTransfer:row.priorTransfer) {
+                entries[i].existing = existing
+                entries[i].differentAmount = existing.amountCents != row.cents
+                entries[i].selected = false
+                continue
+            }
+            entries[i].existing = nil
             let anchor = calendar.startOfDay(for:row.date)
             if byDay[anchor] == nil, let end = calendar.date(byAdding:.day,value:1,to:anchor) {
                 let range = DateInterval(start:anchor.addingTimeInterval(-60),end:end.addingTimeInterval(60))
@@ -434,7 +577,8 @@ struct ScreenshotReview: View {
             }
             guard let existing = byDay[anchor] else { continue }
             let duplicate = existing.contains { tx in
-                tx.paidByMemberId == member && tx.type == row.kind && tx.amountCents == row.cents &&
+                if !row.orderKey.isEmpty && tx.fingerprint.hasPrefix("order:") && tx.fingerprint != row.orderKey { return false }
+                return tx.paidByMemberId == (row.payerID.isEmpty ? member : row.payerID) && tx.type == row.kind && tx.amountCents == row.cents &&
                 abs(tx.occurredDate.timeIntervalSince(row.date)) <= 60 &&
                 BillResolver.normalizeMerchantKey(tx.merchant) == BillResolver.normalizeMerchantKey(row.merchant)
             }
@@ -446,7 +590,7 @@ struct ScreenshotReview: View {
         guard !written && !invalid && !hidden && !asking && !busy else { return }
         do {
             let options = accounts
-            batch = try selection.map { try $0.record(family:family,accounts:options) }
+            batch = try selection.map { try $0.record(family:family,accounts:options,members:payers) }
             choices = [:]
             saveBatch()
         } catch { self.error = error.localizedDescription }
@@ -461,7 +605,15 @@ struct ScreenshotReview: View {
     private func saveBatch() {
         guard !written && !hidden && !batch.isEmpty else { return }
         do {
-            let count = try model.recordScreenshot(batch, choices:choices)
+            let legacy = selection.reduce(into:[String:String]()) { map,row in
+                if !row.priorTransfer.isEmpty { map[row.orderKey] = row.priorTransfer }
+            }
+            let count = try model.recordScreenshot(batch, choices:choices, legacy:legacy)
+            if count > 0 && family {
+                for row in selection where row.rememberPayer && !row.payerLabel.isEmpty {
+                    DatabaseManager.shared.rememberReceiptPayer(row.payerID,label:row.payerLabel)
+                }
+            }
             written = true
             error = ""
             if count == 0 { linkedOnly = true }

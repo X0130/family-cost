@@ -31,6 +31,71 @@ final class LedgerTests: XCTestCase {
         XCTAssertEqual(try db.fetchAccountBalanceSummaries().map(\.currentBalanceCents).reduce(0,+), -6000)
     }
 
+    func testHouseholdOrderAcrossMembersAndDevices() throws {
+        let a = try database(), b = try database()
+        var first = row()
+        first.fingerprint = PaymentOrder.key("2024021200000000000000001234",type:.expense)
+        first.accountId = nil
+        let saved = try a.insertScreenshot(first).record
+        var second = first
+        second.id = UUID().uuidString
+        second.paidByMemberId = "partner"
+        second.paidByName = "另一位成员"
+        second.merchant = "打车"
+        second.occurredAt += 3600
+        let offline = try b.insertScreenshot(second).record
+        XCTAssertEqual(saved.id,offline.id)
+        XCTAssertTrue(try a.insertScreenshot(second).isDuplicate)
+        XCTAssertTrue(try a.insertReviewedCapture([second],choices:[:]).inserted.isEmpty)
+        try a.upsertRemoteRecord(offline)
+        try b.upsertRemoteRecord(saved)
+        XCTAssertEqual(try a.fetchTransactions(scope:.family).count,1)
+        XCTAssertEqual(try b.fetchTransactions(scope:.family).count,1)
+        var legacy = first
+        legacy.id = "old-uuid"
+        try a.upsertRemoteRecord(legacy)
+        XCTAssertEqual(try a.fetchTransactions(scope:.family).count,1)
+        XCTAssertEqual(try a.transaction(id:legacy.id)?.duplicateOf,saved.id)
+        second.amountCents += 1
+        XCTAssertThrowsError(try a.insertScreenshot(second))
+        var different = first
+        different.fingerprint = PaymentOrder.key("2024021200000000000000001235",type:.expense)
+        XCTAssertFalse(try a.insertScreenshot(different).isDuplicate)
+        XCTAssertEqual(try a.fetchTransactions(scope:.family).count,2)
+    }
+
+    func testAlipayOrderCorrectionAndTransfer() throws {
+        let db = try database()
+        let number = "2024021200000000000000005678"
+        let key = PaymentOrder.key(number,type:.expense)
+        let prior = PaymentOrder.priorTransferKey(number)
+        var t = row(.transfer)
+        t.accountId = nil
+        t.fingerprint = prior
+        let saved = try db.insertTransaction(t).record
+        XCTAssertTrue(saved.unresolvedTransfer)
+        var s = row()
+        s.accountId = nil
+        s.fingerprint = key
+        XCTAssertTrue(try db.insertScreenshot(s,priorTransfer:prior).isDuplicate)
+        let corrected = try db.correctOrder(saved,order:key,priorTransfer:prior,payer:"other",name:"乙",
+                                              purpose:"打车",category:"transport",account:nil)
+        XCTAssertEqual(corrected.id,saved.id)
+        XCTAssertFalse(corrected.unresolvedTransfer)
+        XCTAssertEqual(corrected.type,.expense)
+        XCTAssertEqual(corrected.paidByMemberId,"other")
+        XCTAssertThrowsError(try db.correctOrder(saved,order:key,priorTransfer:prior,payer:"P",name:"甲",
+                                                  purpose:"打车",category:"transport",account:nil))
+        t.fingerprint = PaymentOrder.key(number,type:.transfer)
+        XCTAssertTrue(try db.insertTransaction(t).isDuplicate)
+        let fixed = try db.correctOrder(corrected,order:key,priorTransfer:prior,payer:"P",name:"甲",
+                                          purpose:"忽略",category:"dining",account:nil)
+        XCTAssertEqual(fixed.paidByMemberId,"P")
+        XCTAssertEqual(fixed.merchant,"打车")
+        XCTAssertEqual(try db.fetchTransactions(scope:.family).count,1)
+        XCTAssertEqual(try db.fetchTransactions(scope:.family).first?.amountCents,2000)
+    }
+
     func testTransferAndRollback() throws {
         let db = try database()
         var t = row(.transfer)

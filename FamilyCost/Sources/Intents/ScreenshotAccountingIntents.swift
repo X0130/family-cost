@@ -30,11 +30,20 @@ struct RecordScreenshotIntent: AppIntent {
         }
 
         let lines = try recognizeTextLines(in: cgImage)
+        let detail = CaptureParser.rows(lines)
+        if PaymentOrder.isMemberDetail(detail), PaymentOrder.alipayKey(detail).isEmpty {
+            return .result(view:BillSnippetView(state:.check("请展开完整订单号后重新截屏，暂未入账")))
+        }
         guard let parsed = ScreenshotPolicy.automaticBill(lines) else {
             return .result(view: BillSnippetView(state: .ignored))
         }
 
-        let state = try await persistAndBuildState(parsed: parsed)
+        let state: BillSnippetView.State
+        do {
+            state = try await persistAndBuildState(parsed: parsed)
+        } catch let error as LedgerError {
+            return .result(view:BillSnippetView(state:.check(error.localizedDescription)))
+        }
         finished = true
         return .result(view: BillSnippetView(state: state))
     }
@@ -170,9 +179,20 @@ private func persistSilently(parsed: ParsedBill) async throws -> String {
 }
 
 private func persistAndBuildState(parsed: ParsedBill) async throws -> BillSnippetView.State {
-    let resolved = try BillResolver.resolve(parsed,screenshot:true)
     let db = DatabaseManager.shared
-    let (saved, isDuplicate) = try db.insertScreenshot(resolved.record)
+    if !UserDefaults.standard.bool(forKey:"fc15_localOnly"), !parsed.orderKey.isEmpty,
+       let existing = try db.familyOrder(order:parsed.orderKey,priorTransfer:parsed.priorTransfer) {
+        guard existing.amountCents == parsed.amountCents else { return .check("该订单已经记录，但金额不同，请核对原账单") }
+        if !parsed.payerLabel.isEmpty {
+            let id = db.receiptPayer(parsed.payerLabel,members:try db.receiptMembers())
+            if existing.type == .transfer || existing.paidByMemberId != id {
+                return .check("此订单已记，付款人或类型不同。请在家庭账本的「截图识别」中核对原单")
+            }
+        }
+        return .skipped
+    }
+    let resolved = try BillResolver.resolve(parsed,screenshot:true)
+    let (saved, isDuplicate) = try db.insertScreenshot(resolved.record,priorTransfer:parsed.priorTransfer)
     UserDefaults.standard.set(Date().timeIntervalSince1970, forKey:"fc_last_capture")
     if isDuplicate {
         reportAutomation("支付截图 · 跳过重复")
@@ -194,7 +214,7 @@ private func persistAndBuildState(parsed: ParsedBill) async throws -> BillSnippe
     guard let current else { return .undone }
     reportAutomation(current.needsReview ? "支付截图 · 待核对" : "支付截图 · 已记账")
     if current.needsReview { return .pending }
-    return .recorded(transaction:current,reason:"")
+    return .recorded(transaction:current,reason:parsed.payerLabel.isEmpty ? "" : "付款人 · " + current.paidByName)
 }
 
 struct ToggleTransactionLedgerIntent: AppIntent {
@@ -349,12 +369,14 @@ struct BillSnippetView: View {
     enum State {
         case recorded(transaction: TransactionRecord, reason: String)
         case undone, ignored, skipped, pending
+        case check(String)
     }
     let state: State
 
     var body: some View {
         Group {
             switch state {
+            case .check(let message): status(message,icon:"person.crop.circle.badge.questionmark")
             case .ignored: status("未识别到已完成的单笔交易，未入账",icon:"viewfinder")
             case .undone: status("已撤销这笔记录",icon:"arrow.uturn.backward")
             case .skipped: status("已记过这笔，未重复入账",icon:"checkmark.circle")

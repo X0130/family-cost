@@ -291,8 +291,55 @@ struct ParserSelfVerify {
         precondition(ScreenshotPolicy.automaticBill(spaced)?.amountCents == 1234)
         let unpaid = capture(["待支付","¥ 12.34","付款方式 余额宝","商品说明 充电"])
         precondition(ScreenshotPolicy.automaticBill(unpaid) == nil)
+        let orderNo = "2024021200000000000000001234"
+        let familyDetail = ["00:36","账单详情","甲乙（甲乙）","2024-02-12 00:16","−18.00","交易成功",
+                            "转账说明 转出到余额","账单分类 账户存取 >","创建时间 2024-02-12 00:16:52",
+                            "订单号 " + orderNo,"账单备注 打车 >","收起","账单动态"]
+        let familyLines = capture(familyDetail)
+        guard let payerBill = ScreenshotPolicy.automaticBill(familyLines),
+              payerBill.amountCents == 1800, payerBill.type == .expense,
+              payerBill.suggestedNote == "打车", payerBill.merchant == "打车",
+              payerBill.created == ISO8601DateFormatter().date(from:"2024-02-11T16:16:52Z"),
+              payerBill.orderKey == PaymentOrder.key(orderNo,type:.expense),
+              !payerBill.orderKey.contains(orderNo),
+              case let .payments(payerRows,_) = CaptureParser.parse(familyLines),
+              payerRows.first?.bill.orderKey == payerBill.orderKey else { fatalError("household detail extraction") }
+        let roster = ["mine":"本人甲","other":"甲乙"]
+        precondition(PaymentOrder.member(payerBill.payerLabel,among:roster) == "other")
+        precondition(PaymentOrder.member("昵称(甲乙)",among:roster) == "other")
+        precondition(PaymentOrder.member("甲乙",among:["a":"甲乙","b":"甲乙"]) == nil)
+        precondition(PaymentOrder.member("乙丙",among:roster) == nil)
+        precondition(PaymentOrder.member("本人甲(甲乙)",among:roster) == nil)
+        let normalOrder = capture(["支付宝","支付成功","某打车平台","-18.00","交易订单号",orderNo,"付款方式 余额宝"])
+        let sameKey = ScreenshotPolicy.automaticBill(normalOrder)?.orderKey ?? ""
+        precondition(!sameKey.isEmpty && sameKey == payerBill.orderKey)
+        precondition(PaymentOrder.sharedID(sameKey) == PaymentOrder.sharedID(payerBill.orderKey))
+        precondition(PaymentOrder.sharedID(sameKey) != PaymentOrder.sharedID(PaymentOrder.key(orderNo+"9",type:.expense)))
+        for (i, bad) in [(4,"+18.00"),(5,"交易失败"),(6,"转账说明 转入余额"),(7,"账单分类 账户转账"),
+                          (8,"创建时间 2024-02-30 00:16:52"),(9,"订单号20240212****1234"),(10,"账单备注 添加备注")] {
+            var changed = familyDetail
+            changed[i] = bad
+            precondition(ScreenshotPolicy.automaticBill(capture(changed)) == nil, "unsafe member expense \(i)")
+        }
+        precondition(PaymentOrder.alipayKey(["商户订单号"+orderNo]) == "")
+        precondition(PaymentOrder.alipayKey(["订单号"+orderNo,"订单号"+orderNo]) == "")
+        precondition(PaymentOrder.key(orderNo,type:.transfer) == sameKey)
+        precondition(PaymentOrder.key(orderNo,type:.refund) != sameKey)
+        precondition(PaymentOrder.key(orderNo,type:.income) != sameKey)
+        precondition(PaymentOrder.key(orderNo,type:.expense,channel:.wechatPay) != sameKey)
+        precondition(!payerBill.priorTransfer.isEmpty && payerBill.priorTransfer != sameKey)
+        precondition(payerBill.priorTransfer == PaymentOrder.priorTransferKey(orderNo))
+        let split = capture(["账单详情","甲乙(甲乙)","2024-02-12 00:16","-18.00","交易成功",
+                             "转账说明","转出到余额","账单分类","账户存取","创建时间","2024-02-12 00:16:52",
+                             "订单号",orderNo,"账单备注","打车","收起"])
+        precondition(ScreenshotPolicy.automaticBill(split)?.orderKey == sameKey)
+        print("FAMILY_ORDER_CHECKS_PASSED")
         print("SCREENSHOT_RECEIPT_CHECKS_PASSED")
         #if POCKET_TESTS
+        let detailLines = PocketStatement.screenshot(familyLines).rows
+        precondition(detailLines.count == 1 && detailLines[0].type == .expense && detailLines[0].merchant == "打车")
+        precondition(detailLines[0].member == payerBill.payerLabel && detailLines[0].date == payerBill.created)
+        precondition(detailLines[0].order == PocketStatement.orderKey(orderNo,type:.expense) && detailLines[0].order == sameKey)
         let filtered = PocketStatement.screenshot(feed)
         let mixed = capture(["支付消息","甲店","11:25","付款成功","¥12.50","付款方式支付宝小荷包(家用)",
                              "个人","11:19","付款成功","¥14.90","付款方式余额宝"])
@@ -328,6 +375,13 @@ struct ParserSelfVerify {
         precondition(lookup.match(key(knownOrder,1000)).exact)
         precondition(lookup.match(key("another",0)).clear)
         precondition(!lookup.match(key("",-45)).clear && lookup.match(key("",160)).clear)
+        var priorIndex = PocketIndex()
+        priorIndex.add(PocketKey(id:"transfer",order:payerBill.priorTransfer,cents:1800,type:.transfer,
+                                 date:csv.rows[0].date,merchant:"小荷包",pocket:true))
+        let sameExpense = PocketKey(id:"expense",order:sameKey,cents:1800,type:.expense,date:csv.rows[0].date,
+                                    merchant:"打车",pocket:true,priorTransfer:payerBill.priorTransfer)
+        precondition(priorIndex.match(sameExpense).exact && priorIndex.match(sameExpense).existingID == "transfer")
+        print("ORDER_RECONCILIATION_CHECKS_PASSED")
         let hiddenOrder = exampleCSV.replacingOccurrences(of:"111222333444",with:"111***444")
         precondition(PocketStatement.csv(hiddenOrder)?.rows.first?.order == "")
         precondition(PocketStatement.csv("交易时间,金额,交易对方\n2025-03-04,5,小荷包") == nil)

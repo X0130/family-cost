@@ -1,4 +1,3 @@
-import CryptoKit
 import CoreFoundation
 import Foundation
 
@@ -76,7 +75,7 @@ enum BillCSVImporter {
         let directionCol = colIndex(["收/支", "收支"]) ?? 4
         let amountCol = colIndex(["金额(元)", "金额"]) ?? 5
         let payCol = colIndex(["收/付款方式", "支付方式", "付款方式"]) ?? 6
-        let orderCol = headerCols.firstIndex { ["交易订单号","交易号","交易单号","交易流水号"].contains($0) }
+        let orderCol = headerCols.firstIndex { ["交易订单号","交易号","交易单号","交易流水号","订单号"].contains($0) }
         let kindCol = colIndex(["交易类型", "交易分类"])
         let statusCol = colIndex(["交易状态", "当前状态"])
 
@@ -181,6 +180,7 @@ enum BillCSVImporter {
         let db = DatabaseManager.shared
         guard !rows.isEmpty else { throw LedgerError("没有解析到有效交易，请检查平台、表头和日期格式") }
         var records = [TransactionRecord]()
+        var legacy = [String:String]()
         for row in rows {
             let parsed = ParsedBill(
                 channel: row.channel,
@@ -194,12 +194,17 @@ enum BillCSVImporter {
             let resolved = try BillResolver.resolve(parsed, now: Date(timeIntervalSince1970: TimeInterval(row.occurredAt)))
             var tx = resolved.record
             if let order = row.orderId {
-                let key = row.channel.rawValue + "|" + order + "|" + row.type.rawValue
-                tx.fingerprint = "order:" + SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+                let key = PaymentOrder.key(order,type:row.type,channel:row.channel)
+                if !key.isEmpty {
+                    tx.fingerprint = key
+                    if row.channel == .alipay && (row.type == .expense || row.type == .transfer) {
+                        legacy[key] = PaymentOrder.priorTransferKey(order)
+                    }
+                }
             }
             records.append(tx)
         }
-        let (skipped, review) = try db.insertBatch(records)
+        let (skipped, review) = try db.insertBatch(records,legacy:legacy)
 
         return CSVImportReport(
             sourceName: sourceName,

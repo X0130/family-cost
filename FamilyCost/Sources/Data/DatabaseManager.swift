@@ -24,6 +24,7 @@ struct CaptureChoice {
 struct PocketWrite {
     let bill: TransactionRecord
     let approved: PocketMatch
+    var priorTransfer = ""
 }
 
 extension TransactionRecord {
@@ -496,6 +497,40 @@ final class DatabaseManager {
         }
     }
 
+    func receiptMembers() throws -> [String:String] {
+        let me = currentMemberId
+        var members = [me:currentMemberName]
+        let rows = try dbPool.read { db in
+            try Row.fetchAll(db,sql:"""
+                SELECT paid_by_member_id,paid_by_name FROM transactions
+                WHERE ledger_id=? AND is_deleted=0 AND duplicate_of IS NULL AND unresolved_transfer=0
+                AND paid_by_member_id<>'' AND paid_by_name<>'' ORDER BY occurred_at DESC,id DESC
+                """,arguments:[Self.familyLedgerID])
+        }
+        for row in rows {
+            let id: String = row["paid_by_member_id"]
+            if members[id] == nil { members[id] = row["paid_by_name"] as String }
+        }
+        return members
+    }
+
+    // Bind only on explicit selection in the family screenshot review. Neither
+    // the screenshot name nor the order number is sent to the classification API.
+    private func payerPreference(_ label:String) -> String {
+        "fc_payer_" + PocketStatement.digest(currentMemberId + "|" + PaymentOrder.aliases(label).sorted().joined(separator:"|"))
+    }
+    func receiptPayer(_ label:String, members:[String:String]) -> String? {
+        let named = PaymentOrder.member(label,among:members)
+        if let saved = Self.settings.string(forKey:payerPreference(label)), members[saved] != nil {
+            return named == nil || named == saved ? saved : nil
+        }
+        return named
+    }
+    func rememberReceiptPayer(_ id:String,label:String) {
+        guard !PaymentOrder.aliases(label).isEmpty else { return }
+        Self.settings.set(id,forKey:payerPreference(label))
+    }
+
     func fetchTransactions(scope: ViewScope, month: Date) throws -> [TransactionRecord] {
         let calendar = Calendar.current
         guard let interval = calendar.dateInterval(of: .month, for: month) else { return [] }
@@ -623,7 +658,60 @@ final class DatabaseManager {
         try dbPool.write { db in try Self.insert(tx, in: db, manual: manual) }
     }
 
-    func insertScreenshot(_ input: TransactionRecord) throws -> (record:TransactionRecord,isDuplicate:Bool) {
+    // The same household order can come from a different phone, day of capture,
+    // member, or CSV. Never use a private transaction to satisfy a family match.
+    private static func familyOrder(_ db:Database,order:String,priorTransfer:String = "") throws -> TransactionRecord? {
+        guard PaymentOrder.sharedID(order) != nil else { return nil }
+        let prior = PaymentOrder.sharedID(priorTransfer) != nil ? priorTransfer : order
+        return try TransactionRecord.fetchOne(db,sql:"""
+            SELECT * FROM transactions WHERE ledger_id=? AND fingerprint IN (?,?) AND type IN ('expense','transfer')
+            AND is_deleted=0 ORDER BY duplicate_of IS NOT NULL, type='expense' DESC, id LIMIT 1
+            """,arguments:[familyLedgerID,order,prior])
+    }
+    func familyOrder(order:String,priorTransfer:String = "") throws -> TransactionRecord? {
+        try dbPool.read { try Self.familyOrder($0,order:order,priorTransfer:priorTransfer) }
+    }
+
+    // An order match can propose a correction, never silently replace a payer
+    // or turn a real transfer into a charge. Recheck the full reviewed record.
+    func correctOrder(_ old:TransactionRecord, order:String, priorTransfer:String,
+                      payer:String, name:String, purpose:String, category:String, account:Account?) throws -> TransactionRecord {
+        try dbPool.write { db in
+            guard !UserDefaults.standard.bool(forKey:"fc15_localOnly"), old.ledgerId == Self.familyLedgerID,
+                  !old.isDeleted, old.duplicateOf == nil, !payer.isEmpty, !name.isEmpty,
+                  try Self.familyOrder(db,order:order,priorTransfer:priorTransfer) == old else {
+                throw LedgerError("原账单已变更，请重新核对")
+            }
+            var tx = old
+            if old.type == .transfer {
+                guard !purpose.isEmpty, BillCategory.find(category).type == .expense,
+                      old.feeCents == 0, old.refundOf == nil else { throw LedgerError("请在原账单中核对转账和手续费") }
+                if let account {
+                    guard account.scope == .shared, account.ledgerId == Self.familyLedgerID,
+                          !account.isDeleted, !WalletPrefs.archived.contains(account.id),
+                          try Account.fetchOne(db,key:account.id) == account else { throw LedgerError("付款账户已变更") }
+                }
+                tx.type = .expense
+                tx.fingerprint = order
+                tx.merchant = purpose
+                tx.accountId = account?.id
+                tx.paymentLabel = account?.name ?? "未关联账户"
+                tx.targetAccountId = nil
+                tx.categoryId = category
+                tx.unresolvedTransfer = false
+                tx.needsReview = false
+            }
+            tx.paidByMemberId = payer
+            tx.paidByName = name
+            tx.updatedAt = max(old.updatedAt+1,Int64(Date().timeIntervalSince1970))
+            if old.type == .transfer { tx.categoryRevision = tx.updatedAt }
+            try Self.validateAmounts(tx,in:db)
+            try tx.update(db)
+            return tx
+        }
+    }
+
+    func insertScreenshot(_ input: TransactionRecord,priorTransfer:String = "") throws -> (record:TransactionRecord,isDuplicate:Bool) {
         try dbPool.write { db in
             let local = UserDefaults.standard.bool(forKey:"fc15_localOnly")
             guard input.ledgerId == (local ? Self.personalLedgerID : Self.familyLedgerID), input.type != .transfer else {
@@ -639,7 +727,7 @@ final class DatabaseManager {
                 }
             }
             try Self.validateAmounts(tx,in:db)
-            return try Self.insert(tx,in:db,manual:false)
+            return try Self.insert(tx,in:db,manual:false,priorTransfer:priorTransfer)
         }
     }
 
@@ -657,12 +745,17 @@ final class DatabaseManager {
     }
 
     // A conflict rolls back the entire batch. On retry, validate the original snapshot again.
-    func insertReviewedCapture(_ rows: [TransactionRecord], choices: [String:CaptureChoice]) throws
+    func insertReviewedCapture(_ rows: [TransactionRecord], choices: [String:CaptureChoice], legacy:[String:String] = [:]) throws
         -> (inserted:[TransactionRecord], updated:[TransactionRecord]) {
         try dbPool.write { db in
             var inserted = [TransactionRecord]()
             var updated = [TransactionRecord]()
             for tx in rows {
+                if tx.ledgerId == Self.familyLedgerID, tx.type == .expense,
+                   let old = try Self.familyOrder(db,order:tx.fingerprint,priorTransfer:legacy[tx.fingerprint] ?? "") {
+                    guard tx.amountCents == old.amountCents else { throw LedgerError("该订单已记录但金额不同，请核对原账单") }
+                    continue
+                }
                 try Self.validateAmounts(tx,in:db)
                 for key in [tx.accountId,tx.targetAccountId].compactMap({$0}) {
                     guard let account = try Account.fetchOne(db,key:key), !account.isDeleted,
@@ -675,7 +768,10 @@ final class DatabaseManager {
                     AND duplicate_of IS NULL AND unresolved_transfer=0
                     AND paid_by_member_id=? AND occurred_at BETWEEN ? AND ? ORDER BY occurred_at DESC,id
                     """, arguments:[tx.ledgerId,tx.type.rawValue,tx.amountCents,tx.paidByMemberId,tx.occurredAt-60,tx.occurredAt+60])
-                let same = matches.first { BillResolver.normalizeMerchantKey($0.merchant) == BillResolver.normalizeMerchantKey(tx.merchant) }
+                let same = matches.first { old in
+                    if old.fingerprint.hasPrefix("order:"), tx.fingerprint.hasPrefix("order:"), old.fingerprint != tx.fingerprint { return false }
+                    return BillResolver.normalizeMerchantKey(old.merchant) == BillResolver.normalizeMerchantKey(tx.merchant)
+                }
                 let candidate = try same ?? Self.nearbyPlan(db,tx)
                 if let decision = choices[tx.id] {
                     guard candidate == decision.existing else { throw LedgerError("原账单已变更，请重新核对。") }
@@ -694,18 +790,18 @@ final class DatabaseManager {
                 } else if let candidate {
                     throw CaptureConflict(incoming:tx,existing:candidate)
                 }
-                _ = try Self.insert(tx,in:db,manual:true)
-                inserted.append(tx)
+                let result = try Self.insert(tx,in:db,manual:true)
+                if !result.isDuplicate { inserted.append(result.record) }
             }
             return (inserted,updated)
         }
     }
 
-    func insertBatch(_ records: [TransactionRecord]) throws -> (Int, Int) {
+    func insertBatch(_ records: [TransactionRecord], legacy:[String:String] = [:]) throws -> (Int, Int) {
         try dbPool.write { db in
             var skipped = 0, review = 0
             for record in records {
-                let result = try Self.insert(record, in: db, manual: false)
+                let result = try Self.insert(record, in: db, manual: false, priorTransfer:legacy[record.fingerprint] ?? "")
                 if result.isDuplicate { skipped += 1 }
                 else if result.record.needsReview { review += 1 }
             }
@@ -715,6 +811,16 @@ final class DatabaseManager {
 
     // Recheck inside the same writer transaction as the entire batch. A family sync
     // while the review sheet is open must not silently change the approved result.
+    func pocketHistory() throws -> [TransactionRecord] {
+        try dbPool.read { db in
+            try TransactionRecord.fetchAll(db,sql:"""
+                SELECT * FROM transactions WHERE ledger_id=? AND is_deleted=0 AND duplicate_of IS NULL
+                AND (unresolved_transfer=0 OR (type='transfer' AND fingerprint LIKE 'order:%'))
+                ORDER BY occurred_at DESC,id DESC
+                """,arguments:[Self.familyLedgerID])
+        }
+    }
+
     func insertPocket(_ edits:[PocketWrite], account:Account) throws -> [TransactionRecord] {
         try dbPool.write { db in
             let archived = WalletPrefs.archived
@@ -745,7 +851,8 @@ final class DatabaseManager {
                         throw LedgerError("请选择另一个有效的家庭账户")
                     }
                 } else if tx.targetAccountId != nil { throw LedgerError("请核对收支账户") }
-                let key = tx.pocketKey(account.id)
+                var key = tx.pocketKey(account.id)
+                key.priorTransfer = edit.priorTransfer
                 let match = index.match(key)
                 guard !edit.approved.exact, !match.exact, match.possible.isSubset(of:edit.approved.possible) else {
                     throw LedgerError("发现新的重复记录，本次未写入。请核对更新后的列表。")
@@ -753,7 +860,9 @@ final class DatabaseManager {
                 // Never overwrite a tombstone or a transaction moved to a private book.
                 if try TransactionRecord.fetchOne(db,key:tx.id) != nil { tx.id = UUID().uuidString }
                 try Self.validateAmounts(tx,in:db)
-                let row = try Self.insert(tx,in:db,manual:true).record
+                let result = try Self.insert(tx,in:db,manual:true,priorTransfer:edit.priorTransfer)
+                guard !result.isDuplicate else { throw LedgerError("家庭账本中已有该订单，本次未写入。请重新核对。") }
+                let row = result.record
                 saved.append(row)
                 index.add(row.pocketKey(account.id))
             }
@@ -761,9 +870,23 @@ final class DatabaseManager {
         }
     }
 
-    private static func insert(_ input: TransactionRecord, in db: Database, manual: Bool) throws -> (record: TransactionRecord, isDuplicate: Bool) {
+    private static func insert(_ input: TransactionRecord, in db: Database, manual: Bool, priorTransfer:String = "") throws -> (record: TransactionRecord, isDuplicate: Bool) {
         var tx = input
         guard tx.amountCents > 0 else { throw LedgerError("金额必须大于零") }
+        if tx.ledgerId == familyLedgerID, tx.type == .expense || tx.type == .transfer,
+           let id = PaymentOrder.sharedID(tx.fingerprint) {
+            if let old = try familyOrder(db,order:tx.fingerprint,priorTransfer:priorTransfer) {
+                guard tx.amountCents == old.amountCents else { throw LedgerError("订单号相同但金额不同，未重复入账，请核对原账单") }
+                return (old,true)
+            }
+            if let old = try TransactionRecord.fetchOne(db,key:id) {
+                guard old.ledgerId == familyLedgerID && old.isDeleted else {
+                    throw LedgerError("这笔订单已调整过归属，请核对原账单")
+                }
+                throw LedgerError("这笔订单已删除，请到最近删除中恢复")
+            }
+            tx.id = id
+        }
         if let original = tx.refundOf {
             guard let expense = try TransactionRecord.fetchOne(db, key: original),
                   !expense.isDeleted, expense.type == .expense, expense.ledgerId == tx.ledgerId,
@@ -788,8 +911,8 @@ final class DatabaseManager {
         if !manual {
             let strong = tx.fingerprint.hasPrefix("order:")
             if strong, let match = try TransactionRecord.fetchOne(db, sql: """
-                SELECT * FROM transactions WHERE is_deleted=0 AND fingerprint=? AND type=? AND amount_cents=? AND occurred_at=?
-                """, arguments: [tx.fingerprint,tx.type.rawValue,tx.amountCents,tx.occurredAt]) {
+                SELECT * FROM transactions WHERE is_deleted=0 AND fingerprint=? AND type=? AND amount_cents=? AND occurred_at=? AND ledger_id=?
+                """, arguments: [tx.fingerprint,tx.type.rawValue,tx.amountCents,tx.occurredAt,tx.ledgerId]) {
                 return (match, true)
             }
             if let candidate = try TransactionRecord.fetchOne(db, sql: """
@@ -1256,6 +1379,28 @@ final class DatabaseManager {
             }
         }
         try updated.save(db)
+        if !updated.isDeleted, updated.type == .expense || updated.type == .transfer, updated.duplicateOf == nil,
+           let preferred = PaymentOrder.sharedID(updated.fingerprint),
+           try Int.fetchOne(db,sql:"SELECT 1 FROM transactions WHERE ledger_id=? AND fingerprint=? AND id<>? AND is_deleted=0 AND duplicate_of IS NULL LIMIT 1",
+                            arguments:[Self.familyLedgerID,updated.fingerprint,updated.id]) != nil {
+            // Earlier CSV imports used random IDs. Reconcile only this arriving order.
+            // Keep the original rows available for review and preserve linked refunds.
+            let copies = try TransactionRecord.fetchAll(db,sql:"""
+                SELECT * FROM transactions WHERE ledger_id=? AND fingerprint=? AND type IN ('expense','transfer')
+                AND is_deleted=0 AND duplicate_of IS NULL
+                ORDER BY EXISTS(SELECT 1 FROM transactions r WHERE r.refund_of=transactions.id AND r.is_deleted=0) DESC,
+                         type='expense' DESC, id=? DESC, id
+                """,arguments:[Self.familyLedgerID,updated.fingerprint,preferred])
+            if copies.count > 1, let keeper = copies.first {
+                for var copy in copies.dropFirst() {
+                    guard try Int.fetchOne(db,sql:"SELECT 1 FROM transactions WHERE refund_of=? AND is_deleted=0 LIMIT 1",arguments:[copy.id]) == nil else { continue }
+                    copy.duplicateOf = keeper.id
+                    copy.needsReview = true
+                    copy.updatedAt = max(keeper.updatedAt,copy.updatedAt) + 1
+                    try copy.update(db)
+                }
+            }
+        }
         return true
     }
 

@@ -704,11 +704,29 @@ final class AppViewModel: ObservableObject {
     var editingNotice: EntryNotice.ID?
     @Published var entryNotice: EntryNotice?
     @Published var jumpToBill: String?
-    func recordScreenshot(_ rows:[TransactionRecord], choices:[String:CaptureChoice]) throws -> Int {
-        guard !rows.isEmpty, rows.allSatisfy({ scope.matches(family:$0.isFamilyBill) && $0.paidByMemberId == DatabaseManager.shared.currentMemberId }) else {
+    func correctFamilyOrder(_ old:TransactionRecord, order:String, priorTransfer:String, payer:String,
+                            purpose:String, category:String, account:Account?) throws {
+        let db = DatabaseManager.shared
+        guard scope != .personal, !UserDefaults.standard.bool(forKey:"fc15_localOnly"),
+              !UserDefaults.standard.bool(forKey:"fc_hide_amounts"), let name = try db.receiptMembers()[payer]
+        else { throw LedgerError("请重新核对家庭账本和成员") }
+        let row = try db.correctOrder(old,order:order,priorTransfer:priorTransfer,payer:payer,name:name,
+                                      purpose:purpose,category:category,account:account)
+        syncChanges([row])
+    }
+
+    func recordScreenshot(_ rows:[TransactionRecord], choices:[String:CaptureChoice], legacy:[String:String] = [:]) throws -> Int {
+        let db = DatabaseManager.shared
+        let me = db.currentMemberId
+        let members = rows.contains(where:{ $0.paidByMemberId != me }) ? try db.receiptMembers() : [:]
+        let localOnly = UserDefaults.standard.bool(forKey:"fc15_localOnly")
+        guard !rows.isEmpty, rows.allSatisfy({ row in
+            guard scope.matches(family:row.isFamilyBill), !localOnly || !row.isFamilyBill else { return false }
+            return row.paidByMemberId == me || (row.isFamilyBill && row.type == .expense && members[row.paidByMemberId] == row.paidByName)
+        }) else {
             throw LedgerError("账本已切换，请重新识别")
         }
-        let result = try DatabaseManager.shared.insertReviewedCapture(rows,choices:choices)
+        let result = try DatabaseManager.shared.insertReviewedCapture(rows,choices:choices,legacy:legacy)
         if !result.inserted.isEmpty || !result.updated.isEmpty { syncChanges(result.inserted + result.updated) }
         if !result.inserted.isEmpty { announceEntries(result.inserted.map(\.id)) }
         return result.inserted.count
