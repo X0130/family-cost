@@ -102,6 +102,82 @@ struct PlanTransferFields:View {
 #if targetEnvironment(simulator) && FAMILY_TESTFLIGHT
 extension AppViewModel {
     // Called only by the disposable installation check with its own fixture accounts.
+    private func verifyGoalTracking() throws {
+        addSavingsGoal(name:"测试个人目标",targetCents:200000,initialCents:100000,
+                       deadlineText:"",personal:true,followsNetAssets:true)
+        guard let personal = personalGoals.first, personal.followsNetAssets else { preconditionFailure() }
+        setGoalTracking(personal,enabled:false)
+        precondition(personalGoals.first?.progress(netAssets:0).saved == 100000)
+        deleteSavingsGoal(personal)
+
+        let fixture = accountSummaries.filter { $0.id.hasPrefix("ci-shared") || $0.id.hasPrefix("ci-private") }
+        let gold = Holding(kind:.gold,units:"1")
+        let holding = Holding(kind:.other,name:"测试理财",units:"2",basis:"10",manual:"10")
+        let shared = try SavingsGoal.positionRow(holding,removed:false,revision:1)
+        let missing = try SavingsGoal.positionRow(gold,removed:false,revision:1)
+        let local = try JSONEncoder().encode([holding])
+        func totals(_ scope:ViewScope) -> LedgerNetAssets {
+            LedgerNetAssets(scope:scope,accounts:fixture,privateData:local,goals:[shared,missing],book:PriceBook())
+        }
+        let family = totals(.family)
+        precondition(family.net == 152000 && family.incomplete)
+        precondition(totals(.personal).net == 189500 && !totals(.personal).incomplete)
+        precondition(totals(.all).net == family.net + totals(.personal).net)
+
+        let store = try DatabaseManager(testFile:FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString + ".sqlite"))
+        var goal = SavingsGoal(id:"goal_ci",name:"测试目标",targetCents:200000,currentCents:0,
+                               deadlineText:"",isDeleted:false,updatedAt:1)
+        try goal.addDeposit(2500,member:"test",name:"成员")
+        let legacy = try JSONDecoder().decode(SavingsGoal.self,from:JSONEncoder().encode(goal))
+        precondition(!legacy.followsNetAssets && legacy.progress(netAssets:family.net).saved == 2500)
+        try store.saveSavingsGoal(goal)
+        try store.setGoalTracking(id:goal.id,enabled:true)
+        do {
+            try store.contributeToSavingsGoal(id:goal.id,deltaCents:100)
+            preconditionFailure("Manual deposit accepted on linked goal")
+        } catch is LedgerError {}
+        let packet = try store.makeSanitizedFamilySyncPacket()
+        let wire = try JSONDecoder().decode(FamilySyncPacket.self,from:JSONEncoder().encode(packet))
+        guard let linked = wire.savingsGoals?.first(where:{ $0.id == goal.id }) else {
+            preconditionFailure("Missing savings goal")
+        }
+        let actual = linked.progress(netAssets:family.net)
+        precondition(linked.followsNetAssets && linked.currentCents == 2500 && actual.saved == family.net)
+        precondition(actual.remaining == 48000 && actual.fraction == 0.76)
+        precondition(linked.progress(netAssets:-500).fraction == 0 && linked.progress(netAssets:-500).remaining == 200500)
+        precondition(linked.progress(netAssets:250000).fraction == 1 && linked.progress(netAssets:250000).remaining == 0)
+        try store.setGoalTracking(id:goal.id,enabled:false)
+        _ = try store.applyFamilySyncPacket(wire)
+        let manual = try store.fetchSavingsGoals().first
+        precondition(manual?.followsNetAssets == false && manual?.progress(netAssets:family.net).saved == 2500)
+        precondition(manual?.depositsJSON == goal.depositsJSON)
+        try store.contributeToSavingsGoal(id:goal.id,deltaCents:100)
+        let saved = try store.fetchSavingsGoals().first
+        precondition(saved?.currentCents == 2600 && saved?.deposits.count == 2)
+        let second = SavingsGoal(id:"goal_ci_other",name:"另一目标",targetCents:30000,currentCents:500,
+                                 deadlineText:"",isDeleted:false,updatedAt:1)
+        try store.saveSavingsGoal(second)
+        try store.setGoalTracking(id:second.id,enabled:true)
+        let goals = try store.fetchSavingsGoals()
+        precondition(goals.first { $0.id == goal.id } == saved)
+        precondition(goals.first { $0.id == second.id }?.followsNetAssets == true)
+
+        // A newer deposit made with a stale manual setting does not switch modes.
+        var baseline = legacy
+        try baseline.setTracking(true,now:2)
+        try baseline.setTracking(false,now:3)
+        var auto = baseline, offline = baseline
+        try auto.setTracking(true,now:4)
+        try offline.addDeposit(600,member:"peer",name:"家人")
+        offline.updatedAt = 5
+        for var merged in [try auto.merging(offline),try offline.merging(auto)] {
+            precondition(merged.followsNetAssets && merged.progress(netAssets:family.net).saved == family.net)
+            try merged.setTracking(false,now:7)
+            precondition(merged.progress(netAssets:family.net).saved == 3100 && merged.deposits.count == 2)
+        }
+    }
+
     func verifyTransferPlansOnSimulator() {
         let today = Date()
         let c = Calendar.current
@@ -133,6 +209,7 @@ extension AppViewModel {
             precondition(accountSummaries.first { $0.id == id }?.currentBalanceCents == value)
         }
         do {
+            try verifyGoalTracking()
             let db = DatabaseManager.shared
             let packet = try db.makeSanitizedFamilySyncPacket()
             let data = try JSONEncoder().encode(packet)
@@ -187,6 +264,8 @@ extension AppViewModel {
             bad.isDeleted = true
             let tombstone = bad.forFamilySync(shared:[])
             precondition(tombstone?.fromFamilySync?.isDeleted == true)
+            let marker = FileManager.default.temporaryDirectory.appendingPathComponent("fc-goal-check")
+            try Data("completed".utf8).write(to:marker,options:.atomic)
         } catch { preconditionFailure("Recurring transfer verification failed") }
     }
 }

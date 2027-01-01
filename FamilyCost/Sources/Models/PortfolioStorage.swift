@@ -45,6 +45,25 @@ struct PortfolioRows {
     }
 }
 
+// Use the same CNY valuation for the header and each goal, regardless of
+// which ledger is currently visible or how the investment page is formatted.
+struct LedgerNetAssets {
+    let assets: Int
+    let debt: Int
+    let incomplete: Bool
+    var net: Int { assets - debt }
+
+    init(scope:ViewScope, accounts:[AccountBalanceSummary], privateData:Data,
+         goals:[SavingsGoal], book:PriceBook) {
+        let portfolio = PortfolioRows(scope:scope,privateData:privateData,goals:goals)
+        let investments = HoldingTotals(portfolio.items.map { $0.value(book) })
+        let active = accounts.filter { scope.includes($0.account.scope) && !$0.account.isDeleted }
+        assets = active.reduce(investments.included) { $0 + max(0,$1.currentBalanceCents) }
+        debt = active.reduce(0) { $0 + max(0,-$1.currentBalanceCents) }
+        incomplete = portfolio.incomplete || investments.missing
+    }
+}
+
 // Both existing stores keep their format. The local journal lets us finish the
 // UserDefaults write if the app is interrupted immediately after a SQLite commit.
 struct PendingHoldingMove: Codable {

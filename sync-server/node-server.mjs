@@ -30,6 +30,46 @@ function mergeByIdLWW(a = [], b = []) {
   return [...map.values()];
 }
 
+// Deposits and the choice of progress source can change independently while
+// offline. A whole-row winner must not erase either before clients see it.
+function mergeSavingsGoals(existing = [], incoming = []) {
+  const left = new Map(existing.map(goal => [goal.id, goal]));
+  const right = new Map(incoming.map(goal => [goal.id, goal]));
+  return mergeByIdLWW(existing, incoming).map(latest => {
+    const a = left.get(latest.id), b = right.get(latest.id);
+    if (!a || !b || a.is_deleted || b.is_deleted || !latest.id.startsWith("goal_")) return latest;
+    const modes = [a, b].filter(g => typeof g.tracks_net_assets === "boolean");
+    if (!modes.length) return latest;
+    const mode = modes.sort((x, y) => (y.tracking_updated_at ?? 0) - (x.tracking_updated_at ?? 0)
+      || Number(x.tracks_net_assets) - Number(y.tracks_net_assets))[0];
+    const result = { ...latest, tracks_net_assets: mode.tracks_net_assets,
+      tracking_updated_at: mode.tracking_updated_at };
+    let changed = mode.tracks_net_assets !== latest.tracks_net_assets ||
+      mode.tracking_updated_at !== latest.tracking_updated_at;
+    const other = latest === a ? b : a;
+    if (other.deposits_json && other.deposits_json !== latest.deposits_json) {
+      const deposits = JSON.parse(latest.deposits_json ?? "[]");
+      const priorCount = deposits.length;
+      const ids = new Set(deposits.map(d => d.id));
+      for (const d of JSON.parse(other.deposits_json)) {
+        if (ids.has(d.id)) continue;
+        if (!Number.isSafeInteger(d.cents) || d.cents <= 0 || !Number.isSafeInteger(result.current_cents + d.cents)) {
+          throw new Error("Invalid goal contribution");
+        }
+        ids.add(d.id);
+        deposits.push(d);
+        result.current_cents += d.cents;
+        changed = true;
+      }
+      if (deposits.length > priorCount) {
+        result.deposits_json = JSON.stringify(deposits.sort((x, y) => x.id.localeCompare(y.id)));
+      }
+    }
+    if (changed) result.updated_at = latest.updated_at + 1;
+    return result;
+  });
+}
+
 function sendJSON(res, status, obj) {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
@@ -522,7 +562,7 @@ const server = http.createServer((req, res) => {
               existing.familyBudgetUpdatedAt ?? 0
             ),
             recurringItems: mergeByIdLWW(existing.recurringItems || [], incoming.recurringItems || []),
-            savingsGoals: mergeByIdLWW(existing.savingsGoals || [], incoming.savingsGoals || []),
+            savingsGoals: mergeSavingsGoals(existing.savingsGoals || [], incoming.savingsGoals || []),
             sharedShortcutURL: incoming.sharedShortcutURL || existing.sharedShortcutURL || null
           }
         : incoming;

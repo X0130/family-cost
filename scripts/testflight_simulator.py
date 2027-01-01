@@ -88,19 +88,22 @@ def verify_plans(phone, db):
               (id,name,amount_cents,cycle,billing_day,category_id,owner_name,is_deleted,updated_at)
               VALUES (?,?,?,'monthly',1,'housing','ci',0,1)""", (key, key, cents))
         con.commit()
+    marker = Path(sim("get_app_container", phone, BUNDLE, "data")) / "tmp/fc-goal-check"
     for _ in range(2):
+        marker.unlink(missing_ok=True)
         pid = int(sim("launch", phone, BUNDLE, "-FCPreview", "plan-check").rsplit(":", 1)[-1])
         for _ in range(40):
             time.sleep(0.5)
+            os.kill(pid, 0)
             with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
                 rows = con.execute("""SELECT ledger_id, account_id, amount_cents FROM transactions
                   WHERE id GLOB 'scheduled_*' AND type='expense' ORDER BY account_id""").fetchall()
                 moves = con.execute("""SELECT ledger_id, account_id, target_account_id, amount_cents, fee_cents
                   FROM transactions WHERE id GLOB 'scheduled_*' AND type='transfer'
                   AND unresolved_transfer=0 AND duplicate_of IS NULL AND is_deleted=0 ORDER BY account_id""").fetchall()
-            if len(rows) >= 2 and len(moves) >= 2:
+            if len(rows) >= 2 and len(moves) >= 2 and marker.exists():
                 break
-        time.sleep(2)
+        require(marker.exists() and marker.read_bytes() == b"completed", "Goal and plan checks did not finish")
         os.kill(pid, 0)
         require(rows == [("ledger_personal_default", "ci-private", 12500),
                          ("ledger_family_default", "ci-shared", 50000)], "Incorrect plan posting or account")
@@ -108,6 +111,7 @@ def verify_plans(phone, db):
                           ("ledger_family_default", "ci-shared", "ci-shared-target", 10000, 0)],
                 "Incorrect direction, repeated posting or fee for a recurring transfer")
         sim("terminate", phone, BUNDLE)
+    print("GOAL_TRACKING_PASSED: multiple goals, ledger scope, progress, manual savings and offline merges")
     print("PLAN_TRANSFER_PASSED: balances, net cost, family packet, direction, manual and automatic posting")
     print("PLAN_DETAILS_PASSED: scheduled and linked originals, deletion, legacy packet recovery")
     print("PLAN_POSTING_PASSED: account balances, ledger isolation and repeat launches")

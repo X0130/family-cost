@@ -40,18 +40,16 @@ struct AccountsView: View {
         (portfolio.items.contains { $0.kind != .other } == true || showingMarkets)
     }
     @State private var showingMarkets = false
-    private var balances: some View {
-        let items = portfolio.items
-        let totals = HoldingTotals(items.map { $0.value(quotes.book) })
-        let warnings = portfolio.incomplete || totals.missing ? "部分持仓暂未计入净资产" : ""
-        return BalanceSummary(accounts:viewModel.visibleAccounts,hidden:hideAmounts,title:"净资产",
-                              investments:totals.included,quoteNote:warnings)
+    private func netAssets(_ scope:ViewScope) -> LedgerNetAssets {
+        LedgerNetAssets(scope:scope,accounts:viewModel.accountSummaries,privateData:data,
+                        goals:viewModel.savingsGoals,book:quotes.book)
     }
     @State private var showingAccount: Account?
     @State private var showAddGoal = false
     @State private var addingPlan:PlanPreset?
     @State private var pocketReview = false
     @State private var contributingGoal: SavingsGoal?
+    @State private var settingGoal: SavingsGoal?
     @State private var wide = false
     @Environment(\.dynamicTypeSize) private var dynamicType
 
@@ -60,7 +58,7 @@ struct AccountsView: View {
         let layout = columns ? AnyLayout(HStackLayout(spacing:22)) : AnyLayout(VStackLayout(alignment:.leading,spacing:10))
         return layout {
             HStack(alignment:.top) {
-                balances
+                BalanceSummary(totals:netAssets(viewModel.scope),hidden:hideAmounts)
                 Spacer(minLength:0)
                 Button { hideAmounts.toggle() } label: {
                     Image(systemName:hideAmounts ? "eye.slash" : "eye").foregroundStyle(.secondary)
@@ -126,9 +124,11 @@ struct AccountsView: View {
                 }
 
                 if !goals.isEmpty {
+                    let shared = goals.contains { !$0.isLocalGoal && $0.followsNetAssets } ? netAssets(.family) : nil
+                    let local = goals.contains { $0.isLocalGoal && $0.followsNetAssets } ? netAssets(.personal) : nil
                     Section(goalHeading) {
                         ForEach(goals) { goal in
-                            savingsRow(goal)
+                            savingsRow(goal,assets:goal.isLocalGoal ? local : shared)
                                 .contextMenu {
                                     Button(role:.destructive) {
                                         viewModel.deleteSavingsGoal(goal)
@@ -201,7 +201,12 @@ struct AccountsView: View {
                 else { AccountDetails(accountID:acc.id).navigationTransition(.zoom(sourceID:acc.id,in:cards)) }
             }
             .sheet(isPresented: $showAddGoal) {
-                AddSavingsGoalSheet()
+                AddSavingsGoalSheet(quotes:quotes)
+                    .presentationDetents([.medium,.large])
+                    .presentationDragIndicator(.visible)
+            }
+            .sheet(item:$settingGoal) { goal in
+                GoalAmountSettings(goal:goal,quotes:quotes)
                     .presentationDetents([.medium,.large])
                     .presentationDragIndicator(.visible)
             }
@@ -225,47 +230,61 @@ struct AccountsView: View {
         }
     }
 
-    private func savingsRow(_ goal:SavingsGoal) -> some View {
-        let saved = Text("已存 " + MoneyFormat.display(goal.currentCents,hidden:hideAmounts)).fontWeight(.medium)
+    private func savingsRow(_ goal:SavingsGoal,assets:LedgerNetAssets?) -> some View {
+        let progress = goal.progress(netAssets:assets?.net ?? 0)
+        let saved = Text("已存 " + MoneyFormat.display(progress.saved,hidden:hideAmounts)).fontWeight(.medium)
         let target = Text("目标 " + MoneyFormat.display(goal.targetCents,hidden:hideAmounts)).foregroundStyle(.secondary)
         return VStack(alignment:.leading,spacing:8) {
-            HStack {
+            HStack(spacing:8) {
                 VStack(alignment:.leading,spacing:3) {
                     Text(goal.name).font(.body.weight(.semibold))
                     let owner = viewModel.scope == .all ? (goal.isLocalGoal ? "我的" : "家庭") : ""
+                    let source = goal.followsNetAssets ? (goal.isLocalGoal ? "跟随个人净资产" : "跟随家庭净资产") : owner
                     let deadline = goal.deadlineText.isEmpty ? "" : "计划 " + goal.deadlineText
-                    if !owner.isEmpty || !deadline.isEmpty {
-                        Text([owner,deadline].filter { !$0.isEmpty }.joined(separator:" · "))
+                    if !source.isEmpty || !deadline.isEmpty {
+                        Text([source,deadline].filter { !$0.isEmpty }.joined(separator:" · "))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                Spacer()
-                Button { contributingGoal = goal } label: {
-                    Text("存一笔").font(.subheadline.weight(.medium)).frame(minHeight:44).contentShape(Rectangle())
-                }.buttonStyle(.borderless).accessibilityLabel("存入" + goal.name)
+                Spacer(minLength:0)
+                if !goal.followsNetAssets {
+                    Button { contributingGoal = goal } label: {
+                        Text("存一笔").font(.subheadline.weight(.medium)).frame(minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.borderless).accessibilityLabel("存入" + goal.name)
+                }
+                Button { settingGoal = goal } label: {
+                    Image(systemName:"gearshape").foregroundStyle(.secondary)
+                        .frame(width:44,height:44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel(goal.name + "，已存设置")
             }
             ViewThatFits(in:.horizontal) {
                 HStack { saved; Spacer(); target }
                 VStack(alignment:.leading,spacing:4) { saved; target }
             }.font(.subheadline.monospacedDigit())
             if !hideAmounts {
-                ProgressView(value:goal.progress).accessibilityLabel("存钱进度")
-                    .animation(reduced ? nil : .snappy,value:goal.progress)
+                ProgressView(value:progress.fraction).accessibilityLabel("存钱进度")
+                    .animation(reduced ? nil : .snappy,value:progress.fraction)
                 HStack {
-                    if goal.targetCents > goal.currentCents {
-                        Text("还差 " + MoneyFormat.yuan(fromCents:goal.targetCents-goal.currentCents))
+                    if progress.remaining > 0 {
+                        Text("还差 " + MoneyFormat.yuan(fromCents:progress.remaining))
                         Spacer()
-                        Text("\(Int(goal.progress * 100))%")
+                        Text("\(Int(progress.fraction * 100))%")
                     } else {
                         Label("目标达成",systemImage:"checkmark").foregroundStyle(.tint)
                     }
                 }.font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
             }
-            if !goal.isLocalGoal { DepositShares(goal:goal,hidden:hideAmounts) }
+            if goal.followsNetAssets {
+                if !hideAmounts && assets?.incomplete == true {
+                    Text("部分持仓暂未计入").font(.footnote).foregroundStyle(.secondary)
+                }
+            } else if !goal.isLocalGoal {
+                DepositShares(goal:goal,hidden:hideAmounts)
+            }
         }
         .padding(.vertical,5)
-        .sensoryFeedback(.success,trigger:goal.progress >= 1) { _,value in value }
-        .animation(reduced ? nil : .snappy,value:goal.progress >= 1)
+        .sensoryFeedback(.success,trigger:progress.fraction >= 1) { _,value in value }
+        .animation(reduced ? nil : .snappy,value:progress.fraction >= 1)
     }
 
     private func addAccountButton(shared: Bool) -> some View {
@@ -785,7 +804,83 @@ private struct AccountMatching: View {
     }
 }
 
+private struct GoalAmountSection: View {
+    @EnvironmentObject private var model:AppViewModel
+    @ObservedObject var quotes:WalletQuotes
+    @AppStorage("fc15_holdings") private var data = Data()
+    @AppStorage("fc_hide_amounts") private var hidden = false
+    let personal:Bool
+    let manual:Int?
+    @Binding var linked:Bool
+    var goalName:String? = nil
+
+    var body:some View {
+        let assets = LedgerNetAssets(scope:personal ? .personal : .family,accounts:model.accountSummaries,
+                                    privateData:data,goals:model.savingsGoals,book:quotes.book)
+        Section {
+            Toggle(personal ? "跟随个人净资产" : "跟随家庭净资产",isOn:$linked)
+            if linked {
+                LabeledContent("已存",value:MoneyFormat.display(assets.net,hidden:hidden)).monospacedDigit()
+                if let manual, manual > 0 {
+                    LabeledContent("关闭后恢复",value:MoneyFormat.display(manual,hidden:hidden))
+                        .foregroundStyle(.secondary).monospacedDigit()
+                }
+            } else if let manual {
+                LabeledContent("已存",value:MoneyFormat.display(manual,hidden:hidden)).monospacedDigit()
+            }
+        } header: {
+            if let goalName {
+                Text(goalName).textCase(nil).font(.headline).foregroundStyle(.primary)
+                    .fixedSize(horizontal:false,vertical:true)
+            }
+        } footer: {
+            VStack(alignment:.leading,spacing:4) {
+                Text(linked ? "已存金额随净资产增减，关闭后恢复手动存款。" : "开启后，已存金额将随账户余额、负债和理财市值一起变化。")
+                if !personal { Text("此设置与家人共享。") }
+                if linked && !hidden && assets.incomplete { Text("部分持仓暂未计入净资产。") }
+            }
+        }
+    }
+}
+
+private struct GoalAmountSettings: View {
+    @EnvironmentObject private var viewModel:AppViewModel
+    @Environment(\.dismiss) private var dismiss
+    let goal:SavingsGoal
+    let quotes:WalletQuotes
+    @State private var linked:Bool
+
+    init(goal:SavingsGoal,quotes:WalletQuotes) {
+        self.goal = goal
+        self.quotes = quotes
+        _linked = State(initialValue:goal.followsNetAssets)
+    }
+
+    var body:some View {
+        NavigationStack {
+            Form {
+                GoalAmountSection(quotes:quotes,personal:goal.isLocalGoal,manual:goal.currentCents,
+                                  linked:$linked,goalName:goal.name)
+            }
+            .navigationTitle("已存设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .ledgerAlert(viewModel)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("保存") {
+                        viewModel.setGoalTracking(goal,enabled:linked)
+                        if viewModel.problem == nil { dismiss() }
+                    }.disabled(linked == goal.followsNetAssets)
+                }
+            }
+        }
+    }
+}
+
 private struct AddSavingsGoalSheet: View {
+    let quotes:WalletQuotes
+    @State private var linked = false
     @EnvironmentObject private var viewModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
 
@@ -794,6 +889,9 @@ private struct AddSavingsGoalSheet: View {
     @State private var initialText = "0"
     @State private var deadlineText = ""
     @State private var personal = false
+    private var manualCents:Int? {
+        initialText.isEmpty ? 0 : MoneyFormat.parse(initialText.replacingOccurrences(of:",",with:"."))
+    }
     private var local: Bool { viewModel.scope == .personal || (viewModel.scope == .all && personal) }
 
     var body: some View {
@@ -804,8 +902,10 @@ private struct AddSavingsGoalSheet: View {
                 }
                 WalletField(title:"目标名称",text:$name,prompt:"必填",numeric:false)
                 WalletField(title:"目标金额（元）",text:$targetText)
-                WalletField(title:"已存金额（元）",text:$initialText)
+                if !linked { WalletField(title:"已存金额（元）",text:$initialText) }
                 WalletField(title:"计划完成时间",text:$deadlineText,prompt:"选填",numeric:false)
+                GoalAmountSection(quotes:quotes,personal:local,manual:linked ? manualCents : nil,linked:$linked)
+                    .disabled(!linked && manualCents == nil)
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(viewModel.scope == .all ? "新建存钱目标" : local ? "新建个人存钱目标" : "新建家庭存钱目标")
@@ -817,17 +917,16 @@ private struct AddSavingsGoalSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("创建") {
-                        guard let target = openingBalance(targetText), target > 0,
-                              let initial = initialText.isEmpty ? 0.0 : openingBalance(initialText),
-                              initial >= 0 else {
+                        guard let target = MoneyFormat.parse(targetText.replacingOccurrences(of:",",with:".")), target > 0,
+                              let initial = manualCents else {
                             viewModel.problem = "请输入正数目标和非负的已存金额，最多两位小数"
                             return
                         }
                         viewModel.addSavingsGoal(
                             name: name,
-                            targetYuan: target,
-                            initialYuan: initial,
-                            deadlineText: deadlineText, personal: local
+                            targetCents: target,
+                            initialCents: initial,
+                            deadlineText: deadlineText, personal: local, followsNetAssets: linked
                         )
                         guard viewModel.problem == nil else { return }
                         dismiss()

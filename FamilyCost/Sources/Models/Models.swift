@@ -506,6 +506,9 @@ struct SavingsGoal: Codable, FetchableRecord, PersistableRecord, Identifiable, H
     var currentCents: Int
     var deadlineText: String
     var depositsJSON: String? = nil
+    // Nil is a legacy manual goal. Only the choice is synced, never a computed balance.
+    var tracksNetAssets: Bool? = nil
+    var trackingUpdatedAt: Int64? = nil
     var isDeleted: Bool
     var updatedAt: Int64
 
@@ -515,13 +518,38 @@ struct SavingsGoal: Codable, FetchableRecord, PersistableRecord, Identifiable, H
         case currentCents = "current_cents"
         case deadlineText = "deadline_text"
         case depositsJSON = "deposits_json"
+        case tracksNetAssets = "tracks_net_assets"
+        case trackingUpdatedAt = "tracking_updated_at"
         case isDeleted = "is_deleted"
         case updatedAt = "updated_at"
     }
 
-    var progress: Double {
-        guard targetCents > 0 else { return 0 }
-        return min(Double(currentCents) / Double(targetCents), 1.0)
+    var followsNetAssets: Bool {
+        tracksNetAssets == true && !isPosition && !id.hasPrefix("wish_")
+    }
+
+    struct Progress {
+        let saved: Int
+        let remaining: Int
+        let fraction: Double
+    }
+
+    func progress(netAssets: Int) -> Progress {
+        let saved = followsNetAssets ? netAssets : currentCents
+        let gap = targetCents.subtractingReportingOverflow(saved)
+        let fraction = targetCents > 0 ? Double(saved) / Double(targetCents) : 0
+        return Progress(saved:saved, remaining:gap.overflow ? Int.max : max(0,gap.partialValue),
+                        fraction:min(1,max(0,fraction)))
+    }
+
+    mutating func setTracking(_ enabled: Bool, now:Int64) throws {
+        guard !isDeleted, !isPosition, !id.hasPrefix("wish_"), updatedAt < Int64.max else {
+            throw LedgerError("存钱目标已变更，请重新打开")
+        }
+        guard followsNetAssets != enabled else { return }
+        tracksNetAssets = enabled
+        updatedAt = max(now,updatedAt + 1)
+        trackingUpdatedAt = updatedAt
     }
 }
 
@@ -661,6 +689,18 @@ extension SavingsGoal {
     func merging(_ other: SavingsGoal) throws -> SavingsGoal {
         var latest = updatedAt >= other.updatedAt ? self : other
         guard !latest.isDeleted, !latest.isPosition else { return latest }
+        // An offline deposit advances the goal revision, not the tracking preference.
+        // For simultaneous settings, prefer manual mode on both devices.
+        let preference = [self,other].filter { $0.tracksNetAssets != nil }.max {
+            ($0.trackingUpdatedAt ?? 0, $0.followsNetAssets ? 0 : 1) <
+            ($1.trackingUpdatedAt ?? 0, $1.followsNetAssets ? 0 : 1)
+        }
+        if let preference, latest.trackingUpdatedAt != preference.trackingUpdatedAt ||
+            latest.tracksNetAssets != preference.tracksNetAssets {
+            latest.tracksNetAssets = preference.tracksNetAssets
+            latest.trackingUpdatedAt = preference.trackingUpdatedAt
+            if latest.updatedAt < Int64.max { latest.updatedAt += 1 }
+        }
         let entries = Dictionary((deposits + other.deposits).map { ($0.id,$0) }, uniquingKeysWith: { a,_ in a })
         guard !entries.isEmpty else { return latest }
         if entries.count > latest.deposits.count {
@@ -668,7 +708,7 @@ extension SavingsGoal {
                                max(0, other.currentCents - other.deposits.reduce(0) { $0 + $1.cents }))
             latest.currentCents = max(latest.currentCents, baseline + entries.values.reduce(0) { $0 + $1.cents })
             try latest.storeDeposits(Array(entries.values))
-            latest.updatedAt += 1
+            if latest.updatedAt < Int64.max { latest.updatedAt += 1 }
         }
         return latest
     }

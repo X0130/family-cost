@@ -461,6 +461,10 @@ final class DatabaseManager {
         migrator.registerMigration("v13_family_capture_links") { db in
             _ = try Self.normalizeCaptureLinks(db)
         }
+        migrator.registerMigration("v14_goal_net_assets") { db in
+            try db.execute(sql:"ALTER TABLE savings_goals ADD COLUMN tracks_net_assets INTEGER")
+            try db.execute(sql:"ALTER TABLE savings_goals ADD COLUMN tracking_updated_at INTEGER")
+        }
         return migrator
     }
 
@@ -1747,11 +1751,24 @@ final class DatabaseManager {
         }
     }
 
+    func setGoalTracking(id:String, enabled:Bool) throws {
+        try dbPool.write { db in
+            guard var goal = try SavingsGoal.fetchOne(db,key:id), !goal.isLocalGoal else {
+                throw LedgerError("存钱目标已变更，请重新打开")
+            }
+            try goal.setTracking(enabled,now:Int64(Date().timeIntervalSince1970))
+            try goal.update(db)
+        }
+    }
+
     func contributeToSavingsGoal(id: String, deltaCents: Int) throws {
         let now = Int64(Date().timeIntervalSince1970)
         try dbPool.write { db in
-            guard var goal = try SavingsGoal.fetchOne(db, key: id) else { return }
-            guard deltaCents > 0, !goal.isDeleted, !goal.isPosition else { throw LedgerError("目标已失效或金额无效") }
+            guard var goal = try SavingsGoal.fetchOne(db, key: id), !goal.isDeleted, !goal.isPosition,
+                  deltaCents > 0, goal.currentCents <= Int.max - deltaCents, goal.updatedAt < Int64.max else {
+                throw LedgerError("目标已失效或金额无效")
+            }
+            guard !goal.followsNetAssets else { throw LedgerError("已存金额已跟随家庭净资产，无需手动存入") }
             try goal.addDeposit(deltaCents, member: currentMemberId, name: currentMemberName)
             goal.updatedAt = max(now, goal.updatedAt + 1)
             try goal.update(db)
@@ -1761,9 +1778,9 @@ final class DatabaseManager {
     func softDeleteSavingsGoal(id: String) throws {
         let now = Int64(Date().timeIntervalSince1970)
         try dbPool.write { db in
-            guard var goal = try SavingsGoal.fetchOne(db, key: id) else { return }
+            guard var goal = try SavingsGoal.fetchOne(db, key: id), goal.updatedAt < Int64.max else { return }
             goal.isDeleted = true
-            goal.updatedAt = now
+            goal.updatedAt = max(now,goal.updatedAt + 1)
             try goal.update(db)
         }
     }

@@ -34,31 +34,28 @@ extension Account {
 }
 
 struct BalanceSummary: View {
-    let accounts: [AccountBalanceSummary]
+    let totals: LedgerNetAssets
     let hidden: Bool
-    let title: String
-    let investments: Int
-    let quoteNote: String
     private func amount(_ value: Int) -> String { MoneyFormat.display(value, hidden: hidden) }
 
     var body: some View {
-        let assets = accounts.reduce(investments) { $0 + max(0,$1.currentBalanceCents) }
-        let debt = accounts.reduce(0) { $0 + max(0,-$1.currentBalanceCents) }
+        let assets = totals.assets
+        let debt = totals.debt
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.subheadline).foregroundStyle(.secondary)
-            PeekMoney(cents:assets - debt,hidden:hidden)
+            Text("净资产").font(.subheadline).foregroundStyle(.secondary)
+            PeekMoney(cents:totals.net,hidden:hidden)
                 .foregroundStyle(hidden || assets == debt ? Color.primary : assets > debt ? LedgerPalette.pine : LedgerPalette.outflow)
                 .font(.system(.largeTitle,design:.rounded,weight:.bold).monospacedDigit())
                 .lineLimit(1).minimumScaleFactor(0.55)
-                .contentTransition(.numericText()).animation(.snappy,value:assets - debt)
+                .contentTransition(.numericText()).animation(.snappy,value:totals.net)
             if !hidden && debt > 0 {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 18) { Text("资产 " + amount(assets)); Text("负债 " + amount(debt)) }
                     VStack(alignment: .leading) { Text("资产 " + amount(assets)); Text("负债 " + amount(debt)) }
                 }.font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
             }
-            if !hidden && !quoteNote.isEmpty {
-                Label(quoteNote,systemImage:"exclamationmark.circle").font(.caption).foregroundStyle(.secondary)
+            if !hidden && totals.incomplete {
+                Label("部分持仓暂未计入净资产",systemImage:"exclamationmark.circle").font(.caption).foregroundStyle(.secondary)
             }
         }.padding(.vertical, 6)
     }

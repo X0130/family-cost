@@ -754,17 +754,20 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func addSavingsGoal(name: String, targetYuan: Double, initialYuan: Double, deadlineText: String, personal: Bool = false) {
-        guard let targetCents = cents(targetYuan), let initial = cents(initialYuan) else { return }
-        guard targetCents > 0 else { problem = "请检查金额"; return }
+    func addSavingsGoal(name: String, targetCents: Int, initialCents initial: Int, deadlineText: String,
+                        personal: Bool = false, followsNetAssets: Bool = false) {
+        guard targetCents > 0, initial >= 0 else { problem = "请检查金额"; return }
+        let now = Int64(Date().timeIntervalSince1970)
         let goal = SavingsGoal(
             id: (personal ? "local_goal_" : "goal_") + UUID().uuidString,
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             targetCents: targetCents,
-            currentCents: max(0, initial),
+            currentCents: initial,
             deadlineText: deadlineText.trimmingCharacters(in: .whitespacesAndNewlines),
+            tracksNetAssets: followsNetAssets ? true : nil,
+            trackingUpdatedAt: followsNetAssets ? now : nil,
             isDeleted: false,
-            updatedAt: Int64(Date().timeIntervalSince1970)
+            updatedAt: now
         )
         if personal { updatePrivateGoals { $0.insert(goal,at:0) }; return }
         var attributed = goal
@@ -777,6 +780,21 @@ final class AppViewModel: ObservableObject {
         reload()
     }
 
+    func setGoalTracking(_ goal:SavingsGoal, enabled:Bool) {
+        if goal.isLocalGoal {
+            updatePrivateGoals { rows in
+                guard let i = rows.firstIndex(where:{ $0.id == goal.id }) else {
+                    throw LedgerError("存钱目标已变更，请重新打开")
+                }
+                try rows[i].setTracking(enabled,now:Int64(Date().timeIntervalSince1970))
+            }
+            return
+        }
+        guard write({ try DatabaseManager.shared.setGoalTracking(id:goal.id,enabled:enabled) }) else { return }
+        triggerRemoteSync(reason:"更新家庭存钱目标")
+        reload()
+    }
+
     func contributeToSavingsGoal(_ goal: SavingsGoal, amountYuan: Double) {
         guard let cents = cents(amountYuan) else { return }
         guard cents != 0 else { problem = "请检查金额"; return }
@@ -784,6 +802,7 @@ final class AppViewModel: ObservableObject {
             updatePrivateGoals { rows in
                 guard let i = rows.firstIndex(where:{ $0.id == goal.id }), cents > 0,
                       rows[i].currentCents <= Int.max - cents else { throw LedgerError("目标或金额无效") }
+                guard !rows[i].followsNetAssets else { throw LedgerError("已存金额已跟随个人净资产，无需手动存入") }
                 rows[i].currentCents += cents
             }
             return
