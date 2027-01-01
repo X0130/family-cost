@@ -11,6 +11,7 @@ private struct ScannedEntry: Identifiable {
     var kind: TransactionType
     var category: String
     var date: Date
+    var inferredDay:Bool
     var source: String
     var target: String
     var selected: Bool
@@ -36,12 +37,16 @@ private struct ScannedEntry: Identifiable {
         userSelection = value
         selected = value
     }
-    mutating func rematch(_ accounts:[Account]) {
-        if (kind == .expense || kind == .refund), (!method.contains(Account.pocketKeyword) || !payerLabel.isEmpty),
-           let daily = BillResolver.dailyAccount(in:accounts) {
-            source = daily.id
+    var onlyTotals = false
+    var waitingForAccount:Bool { kind != .transfer && source.isEmpty && !onlyTotals }
+
+    mutating func rematch(_ accounts:[Account],family:Bool) {
+        onlyTotals = false
+        if kind == .transfer {
+            source = fromMethod ? Self.account(method,accounts) : ""
         } else {
-            source = kind != .transfer || fromMethod ? Self.account(method,accounts) : ""
+            source = BillResolver.screenshotAccount(type:kind,method:method,family:family,
+                member:!payerLabel.isEmpty,accounts:accounts)?.id ?? ""
         }
         target = kind == .transfer && pocketTransfer ? Self.account(merchant,accounts) : ""
     }
@@ -50,7 +55,7 @@ private struct ScannedEntry: Identifiable {
     var categoryType: TransactionType { kind == .refund ? .expense : kind }
     var needsAccounts: Bool { kind == .transfer && (source.isEmpty || target.isEmpty || source == target) }
 
-    init(_ item:CaptureParser.Payment, accounts:[Account], day:Date) {
+    init(_ item:CaptureParser.Payment, accounts:[Account], day:Date, family:Bool) {
         let bill = item.bill
         merchant = bill.merchant
         payerLabel = bill.payerLabel
@@ -58,6 +63,7 @@ private struct ScannedEntry: Identifiable {
         priorTransfer = bill.priorTransfer
         method = bill.paymentMethod
         channel = bill.channel.rawValue
+        inferredDay = bill.created == nil && !bill.ambiguousPaymentTime
         verifyDate = bill.ambiguousPaymentTime
         verifyRefund = bill.ambiguousRefundAmount
         amount = bill.ambiguousRefundAmount ? "" : String(format:"%.2f", Double(bill.amountCents)/100)
@@ -72,7 +78,7 @@ private struct ScannedEntry: Identifiable {
         // Transfers never count as consumption and must be explicitly selected.
         selected = bill.type != .transfer && !bill.ambiguousPaymentTime && !bill.ambiguousRefundAmount
         expanded = needsVerification
-        rematch(accounts)
+        rematch(accounts,family:family)
     }
 
     static func account(_ method:String, _ accounts:[Account]) -> String {
@@ -104,15 +110,43 @@ private struct ScannedEntry: Identifiable {
         let now = Int64(date.timeIntervalSince1970)
         let account = accounts.first { $0.id == source }
         guard source.isEmpty || account != nil else { throw LedgerError("付款账户已变更") }
-        return TransactionRecord(id:id.uuidString, ledgerId:family ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID,
+        var record = TransactionRecord(id:id.uuidString, ledgerId:family ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID,
             accountId:account?.id,targetAccountId:kind == .transfer ? target : nil,type:kind,amountCents:cents,
             categoryId:category,merchant:name,note:payerLabel.isEmpty ? "" : name,occurredAt:now,paidByMemberId:payer,
-            paidByName:members[payer] ?? db.currentMemberName,paymentLabel:account?.name ?? "截图记账",
+            paidByName:members[payer] ?? db.currentMemberName,paymentLabel:account?.name ?? (waitingForAccount ? "未关联账户" : "只记收支"),
             fingerprint:kind == .expense && !orderKey.isEmpty ? orderKey : "capture:" + id.uuidString,
             isDeleted:false,movedOutOfFamilyAt:nil,eventTag:"",partnerAckBy:"",partnerComment:"",
-            needsReview:false,updatedAt:Int64(Date().timeIntervalSince1970))
+            needsReview:waitingForAccount,updatedAt:Int64(Date().timeIntervalSince1970))
+        record.unresolvedTransfer = waitingForAccount
+        return record
     }
 }
+
+#if targetEnvironment(simulator) && FAMILY_TESTFLIGHT
+@MainActor
+func verifyScreenshotAssignment(_ store:DatabaseManager, account:Account) throws {
+    let input = CaptureParser.Payment(bill:ParsedBill(channel:.alipay,type:.expense,amountCents:1800,
+        merchant:"测试打车",paymentMethod:"",confidence:1),clock:nil)
+    let day = Date().addingTimeInterval(-3600)
+    var waiting = ScannedEntry(input,accounts:[],day:day,family:true)
+    var totals = ScannedEntry(input,accounts:[],day:day.addingTimeInterval(-3600),family:true)
+    waiting.category = "transport"
+    totals.category = "transport"
+    totals.onlyTotals = true
+    let pending = try waiting.record(family:true,accounts:[],members:[:])
+    let stats = try totals.record(family:true,accounts:[],members:[:])
+    precondition(pending.requiresAccount && pending.needsReview && !pending.includedInReceipt)
+    precondition(stats.includedInReceipt && stats.accountId == nil && !stats.needsReview)
+    _ = try store.insertReviewedCapture([pending,stats],choices:[:])
+    let visible = try store.fetchTransactions(scope:.family)
+    let prior = try store.fetchAccountBalanceSummaries().first { $0.id == account.id }
+    precondition(visible.map(\.id) == [stats.id] && prior?.currentBalanceCents == account.initialBalanceCents)
+    _ = try store.confirmTransactionReview(id:pending.id,source:account.id,expected:pending)
+    let count = try store.fetchTransactions(scope:.family).count
+    let after = try store.fetchAccountBalanceSummaries().first { $0.id == account.id }
+    precondition(count == 2 && after?.currentBalanceCents == account.initialBalanceCents - 1800)
+}
+#endif
 
 // Used by both screenshot entry and Pocket reconciliation. A matched order
 // never goes through the new-entry flow, even if its payer needs correction.
@@ -270,7 +304,7 @@ struct ScreenshotReview: View {
                     }.pickerStyle(.segmented)
                     .onChange(of:family) { _, _ in
                         let options = accounts
-                        for i in entries.indices { entries[i].rematch(options) }
+                        for i in entries.indices { entries[i].rematch(options,family:family) }
                         error = ""
                         answer = "已按新账本重新匹配账户。"
                         excludeDuplicates()
@@ -325,22 +359,29 @@ struct ScreenshotReview: View {
             Text("仅预填固定支出计划，不记为已还款。未还本金不计入支出。")
         }
     }
+    private func applyDay(_ date:Date) {
+        day = date
+        let c = Calendar.current
+        var changed = 0
+        for i in entries.indices where entries[i].inferredDay && !entries[i].sameOrder {
+            let old = entries[i].date
+            let time = c.dateComponents([.hour,.minute,.second],from:old)
+            if let next = c.date(bySettingHour:time.hour ?? 0,minute:time.minute ?? 0,second:time.second ?? 0,of:date) {
+                entries[i].date = next
+                changed += 1
+            }
+        }
+        answer = changed == 0 ? "日期已确定，可展开单笔修改。" : "已为 \(changed) 笔未标日期的交易补上日期。"
+        excludeDuplicates()
+        error = ""
+    }
+
     @ViewBuilder private var paymentCards: some View {
-        Section {
-            DatePicker("账单日期",selection:$day,in:...Date(),displayedComponents:.date)
-                .onChange(of:day) { _, date in
-                    for i in entries.indices {
-                        let c = Calendar.current
-                        let old = entries[i].date
-                        entries[i].date = c.date(bySettingHour:c.component(.hour,from:old),minute:c.component(.minute,from:old),second:0,of:date) ?? old
-                    }
-                    answer = "已更新所有交易日期。"
-                    excludeDuplicates()
-                    error = ""
-                }
-        } footer: {
-            if skipped == 0 && entries.count > 1 { Text("日期应用于整张截图，点开单笔可另改。") }
-            if skipped > 0 { Text("跳过 \(skipped) 条失败或信息不完整的消息。") }
+        if entries.contains(where:{ $0.inferredDay && !$0.sameOrder }) {
+            Section {
+                DatePicker("未标日期的交易按",selection:Binding(get:{ day },set:applyDay),
+                           in:...Date(),displayedComponents:.date)
+            }
         }
         Section {
             ForEach($entries) { $row in
@@ -350,9 +391,10 @@ struct ScreenshotReview: View {
         } header: {
             Text("识别到 \(entries.count) 笔 · 选中支出 " + MoneyFormat.yuan(fromCents:cost))
         } footer: {
+            if skipped > 0 { Text("跳过 \(skipped) 条失败或信息不完整的消息。") }
             if entries.contains(where:{$0.kind == .transfer}) { Text("转账默认不选，选中后需核对转出和转入账户。") }
-            if selection.contains(where:{ $0.source.isEmpty && $0.kind != .transfer }) {
-                Text("未关联账户的账单只计收支，不调整账户余额。")
+            if selection.contains(where:\.waitingForAccount) {
+                Text("缺少账户的交易会放入「待核对」，暂不计入收支和余额。")
             }
         }
         if RemoteAIClassifier.isEnabled && selection.contains(where:{$0.kind == .expense && !$0.manualCategory}) {
@@ -383,8 +425,8 @@ struct ScreenshotReview: View {
                                 .fixedSize(horizontal:true,vertical:false)
                         }
                         let label = row.kind == .expense ? BillCategory.find(row.category).name : row.kind.displayName
-                        let account = accounts.first(where:{$0.id == row.source})?.name ?? (row.method.isEmpty ? "未关联" : row.method + "（未关联）")
-                        Text(row.date.formatted(date:Calendar.current.isDate(row.date,inSameDayAs:day) ? .omitted : .abbreviated,time:.shortened) + " · " + label + " · " + account)
+                        let account = accounts.first(where:{$0.id == row.source})?.name ?? (row.onlyTotals ? "只记收支" : "待选账户")
+                        Text(row.date.formatted(date:row.inferredDay ? .omitted : .abbreviated,time:.shortened) + " · " + label + " · " + account)
                             .font(.footnote).foregroundStyle(.secondary)
                     }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityHint("展开修改这笔账单")
@@ -415,12 +457,16 @@ struct ScreenshotReview: View {
                 Divider()
                 TextField("商户",text:binding.merchant)
                 LabeledContent(row.verifyRefund ? "实际退款" : "金额") { TextField("0.00",text:binding.amount).multilineTextAlignment(.trailing).keyboardType(.decimalPad) }
-                DatePicker("时间",selection:binding.date,displayedComponents:[.date,.hourAndMinute])
+                DatePicker("时间",selection:Binding(get:{ binding.wrappedValue.date },set:{ value in
+                    binding.wrappedValue.date = value
+                    binding.wrappedValue.inferredDay = false
+                }),displayedComponents:[.date,.hourAndMinute])
                     .onChange(of:row.date) { _,_ in excludeDuplicates() }
                     .onChange(of:row.amount) { _,_ in queueCheck() }
                     .onChange(of:row.merchant) { _,_ in queueCheck() }
                 if row.needsVerification {
                     Button("确认金额和时间") {
+                        binding.wrappedValue.inferredDay = false
                         binding.wrappedValue.verifyDate = false
                         binding.wrappedValue.verifyRefund = false
                         excludeDuplicates()
@@ -432,7 +478,7 @@ struct ScreenshotReview: View {
                     }.pickerStyle(.segmented).onChange(of:row.kind) { _, kind in
                         binding.wrappedValue.category = ScannedEntry.suggested(kind,row.merchant)
                         binding.wrappedValue.manualCategory = false
-                        binding.wrappedValue.target = ""
+                        binding.wrappedValue.rematch(accounts,family:family)
                         if kind == .transfer { binding.wrappedValue.choose(false) }
                         excludeDuplicates()
                     }
@@ -444,7 +490,20 @@ struct ScreenshotReview: View {
                     }
                 }
                 if !row.method.isEmpty && row.payerLabel.isEmpty { Text("图中付款方式 · " + row.method).font(.footnote).foregroundStyle(.secondary) }
-                accountPicker(row.kind == .transfer ? "转出" : "账户",binding.source)
+                if row.kind == .transfer {
+                    accountPicker("转出",binding.source)
+                } else {
+                    Picker("入账账户",selection:Binding<String>(
+                        get:{ row.onlyTotals ? "totals-only" : row.source },
+                        set:{ id in
+                            binding.wrappedValue.onlyTotals = id == "totals-only"
+                            binding.wrappedValue.source = id == "totals-only" ? "" : id
+                        })) {
+                        Text("稍后核对").tag("")
+                        ForEach(accounts) { account in Text(account.name).tag(account.id) }
+                        Text("只记收支，不改余额").tag("totals-only")
+                    }
+                }
                 if row.kind == .transfer {
                     accountPicker("转入",binding.target)
                     if row.needsAccounts { Text("请选择两个不同账户。").font(.footnote).foregroundStyle(.orange) }
@@ -482,6 +541,14 @@ struct ScreenshotReview: View {
             }.labelsHidden().pickerStyle(.menu)
         }
     }
+    private var confirmationLabel:String {
+        if loan != nil { return "核对\(scopeName)还款计划" }
+        let pending = selection.filter(\.waitingForAccount).count
+        if pending == 0 { return "记入\(scopeName)账本 · \(selection.count) 笔" }
+        if pending == selection.count { return "放入待核对 · \(pending) 笔" }
+        return "记入 \(selection.count-pending) 笔 · 待核对 \(pending) 笔"
+    }
+
     private var footer: some View {
         VStack(alignment:.leading,spacing:8) {
             if !error.isEmpty { Text(error).font(.footnote).foregroundStyle(.red) }
@@ -503,7 +570,7 @@ struct ScreenshotReview: View {
                     Button {
                         if loan != nil { plan = true } else { commit() }
                     } label: {
-                        Text(loan == nil ? "记入\(scopeName)账本 · \(selection.count) 笔" : "核对\(scopeName)还款计划")
+                        Text(confirmationLabel)
                             .frame(maxWidth:.infinity,minHeight:38)
                     }.buttonStyle(.borderedProminent).disabled(written || asking || (loan == nil && invalid))
                 }
@@ -546,11 +613,11 @@ struct ScreenshotReview: View {
                     family = true
                     payers = try DatabaseManager.shared.receiptMembers()
                 }
-                let date = items.first?.bill.created ?? Date()
+                let date = Date()
                 day = date
                 skipped = missing
                 entries = items.map { item in
-                    var row = ScannedEntry(item,accounts:accounts,day:date)
+                    var row = ScannedEntry(item,accounts:accounts,day:date,family:family)
                     if maskNames { row.expanded = false }
                     if !row.payerLabel.isEmpty {
                         row.payerID = DatabaseManager.shared.receiptPayer(row.payerLabel,members:payers) ?? ""
@@ -690,7 +757,7 @@ struct ScreenshotReview: View {
             return
         }
         if ["昨天","都是昨天","全部改成昨天","今天","都是今天","全部改成今天"].contains(text) {
-            day = Calendar.current.date(byAdding:.day,value:text.contains("昨天") ? -1 : 0,to:Date()) ?? Date()
+            applyDay(Calendar.current.date(byAdding:.day,value:text.contains("昨天") ? -1 : 0,to:Date()) ?? Date())
             return
         }
         let askingAmount = ["多少","几元","金额","多钱"].contains { text.contains($0) }

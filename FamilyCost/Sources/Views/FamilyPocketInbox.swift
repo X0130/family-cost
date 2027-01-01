@@ -43,6 +43,21 @@ private struct PocketSelection:Identifiable {
     let rows:[PocketNotice]
 }
 
+struct PocketUndoBanner:View {
+    @EnvironmentObject private var model:AppViewModel
+    var body:some View {
+        HStack {
+            Text("已忽略 \(model.stagedIgnores.count) 条通知")
+                .accessibilityAddTraits(.updatesFrequently)
+            Spacer(minLength:8)
+            Button("撤销") { model.undoPocketIgnore() }
+                .fontWeight(.semibold).frame(minWidth:52,minHeight:44)
+                .accessibilityLabel("撤销忽略小荷包通知")
+        }.font(.subheadline).padding(.horizontal)
+            .background(.regularMaterial,in:RoundedRectangle(cornerRadius:20))
+    }
+}
+
 struct PocketInboxList:View {
     @EnvironmentObject private var model:AppViewModel
     let notices:[PocketNotice]
@@ -55,7 +70,7 @@ struct PocketInboxList:View {
     @State private var inspecting:PocketGroup?
     @State private var split = Set<String>()
     @State private var ignoring:PocketNotice?
-    @State private var stagedIgnore:PocketSelection?
+
     @State private var batch:PocketSelection?
     @State private var confirmed:[TransactionRecord] = []
     @State private var receipt = false
@@ -63,36 +78,16 @@ struct PocketInboxList:View {
     @ScaledMetric private var mark:CGFloat = 22
 
     private var visible:[PocketNotice] {
-        let excluded = Set((stagedIgnore?.rows ?? []).map(\.id))
+        let excluded = Set(model.stagedIgnores.map(\.id))
         return notices.filter { !excluded.contains($0.id) && filter.includes($0) }
     }
     private func isSplit(_ group:PocketGroup) -> Bool {
         group.combined && group.all.contains { split.contains($0.id) }
     }
 
-    // Delay the irreversible shared close, so Undo never resurrects a notice
-    // that another family member already posted while the banner was visible.
     private func stageIgnore(_ rows:[PocketNotice]) {
-        var pending = stagedIgnore?.rows ?? []
-        let staged = Set(pending.map(\.id))
-        pending.append(contentsOf:rows.filter { !staged.contains($0.id) })
         selected.subtract(rows.map(\.id))
-        stagedIgnore = PocketSelection(rows:pending)
-    }
-    private func finishIgnore(_ pending:PocketSelection) {
-        guard pending.id == stagedIgnore?.id else { return }
-        stagedIgnore = nil
-        do {
-            try DatabaseManager.shared.ignorePocketNotices(pending.rows)
-            NotificationCenter.default.post(name:.pocketInboxChanged,object:nil)
-            model.triggerRemoteSync(reason:"小荷包通知已忽略")
-        } catch { issue = error.localizedDescription }
-        refresh()
-    }
-    private func undoIgnore(_ pending:PocketSelection) {
-        guard pending.id == stagedIgnore?.id else { return }
-        stagedIgnore = nil
-        refresh()
+        model.stagePocketIgnore(rows)
     }
     private var posted:Int { confirmed.filter(\.includedInReceipt).count }
     private func refreshReceipt() {
@@ -121,7 +116,7 @@ struct PocketInboxList:View {
                 }
             }
             if rows.isEmpty {
-                if stagedIgnore != nil {
+                if model.showsPocketUndo {
                     EmptyView()
                 } else if notices.isEmpty {
                     ContentUnavailableView {
@@ -161,14 +156,7 @@ struct PocketInboxList:View {
         .refreshable { await model.refreshFromCloud(); refresh() }
         .safeAreaInset(edge:.bottom) {
             VStack(spacing:0) {
-                if let pending = stagedIgnore {
-                    HStack {
-                        Text("已忽略 \(pending.rows.count) 条通知").font(.subheadline)
-                            .accessibilityAddTraits(.updatesFrequently)
-                        Spacer()
-                        Button("撤销") { undoIgnore(pending) }.frame(minWidth:52,minHeight:44)
-                    }.padding(.horizontal).background(.bar)
-                }
+                if model.showsPocketUndo { PocketUndoBanner().padding(.horizontal) }
                 if !chosen.isEmpty {
                     Button {
                         if accounts.isEmpty { settingsOpen = true }
@@ -181,12 +169,7 @@ struct PocketInboxList:View {
                 }
             }
         }
-        .task(id:stagedIgnore?.id) {
-            guard let pending = stagedIgnore else { return }
-            do { try await Task.sleep(for:.seconds(6)) } catch { return }
-            finishIgnore(pending)
-        }
-        .onDisappear { if let pending = stagedIgnore { finishIgnore(pending) } }
+
         .onChange(of:filter) { _,_ in selected.removeAll() }
         .onChange(of:ids) { _,latest in selected.formIntersection(latest) }
         .sheet(item:$inspecting,onDismiss:refresh) { group in

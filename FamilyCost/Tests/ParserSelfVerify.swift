@@ -229,6 +229,24 @@ struct ParserSelfVerify {
               payments[1].bill.paymentMethod.contains("测试卡"), payments[0].clock == "11:25",
               payments.map({$0.bill.amountCents}) == [200,3590,100], payments[2].bill.type == .transfer,
               payments[2].bill.paymentMethod == "余额宝" else { fatalError("payment feed grouping") }
+        let reference = ISO8601DateFormatter().date(from:"2025-01-01T09:30:00Z")!
+        let datedFeed = capture(["支付消息","今天","便利店","09:01","付款成功","¥10.00",
+            "昨天","小吃店","23:59","付款成功","¥12.00","早餐店","08:10","付款成功","¥4.00",
+            "茶饮店12月30日15:05","付款成功","¥8.00","书店2024-12-2912:30","付款成功","¥36.00"])
+        guard case let .payments(dated,0) = CaptureParser.parse(datedFeed,now:reference) else {
+            fatalError("multi-day feed recognition")
+        }
+        let expectedTimes = ["2025-01-01T01:01:00Z","2024-12-31T15:59:00Z","2024-12-31T00:10:00Z",
+                             "2024-12-30T07:05:00Z","2024-12-29T04:30:00Z"]
+        precondition(dated.map { $0.bill.created } == expectedTimes.map { ISO8601DateFormatter().date(from:$0) })
+        precondition(dated.map { $0.bill.merchant } == ["便利店","小吃店","早餐店","茶饮店","书店"])
+        precondition(payments.allSatisfy { $0.bill.created == nil })
+        let invalidDates = capture(["支付消息","店铺甲","2024-02-3014:10","付款成功","¥9.00",
+                                    "店铺乙","今天22:01","付款成功","¥8.00"])
+        guard case let .payments(dubious,0) = CaptureParser.parse(invalidDates,now:reference),
+              dubious.count == 2, dubious.allSatisfy({ $0.bill.ambiguousPaymentTime && $0.bill.created == nil })
+        else { fatalError("invalid and future dates must require review") }
+        print("MULTI_DAY_CAPTURE_CHECKS_PASSED")
         let loan = capture(["我的贷款","最近应还（元）O最近还款日","1，234·562029.02.21","未还本金总计：99，999·00",
                             "场景消费贷","最近应还(元):1,234.56最近还款日:2029一02一21"])
         guard case let .loan(plan) = CaptureParser.parse(loan) else { fatalError("combined loan rows") }

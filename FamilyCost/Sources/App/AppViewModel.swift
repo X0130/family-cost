@@ -101,6 +101,42 @@ final class AppViewModel: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
     private var pollingTask: Task<Void, Never>?
     private var toastDismissTask: Task<Void, Never>?
+    private var ignoreTask: Task<Void,Never>?
+    @Published private(set) var stagedIgnores = [PocketNotice]()
+
+    var showsPocketUndo:Bool {
+        scope != .personal && !UserDefaults.standard.bool(forKey:"fc15_localOnly") && !stagedIgnores.isEmpty
+    }
+
+    // The deadline belongs to the app, not a sheet. Undo only drops the local
+    // intention, never writes back an old snapshot over a family decision.
+    func stagePocketIgnore(_ rows:[PocketNotice]) {
+        guard !rows.isEmpty, scope != .personal, !UserDefaults.standard.bool(forKey:"fc15_localOnly") else { return }
+        let ids = Set(stagedIgnores.map(\.id))
+        stagedIgnores += rows.filter { !ids.contains($0.id) }
+        ignoreTask?.cancel()
+        ignoreTask = Task { [weak self] in
+            do { try await Task.sleep(for:.seconds(6)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            let snapshot = self.stagedIgnores
+            if !UserDefaults.standard.bool(forKey:"fc15_localOnly") && !snapshot.isEmpty {
+                do {
+                    try DatabaseManager.shared.ignorePocketNotices(snapshot)
+                    self.triggerRemoteSync(reason:"小荷包通知已忽略")
+                } catch { self.problem = error.localizedDescription }
+            }
+            self.stagedIgnores = []
+            NotificationCenter.default.post(name:.pocketInboxChanged,object:nil)
+        }
+        NotificationCenter.default.post(name:.pocketInboxChanged,object:nil)
+    }
+
+    func undoPocketIgnore() {
+        ignoreTask?.cancel()
+        ignoreTask = nil
+        stagedIgnores = []
+        NotificationCenter.default.post(name:.pocketInboxChanged,object:nil)
+    }
 
     init() {
         do { try PendingHoldingMove.recover() } catch { problem = error.localizedDescription }
@@ -339,6 +375,10 @@ final class AppViewModel: ObservableObject {
         if
            let family = ledgers.first(where: { $0.id == DatabaseManager.familyLedgerID }) {
             familyBudgetCents = family.monthlyBudgetCents
+        }
+        if !stagedIgnores.isEmpty {
+            let pending = try db.pendingPocketNotices()
+            stagedIgnores = stagedIgnores.filter { pending.contains($0) }
         }
         pendingUploads = try db.pendingNASCount()
         dataRevision += 1
@@ -815,7 +855,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func announceEntries(_ keys:[String]) {
-        let rows = keys.compactMap { try? DatabaseManager.shared.transaction(id:$0) }
+        let rows = keys.compactMap { try? DatabaseManager.shared.transaction(id:$0) }.filter { !$0.isDeleted }
         guard !rows.isEmpty, rows.allSatisfy({ scope.matches(family:$0.isFamilyBill) }) else { return }
         undoToastMessage = nil
         undoIDs = []
@@ -832,6 +872,14 @@ final class AppViewModel: ObservableObject {
     func undoEntry(_ receipt:EntryNotice) {
         guard entryNotice?.id == receipt.id else { return }
         if applyBatch(receipt.rows,change:.delete) { entryNotice = nil }
+    }
+
+    func keepOriginal(_ original:TransactionRecord,copies:[TransactionRecord],source:String) {
+        guard let saved = attempt({
+            try DatabaseManager.shared.keepOriginal(original,copies:copies,source:source)
+        }) else { return }
+        showUndoToast(message:"已保留原单，可恢复 \(copies.count) 条待核对记录",ids:copies.map(\.id))
+        syncChanges(saved)
     }
 
     func completeOriginal(_ original:TransactionRecord, discarding copy:TransactionRecord, source:String) {

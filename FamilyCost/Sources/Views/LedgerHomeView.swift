@@ -37,12 +37,16 @@ struct LedgerHomeView: View {
     @State private var pocketCount = 0
 
     private func refreshPocketCount() {
-        do { pocketCount = PocketGroup.make(try DatabaseManager.shared.pendingPocketNotices()).count }
+        do {
+            let excluded = Set(viewModel.stagedIgnores.map(\.id))
+            let pending = try DatabaseManager.shared.pendingPocketNotices()
+            pocketCount = PocketGroup.make(pending.filter { !excluded.contains($0.id) }).count
+        }
         catch { viewModel.problem = "未能读取小荷包通知，请下拉刷新" }
     }
 
     private var visiblePocketCount:Int { localOnly || viewModel.scope == .personal ? 0 : pocketCount }
-    private var pendingCount:Int { visiblePocketCount + viewModel.pendingReviewTransactions.count }
+    private var pendingCount:Int { visiblePocketCount + ReviewQueue(viewModel.pendingReviewTransactions,originals:viewModel.reviewOriginals).count }
 
     private var reviewEntry:some View {
         Button {
@@ -52,7 +56,7 @@ struct LedgerHomeView: View {
             HStack(spacing:10) {
                 Label("待核对",systemImage:"tray")
                 Spacer(minLength:4)
-                Text("\(pendingCount) 笔").fontWeight(.semibold).foregroundStyle(LedgerPalette.pine)
+                Text("\(pendingCount) 项").fontWeight(.semibold).foregroundStyle(LedgerPalette.pine)
                 Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
             }.frame(minHeight:44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityHint("查看全部月份的待核对事项")
@@ -641,18 +645,55 @@ struct TransactionRow: View {
     }
 }
 
-private struct PendingReviewSheet: View {
+struct ReviewQueue {
+    struct Cluster: Identifiable {
+        let original:TransactionRecord
+        let copies:[TransactionRecord]
+        var id:String { original.id }
+    }
+    let clusters:[Cluster]
+    let remaining:[TransactionRecord]
+    var count:Int { clusters.count + remaining.count }
+
+    init(_ rows:[TransactionRecord], originals:[String:TransactionRecord]) {
+        let siblings = Dictionary(grouping:rows.filter { $0.duplicateOf != nil },by:\.duplicateOf)
+        var handled = Set<String>(), groups = [Cluster]()
+        for row in rows {
+            guard let original = originals[row.id], !handled.contains(original.id),
+                  original.type != .transfer, !original.needsReview || original.requiresAccount,
+                  let copies = siblings[original.id], copies.allSatisfy({
+                      $0.type == original.type && $0.amountCents == original.amountCents &&
+                      $0.paidByMemberId == original.paidByMemberId && $0.separateFrom == nil &&
+                      $0.refundOf == nil && originals[$0.id] == original
+                  }) else { continue }
+            // A missing account is resolved in the comparison itself.
+            if original.requiresAccount { handled.insert(original.id) }
+            if copies.count > 1 {
+                groups.append(Cluster(original:original,copies:copies))
+                handled.insert(original.id)
+                handled.formUnion(copies.map(\.id))
+            }
+        }
+        clusters = groups
+        remaining = rows.filter { !handled.contains($0.id) }
+    }
+}
+
+struct PendingReviewSheet: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
     let pocketCount:Int
     let refresh:() -> Void
+    var receiptIDs:Set<String>? = nil
     @State private var showPocket = false
     @State private var moveCandidate:TransactionRecord?
     @State private var editing:TransactionRecord?
     @State private var reviews = 0
 
     var body:some View {
-        let all = viewModel.pendingReviewTransactions
+        let rows = viewModel.pendingReviewTransactions.filter { receiptIDs?.contains($0.id) ?? true }
+        let queue = ReviewQueue(rows,originals:viewModel.reviewOriginals)
+        let all = queue.remaining
         let singles = all.filter { $0.duplicateOf == nil }
         return NavigationStack {
             List {
@@ -666,8 +707,16 @@ private struct PendingReviewSheet: View {
                         }.frame(minHeight:44).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
-                if all.isEmpty && pocketCount == 0 {
-                    ContentUnavailableView("已全部核对",systemImage:"checkmark.seal")
+                if queue.count == 0 && pocketCount == 0 {
+                    ContentUnavailableView(receiptIDs == nil ? "已全部核对" : "本次截图已核对",systemImage:"checkmark.seal")
+                }
+                if !queue.clusters.isEmpty {
+                    Section("同笔交易的多条记录") {
+                        ForEach(queue.clusters) { group in
+                            ReviewBillRow(tx:group.original,original:nil,reviews:$reviews,move:$moveCandidate,
+                                          copies:group.copies)
+                        }
+                    }
                 }
                 section("疑似重复",all.filter { $0.duplicateOf != nil })
                 section("待选账户",singles.filter(\.requiresAccount))
@@ -680,9 +729,10 @@ private struct PendingReviewSheet: View {
             .sheet(item: $editing) { EditTransactionSheet(tx: $0) }
             .ledgerMoveDialog($moveCandidate)
             .safeAreaInset(edge: .bottom) {
-                if let message = viewModel.undoToastMessage { UndoBanner(message: message).padding(.horizontal) }
+                if viewModel.showsPocketUndo { PocketUndoBanner().padding(.horizontal) }
+                else if let message = viewModel.undoToastMessage { UndoBanner(message: message).padding(.horizontal) }
             }
-            .navigationTitle("待核对")
+            .navigationTitle(receiptIDs == nil ? "待核对" : "核对本次截图")
             .navigationBarTitleDisplayMode(.inline)
             .ledgerAlert(viewModel)
             .toolbar {
@@ -714,6 +764,7 @@ private struct ReviewBillRow:View {
     let original:TransactionRecord?
     @Binding var reviews:Int
     @Binding var move:TransactionRecord?
+    var copies:[TransactionRecord] = []
     @State private var source = ""
     @State private var target = ""
     @State private var remember = false
@@ -813,33 +864,64 @@ private struct ReviewBillRow:View {
         }.font(.subheadline.weight(.medium))
     }
 
+    @ViewBuilder private var comparison:some View {
+        summary(tx,original:true)
+        ForEach(copies) { copy in
+            let name = maskNames ? "" : copy.merchant
+            let source = copy.captureChannel ?? BillCategory.find(copy.categoryId).name
+            Text([source,name,copy.occurredDate.formatted(date:.abbreviated,time:.shortened)]
+                .filter { !$0.isEmpty }.joined(separator:" · "))
+                .font(.subheadline).foregroundStyle(.secondary)
+        }
+        if tx.requiresAccount {
+            if accounts.isEmpty { Button("新建账户") { createAccount = true }.buttonStyle(.borderless) }
+            else { picker("原单入账账户",$originalAccount) }
+        }
+        Button {
+            model.keepOriginal(tx,copies:copies,source:originalAccount)
+            if model.problem == nil { reviews += 1 }
+        } label: {
+            Text("仅留原单").frame(maxWidth:.infinity,minHeight:34)
+        }.buttonStyle(.borderedProminent)
+            .disabled(tx.requiresAccount && !accounts.contains { $0.id == originalAccount })
+        DisclosureGroup("分别核对 \(copies.count) 条记录") {
+            ForEach(copies) { item in
+                ReviewBillRow(tx:item,original:tx,reviews:$reviews,move:$move).padding(.vertical,6)
+            }
+        }
+    }
+
     var body:some View {
         VStack(alignment:.leading,spacing:10) {
-            summary(tx,original:false)
-            if let original {
-                Divider()
-                summary(original,original:true)
-                if canCompleteOriginal {
-                    if accounts.isEmpty {
-                        if !tx.unresolvedTransfer { Button("新建账户") { createAccount = true }.buttonStyle(.borderless) }
+            if !copies.isEmpty {
+                comparison
+            } else {
+                summary(tx,original:false)
+                if let original {
+                    Divider()
+                    summary(original,original:true)
+                    if canCompleteOriginal {
+                        if accounts.isEmpty {
+                            if !tx.unresolvedTransfer { Button("新建账户") { createAccount = true }.buttonStyle(.borderless) }
+                        } else {
+                            picker("原单入账账户",$originalAccount)
+                        }
+                        Text("选好账户后可只记原单。保留两笔时，原单仍待选账户。")
+                            .font(.footnote).foregroundStyle(.secondary)
                     } else {
-                        picker("原单入账账户",$originalAccount)
+                        Text(original.requiresAccount ? "原单还需选账户，两笔均未入账。" : "本笔暂未入账。")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
-                    Text("选好账户后可只记原单。保留两笔时，原单仍待选账户。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                } else {
-                    Text(original.requiresAccount ? "原单还需选账户，两笔均未入账。" : "本笔暂未入账。")
-                        .font(.footnote).foregroundStyle(.secondary)
+                } else if tx.duplicateOf != nil {
+                    Text("当前账本找不到有效原单，请刷新后核对。本笔暂未入账。").font(.footnote).foregroundStyle(.secondary)
+                } else if tx.requiresAccount {
+                    Text("选择账户后才会计入收支和余额。").font(.footnote).foregroundStyle(.secondary)
                 }
-            } else if tx.duplicateOf != nil {
-                Text("当前账本找不到有效原单，请刷新后核对。本笔暂未入账。").font(.footnote).foregroundStyle(.secondary)
-            } else if tx.requiresAccount {
-                Text("选择账户后才会计入收支和余额。").font(.footnote).foregroundStyle(.secondary)
-            }
-            assignment
-            ViewThatFits(in:.horizontal) {
-                HStack { actions }.fixedSize(horizontal:true,vertical:false)
-                VStack(alignment:.leading) { actions }
+                assignment
+                ViewThatFits(in:.horizontal) {
+                    HStack { actions }.fixedSize(horizontal:true,vertical:false)
+                    VStack(alignment:.leading) { actions }
+                }
             }
         }
         .onChange(of:tx,initial:true) { _,bill in

@@ -458,6 +458,9 @@ final class DatabaseManager {
                     WHERE is_deleted=0 AND duplicate_of IS NULL;
                 """)
         }
+        migrator.registerMigration("v13_family_capture_links") { db in
+            _ = try Self.normalizeCaptureLinks(db)
+        }
         return migrator
     }
 
@@ -900,6 +903,7 @@ final class DatabaseManager {
                 try Self.validateAmounts(tx,in:db)
                 for key in [tx.accountId,tx.targetAccountId].compactMap({$0}) {
                     guard let account = try Account.fetchOne(db,key:key), !account.isDeleted,
+                          account.ledgerId == tx.ledgerId, !WalletPrefs.archived.contains(key),
                           (account.scope == .shared) == (tx.ledgerId == Self.familyLedgerID) else {
                         throw LedgerError("账户已变更，请重新选择")
                     }
@@ -1546,6 +1550,45 @@ final class DatabaseManager {
 
     // Resolve both snapshots in one transaction. Never release the second charge
     // or destroy the only payment account if the original changed on another device.
+    // The entire comparison is a snapshot. A new sibling, a changed original or
+    // a concurrent family decision must invalidate the whole action.
+    func keepOriginal(_ original:TransactionRecord, copies:[TransactionRecord], source:String?) throws -> [TransactionRecord] {
+        try dbPool.write { db in
+            let live = try TransactionRecord.fetchAll(db,sql:"""
+                SELECT * FROM transactions WHERE duplicate_of=? AND ledger_id=? AND is_deleted=0 AND needs_review=1
+                """,arguments:[original.id,original.ledgerId])
+            guard copies.count > 1, copies.count == live.count, Set(live) == Set(copies),
+                  !original.isDeleted, original.duplicateOf == nil, original.type != .transfer,
+                  original.requiresAccount || !original.needsReview,
+                  try TransactionRecord.fetchOne(db,key:original.id) == original,
+                  live.allSatisfy({ $0.type == original.type && $0.amountCents == original.amountCents &&
+                      $0.paidByMemberId == original.paidByMemberId && $0.separateFrom == nil &&
+                      $0.refundOf == nil && $0.updatedAt < Int64.max }) else {
+                throw LedgerError("这组账单已变化，请下拉刷新后再核对。")
+            }
+            var saved = [TransactionRecord]()
+            if original.requiresAccount {
+                let account = try Self.reviewAccount(db,id:source,ledger:original.ledgerId)
+                var kept = original
+                guard kept.updatedAt < Int64.max else { throw LedgerError("账单版本异常") }
+                kept.accountId = account.id
+                kept.paymentLabel = account.name
+                kept.unresolvedTransfer = false
+                kept.needsReview = false
+                kept.updatedAt = max(kept.updatedAt + 1,Int64(Date().timeIntervalSince1970))
+                kept.detailsRevision = kept.updatedAt
+                try Self.validateAmounts(kept,in:db)
+                try kept.update(db)
+                saved.append(kept)
+            }
+            for var row in live {
+                try Self.trash(&row,in:db)
+                saved.append(row)
+            }
+            return saved
+        }
+    }
+
     func completeOriginal(_ original:TransactionRecord, discarding copy:TransactionRecord,
                           source:String) throws -> [TransactionRecord] {
         try dbPool.write { db in
@@ -1810,11 +1853,15 @@ final class DatabaseManager {
                     let localKey = (local.pocketCheckedAt ?? 0,localID)
                     if localKey > remoteKey { updated = local }
                     if updated.updatedAt < Int64.max { updated.updatedAt += 1 }
+                } else if !local.isDeleted && !incoming.isDeleted && incoming.separateFrom != nil &&
+                            local.separateFrom == nil && incoming.duplicateOf == nil {
+                    // Concurrent explicit approval wins over automatic suppression.
+                    if updated.updatedAt < Int64.max { updated.updatedAt += 1 }
                 } else { return false }
             } else if local.updatedAt > incoming.updatedAt { return false }
             if updated.separateFrom == nil && !updated.isDeleted {
                 updated.separateFrom = local.separateFrom
-                if let accepted = updated.separateFrom, updated.duplicateOf == accepted {
+                if updated.separateFrom != nil, updated.duplicateOf != nil {
                     updated.duplicateOf = nil
                     updated.needsReview = updated.unresolvedTransfer
                 }
@@ -1937,11 +1984,72 @@ final class DatabaseManager {
         return held
     }
 
+    // Two devices may each have chosen a different original before seeing the
+    // other's packet. Include already-held rows, even if no visible bill arrived.
+    // Follow only explicit duplicate links, never cluster by amount alone.
+    private static func normalizeCaptureLinks(_ db:Database) throws -> Int {
+        let rows = try TransactionRecord.fetchAll(db,sql:"""
+            WITH linked AS (
+                SELECT id, duplicate_of FROM transactions
+                WHERE ledger_id=? AND duplicate_of IS NOT NULL AND is_deleted=0
+            )
+            SELECT * FROM transactions
+            WHERE id IN (SELECT id FROM linked UNION SELECT duplicate_of FROM linked)
+              AND ledger_id=? AND is_deleted=0
+            """,arguments:[familyLedgerID,familyLedgerID])
+        guard !rows.isEmpty else { return 0 }
+        let bills = Dictionary(uniqueKeysWithValues:rows.map { ($0.id,$0) })
+        var links = [String:[String]]()
+        for bill in rows {
+            guard let id = bill.duplicateOf, let other = bills[id], bill.needsReview,
+                  bill.captureChannel != nil, other.captureChannel != nil,
+                  bill.type != .transfer, bill.type == other.type, bill.amountCents == other.amountCents,
+                  bill.refundOf == nil, other.refundOf == nil,
+                  !bill.paidByMemberId.isEmpty, bill.paidByMemberId == other.paidByMemberId else { continue }
+            links[bill.id,default:[]].append(id)
+            links[id,default:[]].append(bill.id)
+        }
+        var seen = Set<String>(), changed = 0
+        for key in links.keys where !seen.contains(key) {
+            var stack = [key], group = [TransactionRecord]()
+            while let id = stack.popLast() {
+                guard seen.insert(id).inserted, let item = bills[id] else { continue }
+                group.append(item)
+                stack.append(contentsOf:links[id] ?? [])
+            }
+            let ids = Set(group.map(\.id))
+            guard group.allSatisfy({ $0.duplicateOf.map { ids.contains($0) } ?? true }),
+                  Set(group.compactMap(\.captureChannel)).count > 1 else { continue }
+            // Explicit keep-both decisions and expenses with refunds cannot be demoted.
+            var protected = Set(group.filter { $0.separateFrom != nil }.map(\.id))
+            for item in group {
+                if let accepted = item.separateFrom, ids.contains(accepted) { protected.insert(accepted) }
+                if try Int.fetchOne(db,sql:"SELECT 1 FROM transactions WHERE refund_of=? AND is_deleted=0 LIMIT 1",
+                                    arguments:[item.id]) != nil { protected.insert(item.id) }
+            }
+            let ranked = group.sorted { $0.reviewPriority < $1.reviewPriority }
+            guard let root = ranked.first(where:{ protected.contains($0.id) }) ?? ranked.first else { continue }
+            for var item in group {
+                let parent:String? = item.id == root.id || protected.contains(item.id) ? nil : root.id
+                guard item.duplicateOf != parent, item.updatedAt < Int64.max else { continue }
+                item.duplicateOf = parent
+                item.needsReview = parent != nil || item.unresolvedTransfer
+                item.updatedAt += 1
+                try item.update(db)
+                changed += 1
+            }
+        }
+        return changed
+    }
+
     func upsertRemoteRecord(_ tx: TransactionRecord) throws {
         try dbPool.write { db in
             guard try mergeTransaction(tx, db:db) else { return }
             if PocketSignal(tx) != nil { _ = try Self.reviewIndependentNotices(db) }
             if tx.isSyncCapture { _ = try Self.reviewSyncedCaptures(db,ids:[tx.id]) }
+            if tx.captureChannel != nil || tx.refundOf != nil || tx.isDeleted {
+                _ = try Self.normalizeCaptureLinks(db)
+            }
         }
     }
 
@@ -2046,6 +2154,7 @@ final class DatabaseManager {
 
             if checkNotices { merged += try Self.reviewIndependentNotices(db) }
             merged += try Self.reviewSyncedCaptures(db,ids:captures)
+            if merged > 0 { merged += try Self.normalizeCaptureLinks(db) }
 
             let remoteBudgetTs = packet.familyBudgetUpdatedAt ?? Int64(Date().timeIntervalSince1970)
             if var family = try Ledger.fetchOne(db, key: Self.familyLedgerID),
@@ -2137,6 +2246,7 @@ final class DatabaseManager {
                 }
                 try tx.save(db)
             }
+            _ = try Self.normalizeCaptureLinks(db)
             for rule in archive.merchantRules {
                 if let local = try MerchantRule.fetchOne(db, key: rule.merchantKey), local.updatedAt > rule.updatedAt {
                     continue
@@ -2333,7 +2443,18 @@ extension DatabaseManager {
 
     func markDelivered(_ packet: FamilySyncPacket) throws {
         try dbPool.write { db in
-            for bill in packet.familyTransactions where bill.ledgerId == Self.familyLedgerID {
+            for bill in packet.familyTransactions {
+                if PocketWire.identifier(bill) != nil {
+                    guard bill.updatedAt == 1 || bill.updatedAt == 2 else { continue }
+                    // Closed (2) is terminal. A delayed acknowledgement of pending
+                    // (1) must never make this notification pending again.
+                    try db.execute(sql:"""
+                        INSERT INTO nas_receipts VALUES(?,?,1) ON CONFLICT(bill) DO UPDATE
+                        SET stamp=excluded.stamp WHERE stamp < excluded.stamp
+                        """,arguments:[bill.id,bill.updatedAt])
+                    continue
+                }
+                guard bill.ledgerId == Self.familyLedgerID else { continue }
                 try db.execute(sql: """
                     INSERT INTO nas_receipts VALUES(?,?,?) ON CONFLICT(bill) DO UPDATE
                     SET stamp=excluded.stamp, deleted=excluded.deleted
@@ -2345,12 +2466,21 @@ extension DatabaseManager {
 
     func pendingNASCount() throws -> Int {
         try dbPool.read { db in
-            try Int.fetchOne(db, sql: """
+            let bills = try Int.fetchOne(db, sql: """
                 SELECT COUNT(*) FROM transactions t LEFT JOIN nas_receipts r ON r.bill=t.id
                 WHERE (t.ledger_id=? OR t.moved_out_of_family_at IS NOT NULL)
                 AND (r.bill IS NULL OR r.stamp!=COALESCE(t.moved_out_of_family_at,t.updated_at)
                 OR r.deleted!=(t.is_deleted OR t.moved_out_of_family_at IS NOT NULL))
                 """, arguments: [Self.familyLedgerID]) ?? 0
+            guard !UserDefaults.standard.bool(forKey:"fc15_localOnly") else { return bills }
+            let notices = try Int.fetchOne(db,sql:"""
+                SELECT COUNT(*) FROM (
+                    SELECT id,1 AS revision FROM pocket_notices
+                    UNION ALL SELECT id,2 FROM pocket_closed
+                ) n LEFT JOIN nas_receipts r ON r.bill=? || n.id
+                WHERE r.bill IS NULL OR r.stamp<n.revision
+                """,arguments:[PocketWire.prefix]) ?? 0
+            return bills + notices
         }
     }
 }

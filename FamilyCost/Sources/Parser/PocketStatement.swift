@@ -151,25 +151,7 @@ struct PocketStatement {
     private static let dayPattern = #"今天|昨天|前天|(?<!\d)(?:20\d{2}[-./年])?(?:0?[1-9]|1[012])[-./月](?:0?[1-9]|[12]\d|3[01])(?!\d)日?"#
     private static let moneyPattern = #"(?:[+−-][¥￥]?|[¥￥][+−-]?)(?:\d{1,3}(?:,\d{3})+|\d{1,10})\.\d{2}(?!\d)元?$"#
     private static func dateFor(_ day:String?,_ time:String?,now:Date) -> Date? {
-        let c = calendar
-        var start = c.startOfDay(for:now)
-        if let day {
-            if day == "昨天" || day == "前天" {
-                start = c.date(byAdding:.day,value:day == "昨天" ? -1 : -2,to:start) ?? start
-            } else if day != "今天" {
-                let parts = day.split { !$0.isNumber }.compactMap { Int($0) }
-                guard parts.count >= 2 else { return nil }
-                let month = parts[parts.count-2], d = parts[parts.count-1]
-                let year = parts.count == 3 ? parts[0] : c.component(.year,from:start)
-                guard var exact = c.date(from:DateComponents(year:year,month:month,day:d)),
-                      c.component(.month,from:exact) == month, c.component(.day,from:exact) == d else { return nil }
-                if parts.count == 2 && exact > start { exact = c.date(byAdding:.year,value:-1,to:exact) ?? exact }
-                start = exact
-            }
-        }
-        let t = (time ?? "").split(separator:":").compactMap { Int($0) }
-        if t.count < 2 { return day == nil || c.isDate(start,inSameDayAs:now) ? now : start }
-        return c.date(bySettingHour:t[0],minute:t[1],second:t.count > 2 ? t[2] : 0,of:start)
+        CaptureParser.feedDate(day,time,now:now)
     }
 
     // A merchant called “支付宝小荷包” in the first few transactions is not a page title.
@@ -201,7 +183,7 @@ struct PocketStatement {
         }
         let messages = tokens.contains { $0.contains("支付消息") || $0.contains("付款成功") || $0.contains("支付成功") || $0.contains("转入成功") || $0.contains("转出成功") }
         if messages || !dedicatedPage(tokens) || tokens.contains(where:{ $0.contains("付款方式") || $0.contains("支付方式") || $0.contains("扣款方式") }) {
-            if case let .payments(items,skipped) = CaptureParser.parse(lines) {
+            if case let .payments(items,skipped) = CaptureParser.parse(lines,now:now) {
                 result.failed = skipped
                 for entry in items {
                     let b = entry.bill

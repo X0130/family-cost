@@ -724,7 +724,46 @@ enum CaptureParser {
         return Loan(name:name,cents:amount,due:due,principal:principal,statedPeriods:ambiguous ? nil : counts.first)
     }
 
-    static func parse(_ lines:[OCRLine]) -> Result {
+    static func feedDate(_ day:String?,_ time:String?,now:Date) -> Date? {
+        var c = Calendar(identifier:.gregorian)
+        c.timeZone = TimeZone(identifier:"Asia/Shanghai")!
+        var start = c.startOfDay(for:now)
+        if let day {
+            if day == "昨天" || day == "前天" {
+                start = c.date(byAdding:.day,value:day == "昨天" ? -1 : -2,to:start) ?? start
+            } else if day != "今天" {
+                let parts = day.split { !$0.isNumber }.compactMap { Int($0) }
+                guard parts.count >= 2 else { return nil }
+                let month = parts[parts.count-2], d = parts[parts.count-1]
+                let year = parts.count == 3 ? parts[0] : c.component(.year,from:start)
+                guard var exact = c.date(from:DateComponents(year:year,month:month,day:d)),
+                      c.component(.month,from:exact) == month, c.component(.day,from:exact) == d else { return nil }
+                if parts.count == 2 && exact > start {
+                    guard let previous = c.date(byAdding:.year,value:-1,to:exact),
+                          c.component(.day,from:previous) == d else { return nil }
+                    exact = previous
+                }
+                start = exact
+            }
+        }
+        let t = (time ?? "").split(separator:":").compactMap { Int($0) }
+        if t.count < 2 { return day == nil || c.isDate(start,inSameDayAs:now) ? now : start }
+        return c.date(bySettingHour:t[0],minute:t[1],second:t.count > 2 ? t[2] : 0,of:start)
+    }
+
+    // Dates are accepted as headings or next to a message clock, never from
+    // amounts, footer promotions, an order number, or another receipt's fields.
+    private static let dayToken = #"(?:今天|昨天|前天|(?:20\d{2}[-/.年])?\d{1,2}[-/月]\d{1,2}日?|20\d{2}\.\d{1,2}\.\d{1,2})"#
+    private static func feedClock(_ s:String) -> String? {
+        if let t = find(time,in:s) { return t }
+        // OCR joins the day and the hour, for example 2025-01-0109:15.
+        if let joined = find(dayToken + #"(?:[01]\d|2[0-3]):[0-5]\d$"#,in:s) {
+            return String(joined.suffix(5))
+        }
+        return nil
+    }
+
+    static func parse(_ lines:[OCRLine],now:Date = Date()) -> Result {
         let items = rows(lines)
         if PaymentOrder.isMemberDetail(items) {
             guard let bill = PaymentOrder.memberExpense(items) else { return .unreadable }
@@ -746,15 +785,24 @@ enum CaptureParser {
             return .payments([Payment(bill:single,clock:nil)],skipped:0)
         }
         var results = [Payment]()
+        var heading:String?
         for (offset, i) in anchors.enumerated() {
-            guard let label = labels.first(where:{ items[i].contains($0) }) else { continue }
             let start = offset == 0 ? 0 : anchors[offset-1]+1
             let end = offset+1 < anchors.count ? anchors[offset+1] : items.count
             let previous = items[max(start,i-4)..<i]
-            let stampIndex = previous.indices.last(where:{ find(time,in:items[$0]) != nil }) ?? i
-            let stamp = stampIndex < i ? find(time,in:items[stampIndex]) : nil
-            let joinedName = stamp.map { items[stampIndex].components(separatedBy:$0)[0] } ?? ""
-            let prior = items[max(start,stampIndex-2)..<stampIndex].last { $0.count >= 2 && find(#"[\p{L}]"#,in:$0) != nil }
+            if let separator = previous.last(where:{ find("^"+dayToken+"$",in:$0) != nil }) {
+                heading = separator
+            }
+            guard let label = labels.first(where:{ items[i].contains($0) }) else { continue }
+            let stampIndex = previous.indices.last(where:{ feedClock(items[$0]) != nil }) ?? i
+            let stamp = stampIndex < i ? feedClock(items[stampIndex]) : nil
+            let prefix = stamp.map { items[stampIndex].components(separatedBy:$0)[0] } ?? ""
+            let inline = find(dayToken+"$",in:prefix)
+            if inline != nil { heading = nil }
+            let joinedName = String(prefix.dropLast(inline?.count ?? 0))
+            let prior = items[max(start,stampIndex-3)..<stampIndex].last {
+                $0.count >= 2 && find(#"[\p{L}]"#,in:$0) != nil && find("^"+dayToken+"$",in:$0) == nil
+            }
             let fallback = label.contains("转") ? "账户互转" : ""
             let raw = joinedName.isEmpty ? (prior ?? fallback) : joinedName
             let name = raw.trimmingCharacters(in:CharacterSet(charactersIn:".…•>"))
@@ -785,7 +833,12 @@ enum CaptureParser {
                 bill.orderKey = PaymentOrder.alipayKey(items)
                 bill.priorTransfer = PaymentOrder.alipayKey(items,priorTransfer:true)
             }
-            if anchors.count == 1 { PaymentOrder.applyPaymentTime(items,to:&bill) }
+            if anchors.count == 1 { PaymentOrder.applyPaymentTime(items,to:&bill,now:now) }
+            else { PaymentOrder.applyPaymentTime(Array(block),to:&bill,now:now) }
+            if bill.created == nil, !bill.ambiguousPaymentTime, let day = inline ?? heading {
+                if let stamp, let date = feedDate(day,stamp,now:now), date <= now { bill.created = date }
+                else { bill.ambiguousPaymentTime = true }
+            }
             results.append(Payment(bill:bill,clock:stamp))
         }
         return results.isEmpty ? .unreadable : .payments(results,skipped:anchors.count-results.count)

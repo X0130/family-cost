@@ -1068,6 +1068,7 @@ private func verifyHouseholdReview(account:Account,time:Int64) throws {
         precondition(separate?.separateFrom == slip.id && balance == account.initialBalanceCents - 3600)
     }
     let channels = [bill("wallet:example",midnight),alert,slip]
+    var variants = [FamilySyncPacket]()
     for order in [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]] {
         let store = try makeStore()
         for i in order {
@@ -1079,7 +1080,101 @@ private func verifyHouseholdReview(account:Account,time:Int64) throws {
         let pending = try store.fetchPendingReviewTransactions()
         let original = try store.fetchTransactions(scope:.family).first
         precondition(pending.count == 2 && pending.allSatisfy { $0.duplicateOf == original?.id })
+        precondition(original?.id == slip.id)
+        variants.append(try store.makeSanitizedFamilySyncPacket())
     }
+    func checkStore(_ store:DatabaseManager) throws {
+        let posted = try store.fetchTransactions(scope:.family)
+        let held = try store.fetchPendingReviewTransactions()
+        let total = try store.fetchAccountBalanceSummaries().first { $0.id == account.id }
+        let queue = ReviewQueue(held,originals:try store.reviewOriginals(held))
+        precondition(posted.map(\.id) == [slip.id] && total?.currentBalanceCents == account.initialBalanceCents-1800)
+        precondition(held.count == 2 && queue.count == 1 && queue.clusters.first?.copies.count == 2)
+    }
+    for a in variants {
+        for b in variants {
+            let store = try makeStore()
+            for packet in [a,b,debitPacket,slipPacket,a] { _ = try store.applyFamilySyncPacket(packet) }
+            try checkStore(store)
+        }
+    }
+    // A pre-upgrade packet with no active original must heal even on a clean install.
+    var circular = channels.map { DatabaseManager.outbound($0,shared:[account.id]) }
+    for i in circular.indices {
+        circular[i].duplicateOf = i == 2 ? channels[0].id : slip.id
+        circular[i].needsReview = true
+        circular[i].updatedAt += 1
+    }
+    let oldCycle = FamilySyncPacket(senderMemberId:"test",senderName:"甲",sharedAccounts:[account],
+                                    familyTransactions:circular,familyBudgetCents:0)
+    let rescued = try makeStore()
+    _ = try rescued.applyFamilySyncPacket(oldCycle)
+    _ = try rescued.applyFamilySyncPacket(oldCycle)
+    try checkStore(rescued)
+    let repaired = try rescued.fetchTransactions(scope:.family)[0]
+    let siblings = try rescued.fetchPendingReviewTransactions()
+    var staleGroup = siblings
+    staleGroup[0].amountCents += 1
+    do {
+        _ = try rescued.keepOriginal(repaired,copies:staleGroup,source:nil)
+        preconditionFailure("Changed comparison was committed")
+    } catch is LedgerError {}
+    try checkStore(rescued)
+    let deleted = try rescued.keepOriginal(repaired,copies:siblings,source:nil)
+    let leftPending = try rescued.fetchPendingReviewTransactions()
+    precondition(leftPending.isEmpty && deleted.count == 2 && deleted.allSatisfy(\.isDeleted))
+    _ = try rescued.restoreTransactions(ids:deleted.map(\.id))
+    try checkStore(rescued)
+    let approvedSibling = try rescued.confirmTransactionReview(id:siblings[0].id,expected:siblings[0])
+    _ = try rescued.applyFamilySyncPacket(oldCycle)
+    let keptPair = try rescued.fetchTransactions(scope:.family)
+    precondition(keptPair.count == 2 && approvedSibling?.separateFrom == repaired.id)
+    let refunded = try makeStore()
+    var refund = bill("refund:1",midnight+60)
+    refund.type = .refund
+    refund.refundOf = channels[0].id
+    refund.amountCents = 200
+    try refunded.upsertRemoteRecord(refund)
+    _ = try refunded.applyFamilySyncPacket(oldCycle)
+    let protected = try refunded.transaction(id:channels[0].id)
+    precondition(protected?.includedInReceipt == true)
+    print("CROSS_DEVICE_REPLAY_36_AND_REPAIR_PASSED")
+
+    let outbox = try makeStore()
+    let only = push(100)
+    try outbox.enqueuePocketNotice(only)
+    let pendingPacket = try outbox.makeSanitizedFamilySyncPacket()
+    let beforeDelivery = try outbox.pendingNASCount()
+    try outbox.markDelivered(pendingPacket)
+    let delivered = try outbox.pendingNASCount()
+    try outbox.ignorePocketNotices([only])
+    let closing = try outbox.pendingNASCount()
+    try outbox.markDelivered(outbox.makeSanitizedFamilySyncPacket())
+    try outbox.markDelivered(pendingPacket)
+    let afterDelivery = try outbox.pendingNASCount()
+    precondition(beforeDelivery == 1 && delivered == 0 && closing == 1 && afterDelivery == 0)
+
+    let domain = "capture-fixture-" + UUID().uuidString
+    let prefs = UserDefaults(suiteName:domain)!
+    defer { prefs.removePersistentDomain(forName:domain) }
+    var alternate = account
+    alternate.id = "other"
+    alternate.name = "备用"
+    let keyName = TransactionRecord.accountPreference(ledger:account.ledgerId,source:"capture",type:.expense)
+    prefs.set(alternate.id,forKey:keyName)
+    func matched(_ accounts:[Account]) -> String? {
+        BillResolver.screenshotAccount(type:.refund,method:"支付宝",family:true,member:false,
+                                       accounts:accounts,defaults:prefs)?.id
+    }
+    precondition(matched([alternate,account]) == alternate.id)
+    alternate.isDeleted = true
+    precondition(matched([alternate,account]) == account.id)
+    alternate.isDeleted = false
+    alternate.name = account.name
+    prefs.removeObject(forKey:keyName)
+    precondition(matched([account,alternate]) == nil)
+    try verifyScreenshotAssignment(makeStore(),account:account)
+    print("POCKET_DELIVERY_AND_ACCOUNT_RULES_PASSED")
     let ignoreStore = try makeStore()
     let queued = [push(0),push(120)], arriving = push(130)
     for row in queued + [arriving] { try ignoreStore.enqueuePocketNotice(row) }

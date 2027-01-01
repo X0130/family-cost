@@ -189,8 +189,11 @@ struct TransactionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
     static let accountPreferencePrefix = "fc_auto_account."
     var accountPreference:String {
         let source = isBankNotice ? "bank" : fingerprint.hasPrefix("wallet:") ? "wallet" : "capture"
+        return Self.accountPreference(ledger:ledgerId,source:source,type:type)
+    }
+    static func accountPreference(ledger:String,source:String,type:TransactionType) -> String {
         let kind = type == .refund ? "expense" : type.rawValue
-        return Self.accountPreferencePrefix + ledgerId + "." + source + "." + kind
+        return accountPreferencePrefix + ledger + "." + source + "." + kind
     }
     // The person confirming a pocket entry need not be its payer.
     var pocketCheckerID: String? = nil

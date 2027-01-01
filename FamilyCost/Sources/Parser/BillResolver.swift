@@ -77,8 +77,9 @@ enum BillResolver {
                 : account.scope == .private && account.ledgerId == DatabaseManager.personalLedgerID
         }
         var matchedAccount:Account?
-        if familyCapture && (bill.type == .expense || bill.type == .refund) {
-            matchedAccount = dailyAccount(in:eligible)
+        if screenshot {
+            matchedAccount = screenshotAccount(type:bill.type,method:bill.paymentMethod,family:familyCapture,
+                                               member:!bill.payerLabel.isEmpty,accounts:eligible)
         } else {
             matchedAccount = matchAccount(paymentMethod:bill.paymentMethod,accounts:eligible)
         }
@@ -183,9 +184,8 @@ enum BillResolver {
 
         if (automatic || screenshot) && bill.type != .transfer {
             // A remembered daily account replaces the name lookup, never an explicit bank card.
-            let daily = familyCapture && (bill.type == .expense || bill.type == .refund)
-            let fallback = matchedAccount == nil && extractFourDigitTail(in:bill.paymentMethod) == nil && !bill.paymentMethod.contains(Account.pocketKeyword)
-            if daily || fallback, let saved = UserDefaults.standard.string(forKey:record.accountPreference),
+            let fallback = !screenshot && matchedAccount == nil && extractFourDigitTail(in:bill.paymentMethod) == nil && !bill.paymentMethod.contains(Account.pocketKeyword)
+            if fallback, let saved = UserDefaults.standard.string(forKey:record.accountPreference),
                let account = eligible.first(where:{ $0.id == saved && $0.ledgerId == ledgerId && !$0.isDeleted }) {
                 matchedAccount = account
                 record.accountId = account.id
@@ -198,6 +198,29 @@ enum BillResolver {
             }
         }
         return ResolvedBill(record: record, matchedAccount: matchedAccount, routingReason: reason)
+    }
+
+    // Shared by the review sheet and the background shortcut. Never borrow
+    // a private or archived account, even if an old preference still points to it.
+    static func screenshotAccount(type:TransactionType,method:String,family:Bool,member:Bool,
+                                  accounts:[Account],defaults:UserDefaults = .standard) -> Account? {
+        guard type != .transfer else { return nil }
+        let ledger = family ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID
+        let archived = WalletPrefs.archived
+        let active = accounts.filter {
+            !$0.isDeleted && !archived.contains($0.id) && $0.ledgerId == ledger && ($0.scope == .shared) == family
+        }
+        let key = TransactionRecord.accountPreference(ledger:ledger,source:"capture",type:type)
+        let preferred = defaults.string(forKey:key).flatMap { id in active.first { $0.id == id } }
+        let pocket = method.contains(Account.pocketKeyword)
+        if family && (type == .expense || type == .refund) && (!pocket || member) {
+            return preferred ?? dailyAccount(in:active)
+        }
+        if pocket { return matchAccount(paymentMethod:method,accounts:active) }
+        let exact = active.filter { !method.isEmpty && $0.name == method }
+        if !exact.isEmpty { return exact.count == 1 ? exact.first : nil }
+        if let found = matchAccount(paymentMethod:method,accounts:active) { return found }
+        return extractFourDigitTail(in:method) == nil ? preferred : nil
     }
 
     static func dailyAccount(in accounts:[Account]) -> Account? {

@@ -36,6 +36,8 @@ struct ImportedBills: View {
                                 }
                                 if bill.duplicateOf != nil && !bill.isDeleted {
                                     Text("疑似重复，未计入 · 请到「账单」待核对").font(.caption).foregroundStyle(.secondary)
+                                } else if bill.requiresAccount && !bill.isDeleted {
+                                    Text("待选账户，尚未入账").font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                             Spacer()
@@ -157,7 +159,9 @@ struct ContentView: View {
         .tabViewStyle(.tabBarOnly)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 6) {
-                if let notice = viewModel.entryNotice {
+                if viewModel.showsPocketUndo {
+                    PocketUndoBanner()
+                } else if let notice = viewModel.entryNotice {
                     SavedEntryBanner(receipt:notice)
                         .transition(.move(edge:.bottom).combined(with:.opacity))
                 } else if let message = viewModel.undoToastMessage {
@@ -326,38 +330,53 @@ struct SavedEntryBanner: View {
     var allowJump = true
     @State private var editing: TransactionRecord?
     @State private var reviewing = false
+    @State private var assigning = false
     @State private var confirmAll = false
     private var total:String {
-        let cost = receipt.rows.reduce(0) { $0 + ($1.type == .expense ? $1.amountCents : 0) }
+        let cost = receipt.rows.filter(\.includedInReceipt).reduce(0) { $0 + ($1.type == .expense ? $1.amountCents : 0) }
         let label = receipt.rows.allSatisfy { $0.type == .expense } ? "" : "支出 "
         return label + MoneyFormat.display(cost,hidden:hidden)
     }
     var body:some View {
         let first = receipt.first
         let count = receipt.rows.count
+        let pending = receipt.rows.filter { !$0.includedInReceipt }.count
         let title = first.type == .transfer ? "转账" : BillCategory.find(first.categoryId).name
         let elsewhere = !Calendar.current.isDate(first.occurredDate,equalTo:model.selectedMonth,toGranularity:.month)
         HStack(spacing:10) {
-            Image(systemName:"checkmark.circle.fill").foregroundStyle(.tint)
+            Image(systemName:pending == 0 ? "checkmark.circle.fill" : "tray").foregroundStyle(.tint)
             VStack(alignment:.leading,spacing:1) {
-                Text((first.isFamilyBill ? "家庭" : "我的") + " · " + (count == 1 ? title : "已录入 \(count) 笔"))
-                    .font(.caption).lineLimit(1)
-                if count == 1 { Text(first.amountLabel(hidden:hidden)).font(.subheadline.bold().monospacedDigit()) }
-                else { Text(total).font(.subheadline.bold().monospacedDigit()).lineLimit(1) }
+                if pending > 0 {
+                    Text("已入账 \(count-pending) 笔 · 待核对 \(pending) 笔").font(.caption)
+                    Text(pending == count ? "待选账户" : total).font(.subheadline.bold().monospacedDigit())
+                } else {
+                    Text((first.isFamilyBill ? "家庭" : "我的") + " · " + (count == 1 ? title : "已录入 \(count) 笔"))
+                        .font(.caption).lineLimit(1)
+                    if count == 1 { Text(first.amountLabel(hidden:hidden)).font(.subheadline.bold().monospacedDigit()) }
+                    else { Text(total).font(.subheadline.bold().monospacedDigit()).lineLimit(1) }
+                }
             }.minimumScaleFactor(0.6)
             Spacer(minLength:0)
-            if allowJump && elsewhere && count == 1 {
+            if allowJump && elsewhere && count == 1 && pending == 0 {
                 Button("查看" + first.occurredDate.formatted(.dateTime.month(.wide))) {
                     model.selectedMonth = first.occurredDate
                     model.reload()
                     model.jumpToBill = first.id
                 }.frame(minHeight:44)
             }
-            if count == 1 {
+            if count == 1 && pending == 0 {
                 Button("编辑") { editing = first }.frame(minHeight:44)
                 Button("撤销") { model.undoEntry(receipt) }.frame(minHeight:44)
             } else {
-                Button("查看本次") { model.editingNotice = receipt.id; reviewing = true }.frame(minHeight:44)
+                if receipt.rows.contains(where:{ $0.requiresAccount }) {
+                    Button("立即核对") {
+                        model.editingNotice = receipt.id
+                        model.reload()
+                        assigning = true
+                    }.frame(minHeight:44)
+                } else {
+                    Button("查看本次") { model.editingNotice = receipt.id; reviewing = true }.frame(minHeight:44)
+                }
                 Button("撤销 \(count) 笔") { model.editingNotice = receipt.id; confirmAll = true }.frame(minHeight:44)
                     .confirmationDialog("撤销本次新增的 \(count) 笔账单？", isPresented:$confirmAll,titleVisibility:.visible) {
                         Button("撤销 \(count) 笔",role:.destructive) { model.undoEntry(receipt) }
@@ -367,6 +386,14 @@ struct SavedEntryBanner: View {
                     }
             }
         }.buttonStyle(.borderless).font(.subheadline.weight(.semibold))
+        .sheet(isPresented:$assigning,onDismiss:{
+            if model.editingNotice == receipt.id { model.editingNotice = nil }
+            guard model.entryNotice?.id == receipt.id else { return }
+            model.reload()
+            model.announceEntries(receipt.rows.map(\.id))
+        }) {
+            PendingReviewSheet(pocketCount:0,refresh:{},receiptIDs:Set(receipt.rows.filter(\.requiresAccount).map(\.id)))
+        }
         .sheet(isPresented:$reviewing,onDismiss:{
             if model.editingNotice == receipt.id { model.editingNotice = nil }
             if model.entryNotice?.id == receipt.id { model.entryNotice = nil }

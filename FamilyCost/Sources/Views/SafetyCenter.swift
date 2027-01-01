@@ -170,7 +170,10 @@ struct SafetyCenter: View {
             }
             LabeledContent("本机家庭账单", value: "\(local) 笔")
             if let remote { LabeledContent("云端上次返回", value: "\(remote) 笔") }
-            LabeledContent("待核对", value: "\(model.pendingUploads) 笔")
+            if model.remoteConfig.syncMode.usesNAS && model.remoteConfig.isConfigured && model.pendingUploads > 0 {
+                LabeledContent("待同步", value: "\(model.pendingUploads) 项")
+                    .accessibilityHint("包含家庭账单和小荷包通知的变更")
+            }
             LabeledContent("上次云同步", value: last > 0 ? Date(timeIntervalSince1970: last).formatted() : "暂无")
             Button(checking ? "正在核对…" : "同步并核对账单") {
                 checking = true

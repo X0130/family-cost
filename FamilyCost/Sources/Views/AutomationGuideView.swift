@@ -197,8 +197,7 @@ struct AutomationGuideView: View {
         let cloud = config.syncMode.usesNAS && config.isConfigured
         let pending = cloud && viewModel.pendingUploads > 0
         let retry = pending || (cloud && !viewModel.remoteConnected && lastSync > 0)
-        let status = config.syncMode == .offline ? "仅本机" : pending ? "\(viewModel.pendingUploads) 笔待同步" :
-            viewModel.remoteConnected ? "已连接" : cloud && lastSync == 0 ? "等待首次同步" : "未连接"
+        let status = pending ? "\(viewModel.pendingUploads) 项待同步" : "未连接"
         return Section {
             NavigationLink { CloudSyncSettingsView() } label: {
                 LabeledContent { if retry { Text(status).font(.subheadline) } } label: {
