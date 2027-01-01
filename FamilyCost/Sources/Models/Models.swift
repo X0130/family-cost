@@ -176,6 +176,8 @@ struct TransactionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
     var refundOf: String? = nil
     var feeCents: Int = 0
     var duplicateOf: String? = nil
+    // A review decision is scoped to this pair. A third payment still needs its own check.
+    var separateFrom: String? = nil
     // The existing wire/storage flag excludes unassigned bills from both
     // spending and balances on older clients, just like an incomplete transfer.
     var unresolvedTransfer: Bool = false
@@ -232,6 +234,7 @@ struct TransactionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
         case refundOf = "refund_of"
         case feeCents = "fee_cents"
         case duplicateOf = "duplicate_of"
+        case separateFrom = "separate_from"
         case unresolvedTransfer = "unresolved_transfer"
         case movedOutOfFamilyAt = "moved_out_of_family_at"
         case eventTag = "event_tag"
@@ -313,6 +316,7 @@ struct TransactionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
         refundOf = try c.decodeIfPresent(String.self, forKey: .refundOf)
         feeCents = try c.decodeIfPresent(Int.self, forKey: .feeCents) ?? 0
         duplicateOf = try c.decodeIfPresent(String.self, forKey: .duplicateOf)
+        separateFrom = try c.decodeIfPresent(String.self, forKey: .separateFrom)
         let explicitPending = try c.decodeIfPresent(Bool.self, forKey: .unresolvedTransfer)
         unresolvedTransfer = explicitPending ?? false
         movedOutOfFamilyAt = try c.decodeIfPresent(Int64.self, forKey: .movedOutOfFamilyAt)

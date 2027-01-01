@@ -14,6 +14,9 @@ private struct ScannedEntry: Identifiable {
     var source: String
     var target: String
     var selected: Bool
+    var verifyDate = false
+    var verifyRefund = false
+    var needsVerification:Bool { verifyDate || verifyRefund }
     var userSelection: Bool?
     var manualCategory = false
     var duplicate = false
@@ -29,7 +32,7 @@ private struct ScannedEntry: Identifiable {
     let fromMethod: Bool
 
     mutating func choose(_ value:Bool) {
-        guard !sameOrder else { return }
+        guard !sameOrder, !needsVerification else { return }
         userSelection = value
         selected = value
     }
@@ -55,7 +58,9 @@ private struct ScannedEntry: Identifiable {
         priorTransfer = bill.priorTransfer
         method = bill.paymentMethod
         channel = bill.channel.rawValue
-        amount = String(format:"%.2f", Double(bill.amountCents)/100)
+        verifyDate = bill.ambiguousPaymentTime
+        verifyRefund = bill.ambiguousRefundAmount
+        amount = bill.ambiguousRefundAmount ? "" : String(format:"%.2f", Double(bill.amountCents)/100)
         kind = bill.type
         category = bill.type == .expense ? BillResolver.classifyCategoryNLP(merchant:bill.merchant,note:bill.suggestedNote) : Self.suggested(bill.type,bill.merchant)
         let clock = item.clock?.split(separator:":").compactMap { Int($0) } ?? []
@@ -65,7 +70,8 @@ private struct ScannedEntry: Identifiable {
         source = ""
         target = ""
         // Transfers never count as consumption and must be explicitly selected.
-        selected = bill.type != .transfer
+        selected = bill.type != .transfer && !bill.ambiguousPaymentTime && !bill.ambiguousRefundAmount
+        expanded = needsVerification
         rematch(accounts)
     }
 
@@ -86,7 +92,7 @@ private struct ScannedEntry: Identifiable {
 
     func record(family:Bool, accounts:[Account],members:[String:String]) throws -> TransactionRecord {
         let name = merchant.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !name.isEmpty, cents > 0, date <= Date(), !needsAccounts,
+        guard !needsVerification, !name.isEmpty, cents > 0, date <= Date(), !needsAccounts,
               BillCategory.all.contains(where:{ $0.id == category && $0.type == categoryType }) else {
             throw LedgerError("请检查商户、分类、时间和账户")
         }
@@ -173,6 +179,7 @@ struct OrderCorrection: View {
 struct ScreenshotReview: View {
     @EnvironmentObject private var model: AppViewModel
     @AppStorage("fc_hide_amounts") private var hidden = false
+    @AppStorage("fc15_mask_names") private var maskNames = false
     @State private var family: Bool
     init(family:Bool,attachment:Binding<Data?>,fill:@escaping (String,String) -> Void,saved:@escaping () -> Void) {
         _family = State(initialValue:family)
@@ -215,7 +222,7 @@ struct ScreenshotReview: View {
     private var scopeName: String { family ? "家庭" : "我的" }
     private var invalid: Bool {
         selection.isEmpty || selection.contains {
-            (!$0.payerLabel.isEmpty && (!family || payers[$0.payerID] == nil)) || $0.sameOrder || $0.cents < 1 || $0.needsAccounts || $0.date > Date() || $0.merchant.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+            (!$0.payerLabel.isEmpty && (!family || payers[$0.payerID] == nil)) || $0.sameOrder || $0.needsVerification || $0.cents < 1 || $0.needsAccounts || $0.date > Date() || $0.merchant.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
         }
     }
     var body: some View {
@@ -227,7 +234,9 @@ struct ScreenshotReview: View {
             } message: { match in
                 let old = match.existing
                 let date = old.occurredDate.formatted(date:.abbreviated,time:.shortened)
-                Text("已有「\(old.merchant)」\(date) · \(MoneyFormat.display(old.amountCents,hidden:hidden))\n截图「\(match.incoming.merchant)」· \(match.incoming.paymentLabel)\n沿用原单不会重复记账。")
+                let priorTitle = maskNames ? BillCategory.find(old.categoryId).name : old.merchant
+                let incomingTitle = maskNames ? BillCategory.find(match.incoming.categoryId).name : match.incoming.merchant
+                Text("已有「\(priorTitle)」\(date) · \(MoneyFormat.display(old.amountCents,hidden:hidden))\n截图「\(incomingTitle)」· \(match.incoming.paymentLabel)\n沿用原单不会重复记账。")
             }
     }
     private var content: some View {
@@ -357,19 +366,20 @@ struct ScreenshotReview: View {
         return VStack(alignment:.leading,spacing:6) {
             HStack(spacing:8) {
                 Button {
+                    if row.needsVerification { binding.wrappedValue.expanded = true; return }
                     binding.wrappedValue.choose(!row.selected)
                     if binding.wrappedValue.selected && row.needsAccounts { binding.wrappedValue.expanded = true }
                 } label: {
                     Image(systemName:row.selected ? "checkmark.circle.fill" : "circle")
                         .font(.title2).foregroundStyle(row.selected ? LedgerPalette.pine : Color.secondary)
                         .frame(width:40,height:44)
-                }.buttonStyle(.plain).accessibilityLabel(row.selected ? "取消选择第 \(index) 笔" : "选择第 \(index) 笔")
+                }.buttonStyle(.plain).accessibilityLabel(row.needsVerification ? "核对第 \(index) 笔" : row.selected ? "取消选择第 \(index) 笔" : "选择第 \(index) 笔")
                 Button { binding.wrappedValue.expanded.toggle() } label: {
                     VStack(alignment:.leading,spacing:5) {
                         HStack(alignment:.firstTextBaseline) {
-                            Text("\(index). " + row.merchant).lineLimit(2)
+                            Text("\(index). " + (maskNames ? row.kind.displayName : row.merchant)).lineLimit(2)
                             Spacer(minLength:4)
-                            Text(MoneyFormat.yuan(fromCents:row.cents)).monospacedDigit().fontWeight(.semibold)
+                            Text(row.verifyRefund && row.cents == 0 ? "金额待核" : MoneyFormat.yuan(fromCents:row.cents)).monospacedDigit().fontWeight(.semibold)
                                 .fixedSize(horizontal:true,vertical:false)
                         }
                         let label = row.kind == .expense ? BillCategory.find(row.category).name : row.kind.displayName
@@ -393,6 +403,10 @@ struct ScreenshotReview: View {
             } else if row.duplicate {
                 Text(row.selected ? "疑似重复，保存前将再次核对" : "疑似重复 · 已跳过").font(.footnote).foregroundStyle(.secondary)
             }
+            if row.needsVerification && !row.sameOrder {
+                Text(row.verifyRefund ? (row.verifyDate ? "请核对退款到账金额和日期" : "请输入实际到账的退款金额") : "交易日期不清晰，请确认日期和时间")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             if row.selected && row.date > Date() { Text("时间晚于现在，请调整日期或时间。").font(.footnote).foregroundStyle(.orange) }
             if !row.payerLabel.isEmpty && !row.sameOrder {
                 payerPicker(binding)
@@ -400,11 +414,18 @@ struct ScreenshotReview: View {
             if row.expanded && !row.sameOrder {
                 Divider()
                 TextField("商户",text:binding.merchant)
-                LabeledContent("金额") { TextField("0.00",text:binding.amount).multilineTextAlignment(.trailing).keyboardType(.decimalPad) }
+                LabeledContent(row.verifyRefund ? "实际退款" : "金额") { TextField("0.00",text:binding.amount).multilineTextAlignment(.trailing).keyboardType(.decimalPad) }
                 DatePicker("时间",selection:binding.date,displayedComponents:[.date,.hourAndMinute])
                     .onChange(of:row.date) { _,_ in excludeDuplicates() }
                     .onChange(of:row.amount) { _,_ in queueCheck() }
                     .onChange(of:row.merchant) { _,_ in queueCheck() }
+                if row.needsVerification {
+                    Button("确认金额和时间") {
+                        binding.wrappedValue.verifyDate = false
+                        binding.wrappedValue.verifyRefund = false
+                        excludeDuplicates()
+                    }.buttonStyle(.borderless).disabled(row.cents < 1 || row.date > Date())
+                }
                 if row.payerLabel.isEmpty {
                     Picker("类型",selection:binding.kind) {
                         ForEach(TransactionType.allCases,id:\.self) { Text($0.displayName).tag($0) }
@@ -530,9 +551,10 @@ struct ScreenshotReview: View {
                 skipped = missing
                 entries = items.map { item in
                     var row = ScannedEntry(item,accounts:accounts,day:date)
+                    if maskNames { row.expanded = false }
                     if !row.payerLabel.isEmpty {
                         row.payerID = DatabaseManager.shared.receiptPayer(row.payerLabel,members:payers) ?? ""
-                        row.expanded = row.payerID.isEmpty
+                        row.expanded = !maskNames && (row.payerID.isEmpty || row.needsVerification)
                     }
                     return row
                 }
@@ -586,7 +608,7 @@ struct ScreenshotReview: View {
                 return seconds <= 60 && BillResolver.normalizeMerchantKey(tx.merchant) == BillResolver.normalizeMerchantKey(row.merchant)
             }
             entries[i].duplicate = duplicate
-            entries[i].selected = row.userSelection ?? (!duplicate && row.kind != .transfer)
+            entries[i].selected = !row.needsVerification && (row.userSelection ?? (!duplicate && row.kind != .transfer))
         }
     }
     private func commit() {
@@ -693,7 +715,9 @@ struct ScreenshotReview: View {
         if askingAmount || asksTotal {
             if let index, entries.indices.contains(index) {
                 let row = entries[index]
-                answer = "第\(index+1)笔 · " + row.merchant + " " + MoneyFormat.yuan(fromCents:row.cents) + (row.selected ? "，已勾选。" : "，未勾选。")
+                let title = maskNames ? row.kind.displayName : row.merchant
+                let amount = row.verifyRefund ? "退款金额待确认" : MoneyFormat.yuan(fromCents:row.cents)
+                answer = "第\(index+1)笔 · " + title + " " + amount + (row.selected ? "，已勾选。" : "，未勾选。")
             } else if !asksTotal && (text.contains("笔") || text.contains("第")) {
                 answer = "想查第几笔？请按截图顺序告诉我。"
             } else {

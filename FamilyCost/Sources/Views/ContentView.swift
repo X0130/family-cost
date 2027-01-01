@@ -24,9 +24,10 @@ struct ImportedBills: View {
             List {
                 Section {
                     ForEach(rows) { bill in
+                        let title = maskNames ? BillCategory.find(bill.categoryId).name : bill.merchant
                         HStack {
                             VStack(alignment:.leading,spacing:4) {
-                                Text(bill.merchant).lineLimit(2)
+                                Text(title).lineLimit(2)
                                 Text(bill.occurredDate.formatted(date:.abbreviated,time:.shortened))
                                     .font(.caption).foregroundStyle(.secondary)
                                 if !hidden && !maskNames, let checker = bill.pocketCheckerLabel {
@@ -34,7 +35,7 @@ struct ImportedBills: View {
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 if bill.duplicateOf != nil && !bill.isDeleted {
-                                    Text("疑似重复，未计入 · 请到首页待确认").font(.caption).foregroundStyle(.secondary)
+                                    Text("疑似重复，未计入 · 请到「账单」待核对").font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                             Spacer()
@@ -42,7 +43,7 @@ struct ImportedBills: View {
                                 .strikethrough(bill.isDeleted)
                             Button(bill.isDeleted ? "恢复" : "撤销") { toggle(bill) }
                                 .buttonStyle(.borderless).frame(minWidth:44,minHeight:44)
-                                .accessibilityLabel((bill.isDeleted ? "恢复" : "撤销") + bill.merchant)
+                                .accessibilityLabel((bill.isDeleted ? "恢复" : "撤销") + title)
                         }
                     }
                 } header: {

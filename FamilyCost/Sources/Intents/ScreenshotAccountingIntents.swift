@@ -41,6 +41,10 @@ struct RecordScreenshotIntent: AppIntent {
         }
         guard let parsed = ScreenshotPolicy.automaticBill(lines) else {
             reportAutomation("支付截图未识别",failed:true)
+            if let bill = PaymentLayoutParser.parse(lines), bill.ambiguousRefundAmount || bill.ambiguousPaymentTime {
+                let field = bill.ambiguousRefundAmount ? "退款到账金额" : "交易日期"
+                throw LedgerError("未入账。" + field + "不清晰，请在「记一笔」→ 相机 →「截图识别」中确认。")
+            }
             throw LedgerError(recovery)
         }
         let outcome = try await recordShortcutScreenshot(parsed:parsed)

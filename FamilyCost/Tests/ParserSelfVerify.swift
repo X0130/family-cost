@@ -376,6 +376,26 @@ struct ParserSelfVerify {
         for invalid in ["2024-02-30 12:00","2099-01-01 12:00","2024-11-11","2024-11-11 18:30\n付款时间2024-11-12 18:30"] {
             precondition(shortcut("支付成功\n门店\n￥18.00\n付款时间" + invalid) == nil)
         }
+        let refundDetail = ["账单详情","退款成功","便利店","实付￥100.00","退款金额￥18.00"]
+        for detail in [refundDetail, ["账单详情","退款已到账","退款金额","￥18.00","实付￥100.00"],
+                       ["账单详情","退款成功","实际退款金额：18.00元","原付款￥100.00"]] {
+            let image = capture(detail)
+            let credit = ScreenshotPolicy.automaticBill(image)
+            precondition(credit?.type == .refund && credit?.amountCents == 1800)
+            guard case let .payments(items,_) = CaptureParser.parse(image),
+                  items.count == 1, items[0].bill.amountCents == 1800 else { fatalError("Incorrect refund in review") }
+        }
+        precondition(shortcut(refundDetail.joined(separator:"\n")) == nil)
+        for detail in [refundDetail + ["退款金额￥5.00"], ["账单详情","退款成功","实付￥100.00"],
+                       ["账单详情","退款成功","退款金额不清","￥100.00"]] {
+            let image = capture(detail)
+            precondition(ScreenshotPolicy.automaticBill(image) == nil)
+            precondition(PaymentLayoutParser.parse(image)?.ambiguousRefundAmount == true)
+        }
+        let unclearDate = capture(["支付成功","便利店","￥18.00","付款时间2024-12-3X 23:59"])
+        guard case let .payments(unclearItems,_) = CaptureParser.parse(unclearDate),
+              unclearItems.first?.bill.ambiguousPaymentTime == true else { fatalError("Lost date warning") }
+        precondition(ScreenshotPolicy.automaticBill(unclearDate) == nil)
         print("PAYMENT_DATE_AND_REFUND_CHECKS_PASSED")
         print("SHORTCUT_TEXT_CHECKS_PASSED")
         print("FAMILY_ORDER_CHECKS_PASSED")

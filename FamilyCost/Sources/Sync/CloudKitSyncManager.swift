@@ -133,6 +133,7 @@ actor CloudKitSyncManager {
         record["feeCents"] = tx.feeCents as CKRecordValue
         record["refundOf"] = tx.refundOf as CKRecordValue?
         record["duplicateOf"] = tx.duplicateOf as CKRecordValue?
+        record["separateFrom"] = tx.separateFrom as CKRecordValue?
         record["pendingTransfer"] = (tx.unresolvedTransfer ? 1 : 0) as CKRecordValue
         record["needsReview"] = (tx.needsReview ? 1 : 0) as CKRecordValue
         record["eventTag"] = tx.eventTag as CKRecordValue
@@ -183,6 +184,7 @@ actor CloudKitSyncManager {
         tx.feeCents = record["feeCents"] as? Int ?? 0
         tx.refundOf = record["refundOf"] as? String
         tx.duplicateOf = record["duplicateOf"] as? String
+        tx.separateFrom = record["separateFrom"] as? String
         tx.unresolvedTransfer = (record["pendingTransfer"] as? Int ?? 0) == 1
         tx.needsReview = (record["needsReview"] as? Int ?? 0) == 1
         tx.eventTag = record["eventTag"] as? String ?? ""

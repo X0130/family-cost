@@ -834,6 +834,14 @@ final class AppViewModel: ObservableObject {
         if applyBatch(receipt.rows,change:.delete) { entryNotice = nil }
     }
 
+    func completeOriginal(_ original:TransactionRecord, discarding copy:TransactionRecord, source:String) {
+        guard let rows = attempt({
+            try DatabaseManager.shared.completeOriginal(original,discarding:copy,source:source)
+        }) else { return }
+        showUndoToast(message:"原单已入账，可恢复另一笔待核对记录",ids:[copy.id])
+        syncChanges(rows)
+    }
+
     func deleteTransaction(_ tx: TransactionRecord, keeping original:TransactionRecord? = nil) {
         if let deleted = change({ try DatabaseManager.shared.softDeleteTransaction(id:tx.id,keeping:original,expected:original == nil ? nil : tx) }) {
             if deleted.ledgerId == DatabaseManager.familyLedgerID {

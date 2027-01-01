@@ -94,6 +94,7 @@ struct PocketReview: View {
     @EnvironmentObject private var model: AppViewModel
     @Environment(\.dismiss) private var dismiss
     @AppStorage("fc_hide_amounts") private var hidden = false
+    @AppStorage("fc15_mask_names") private var maskNames = false
     @AppStorage("fc15_localOnly") private var localOnly = false
     @State private var chosen: String
     @State private var filePicker = false
@@ -419,7 +420,7 @@ struct PocketReview: View {
                 Section("家庭账本已有此订单") {
                     ForEach(membersToCheck) { item in
                         if let old = previous[item.match.existingID ?? ""] {
-                            LabeledContent(item.line.merchant,value:MoneyFormat.yuan(fromCents:item.line.cents))
+                            LabeledContent(displayTitle(item),value:MoneyFormat.yuan(fromCents:item.line.cents))
                             OrderCorrection(existing:old,order:item.line.order,priorTransfer:item.line.priorTransfer,
                                 label:item.line.member,members:members,proposed:item.memberID,purpose:item.line.merchant,
                                 category:item.category,account:account)
@@ -431,11 +432,15 @@ struct PocketReview: View {
             if shown.count < exact.count {
                 DisclosureGroup("其他重复订单 · 已跳过 \(exact.count - shown.count) 笔") {
                     ForEach(exact.filter { !shown.contains($0.id) }) { item in
-                        LabeledContent(item.line.merchant,value:MoneyFormat.yuan(fromCents:item.line.cents))
+                        LabeledContent(displayTitle(item),value:MoneyFormat.yuan(fromCents:item.line.cents))
                     }
                 }
             }
         }
+    }
+
+    private func displayTitle(_ item:PocketDraft) -> String {
+        maskNames ? item.title : item.line.merchant
     }
 
     private func row(_ item:PocketDraft) -> some View {
@@ -451,16 +456,16 @@ struct PocketReview: View {
                 Image(systemName:item.selected ? "checkmark.circle.fill" : "circle").font(.title3)
                     .frame(width:44,height:44).contentShape(Rectangle())
             }.buttonStyle(.borderless)
-                .accessibilityLabel((item.selected ? "取消选择" : "选择") + item.line.merchant)
+                .accessibilityLabel((item.selected ? "取消选择" : "选择") + displayTitle(item))
             Button { editing = item } label: {
                 VStack(alignment:.leading,spacing:5) {
                     ViewThatFits(in:.horizontal) {
                         HStack {
-                            Text(item.line.merchant).fixedSize()
+                            Text(displayTitle(item)).fixedSize()
                             Spacer(minLength:8)
                             amount(item).fixedSize()
                         }
-                        VStack(alignment:.leading) { Text(item.line.merchant).lineLimit(2); amount(item) }
+                        VStack(alignment:.leading) { Text(displayTitle(item)).lineLimit(2); amount(item) }
                     }
                     Text(detail(item)).font(.caption).foregroundStyle(.secondary)
                     if !item.match.clear {
@@ -469,7 +474,7 @@ struct PocketReview: View {
                         Text(others.first(where:{ $0.id == item.otherID })?.name ?? "选择另一家庭账户")
                             .font(.caption).foregroundStyle(.tint)
                     } else if item.needsCheck {
-                        Text(item.line.method + " · 点开核对").font(.caption).foregroundStyle(.secondary)
+                        Text(maskNames ? "点开核对" : item.line.method + " · 点开核对").font(.caption).foregroundStyle(.secondary)
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
             }.buttonStyle(.plain)
@@ -481,11 +486,11 @@ struct PocketReview: View {
     private func detail(_ item:PocketDraft) -> String {
         let line = item.line
         let stamp = Self.formatter.string(from:line.date)
-        return stamp + (line.missingClock ? "（时间待核）" : "") + " · " + item.title + " · " + (members[item.memberID] ?? "待选成员")
+        return stamp + (line.missingClock ? "（时间待核）" : "") + (maskNames ? "" : " · " + item.title) + " · " + (members[item.memberID] ?? "待选成员")
     }
     private func comparison(_ item:PocketDraft) -> String {
         if let old = item.match.possible.compactMap({ previous[$0] }).first {
-            return "账本已有 " + old.merchant + " · " + old.paidByName + " · " + Self.formatter.string(from:old.occurredDate)
+            return "账本已有 " + (maskNames ? BillCategory.find(old.categoryId).name : old.merchant) + " · " + old.paidByName + " · " + Self.formatter.string(from:old.occurredDate)
         }
         return "本次导入中有相近交易"
     }
@@ -646,6 +651,8 @@ struct PocketNoticeSheet:View {
     let similar:[PocketNotice]
     let accounts:[Account]
     let preferred:String
+    let ignore:([PocketNotice])->Void
+    @AppStorage("fc15_mask_names") private var maskNames = false
     let saved:(String,[TransactionRecord])->Void
     @EnvironmentObject private var model:AppViewModel
     @Environment(\.dismiss) private var dismiss
@@ -734,17 +741,13 @@ struct PocketNoticeSheet:View {
                     get:{ duplicate != nil },set:{ if !$0 { duplicate = nil } }),
                     titleVisibility:.visible,presenting:duplicate) { approved in
                         Button(similar.isEmpty ? "已记过，忽略通知" : "已记过，忽略本组通知") {
-                            do {
-                                try DatabaseManager.shared.ignorePocketNotice(notice.id,similar:similar)
-                                NotificationCenter.default.post(name:.pocketInboxChanged,object:nil)
-                                model.triggerRemoteSync(reason:"小荷包通知已忽略")
-                                dismiss()
-                            } catch { issue = error.localizedDescription }
+                            ignore([notice] + similar)
+                            dismiss()
                         }
                         Button("确认是另一笔，仍然入账") { commit(approved:approved) }
                     } message: { approved in
                         if let old = rows.first(where:{ approved.possible.contains($0.id) }) {
-                            Text(old.merchant + " · " + MoneyFormat.yuan(fromCents:old.amountCents) + "\n"
+                            Text((maskNames ? BillCategory.find(old.categoryId).name : old.merchant) + " · " + MoneyFormat.yuan(fromCents:old.amountCents) + "\n"
                                  + old.paidByName + " · " + old.occurredDate.formatted(date:.abbreviated,time:.shortened))
                         }
                     }
@@ -1036,6 +1039,76 @@ private func verifyHouseholdReview(account:Account,time:Int64) throws {
     """
     let bills = BillCSVImporter.parseRows(from:csv).rows
     precondition(bills.map(\.type) == [.expense,.refund] && bills[0].amountCents - bills[1].amountCents == 8200)
+    // Two stores each post while offline. On reconnect both must keep the same
+    // receipt, including if the bank gets the family packet first.
+    let phone = try makeStore(), tablet = try makeStore()
+    let slip = try phone.insertScreenshot(bill("capture:offline",midnight-20)).record
+    var alert = bill("sms-local:test",midnight+20)
+    alert.merchant = "银行交易"
+    let debit = try tablet.insertAutomated(alert).record
+    let slipPacket = try phone.makeSanitizedFamilySyncPacket()
+    let debitPacket = try tablet.makeSanitizedFamilySyncPacket()
+    _ = try tablet.applyFamilySyncPacket(slipPacket)
+    _ = try phone.applyFamilySyncPacket(debitPacket)
+    for store in [phone,tablet] {
+        let pending = try store.fetchPendingReviewTransactions().first { $0.id == debit.id }
+        let balance = try store.fetchAccountBalanceSummaries().first { $0.id == account.id }?.currentBalanceCents
+        precondition(pending?.duplicateOf == slip.id && balance == account.initialBalanceCents - 1800)
+    }
+    _ = try phone.confirmTransactionReview(id:debit.id)
+    let approved = try phone.makeSanitizedFamilySyncPacket()
+    let transmitted = try JSONDecoder().decode(FamilySyncPacket.self,from:JSONEncoder().encode(approved))
+    _ = try tablet.applyFamilySyncPacket(transmitted)
+    _ = try tablet.applyFamilySyncPacket(debitPacket)
+    let restored = try makeStore()
+    _ = try restored.applyFamilySyncPacket(transmitted)
+    for store in [phone,tablet,restored] {
+        let separate = try store.transaction(id:debit.id)
+        let balance = try store.fetchAccountBalanceSummaries().first { $0.id == account.id }?.currentBalanceCents
+        precondition(separate?.separateFrom == slip.id && balance == account.initialBalanceCents - 3600)
+    }
+    let channels = [bill("wallet:example",midnight),alert,slip]
+    for order in [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]] {
+        let store = try makeStore()
+        for i in order {
+            try store.upsertRemoteRecord(DatabaseManager.outbound(channels[i],shared:[account.id]))
+            let posted = try store.fetchTransactions(scope:.family)
+            let value = try store.fetchAccountBalanceSummaries().first { $0.id == account.id }?.currentBalanceCents
+            precondition(posted.count == 1 && value == account.initialBalanceCents - 1800)
+        }
+        let pending = try store.fetchPendingReviewTransactions()
+        let original = try store.fetchTransactions(scope:.family).first
+        precondition(pending.count == 2 && pending.allSatisfy { $0.duplicateOf == original?.id })
+    }
+    let ignoreStore = try makeStore()
+    let queued = [push(0),push(120)], arriving = push(130)
+    for row in queued + [arriving] { try ignoreStore.enqueuePocketNotice(row) }
+    try ignoreStore.ignorePocketNotices(queued)
+    let stillPending = try ignoreStore.pendingPocketNotices()
+    precondition(stillPending == [arriving])
+    let third = try makeStore()
+    var familyMember = bill("wallet:family",midnight)
+    familyMember.paidByMemberId = "another"
+    _ = try third.insertAutomated(familyMember)
+    _ = try third.applyFamilySyncPacket(slipPacket)
+    let unrelated = try third.fetchTransactions(scope:.family)
+    precondition(unrelated.count == 2)
+
+    let incomplete = try makeStore()
+    let unassigned = try incomplete.insertScreenshot(absent).record
+    let second = try incomplete.insertAutomated(bill("sms-local:paid",midnight+3610)).record
+    precondition(second.duplicateOf == unassigned.id && unassigned.requiresAccount)
+    do {
+        _ = try incomplete.completeOriginal(unassigned,discarding:second,source:"missing")
+        preconditionFailure("Inactive account accepted")
+    } catch is LedgerError {}
+    let kept = try incomplete.completeOriginal(unassigned,discarding:second,source:account.id)
+    let amount = try incomplete.fetchAccountBalanceSummaries().first { $0.id == account.id }?.currentBalanceCents
+    precondition(kept[0].includedInReceipt && kept[1].isDeleted && amount == account.initialBalanceCents - 1800)
+    do {
+        _ = try incomplete.completeOriginal(unassigned,discarding:second,source:account.id)
+        preconditionFailure("Stale confirmation applied twice")
+    } catch is LedgerError {}
     print("AUTOMATION_HOUSEHOLD_CHECKS_PASSED")
 }
 #endif

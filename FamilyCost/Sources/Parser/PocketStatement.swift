@@ -205,6 +205,7 @@ struct PocketStatement {
                 result.failed = skipped
                 for entry in items {
                     let b = entry.bill
+                    guard !b.ambiguousRefundAmount else { result.failed += 1; continue }
                     let method = isPocket(b.paymentMethod) && tokens.indices.contains { i in
                         let token = tokens[i]
                         guard let label = ["付款方式","支付方式","扣款方式"].first(where:{ token.contains($0) }) else { return false }
@@ -215,10 +216,11 @@ struct PocketStatement {
                     guard method || move else { result.ignored += 1; continue }
                     let day = items.count == 1 ? tokens.filter { !$0.contains("¥") && CaptureParser.find(moneyPattern,in:$0) == nil && ($0.contains("年") || $0.contains("月") || $0.contains("天") || $0.contains("-") || $0.contains("/")) }.compactMap { CaptureParser.find(dayPattern,in:$0) }.first : nil
                     let clock = entry.clock ?? (items.count == 1 ? tokens.dropFirst().compactMap { CaptureParser.find(clockPattern,in:$0) }.first : nil)
-                    guard let date = dateFor(day,clock,now:now) else { result.failed += 1; continue }
+                    guard let date = b.created ?? dateFor(day,clock,now:now) else { result.failed += 1; continue }
                     result.rows.append(PocketLine(merchant:b.merchant,cents:b.amountCents,type:b.type,date:date,
                         incoming:b.suggestedNote.contains("转入"),method:method ? b.paymentMethod : b.merchant,order:b.orderKey,priorTransfer:b.priorTransfer,
-                        inferredDay:day == nil,missingClock:clock == nil,uncertain:clock == nil || b.type == .transfer || b.paymentMethod.contains("+") || b.paymentMethod.contains("组合")))
+                        inferredDay:b.created == nil && day == nil,missingClock:b.created == nil && clock == nil,
+                        uncertain:b.ambiguousPaymentTime || (b.created == nil && clock == nil) || b.type == .transfer || b.paymentMethod.contains("+") || b.paymentMethod.contains("组合")))
                 }
             }
             return result

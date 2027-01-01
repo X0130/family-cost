@@ -55,20 +55,44 @@ struct PocketInboxList:View {
     @State private var inspecting:PocketGroup?
     @State private var split = Set<String>()
     @State private var ignoring:PocketNotice?
+    @State private var stagedIgnore:PocketSelection?
     @State private var batch:PocketSelection?
     @State private var confirmed:[TransactionRecord] = []
     @State private var receipt = false
     @State private var issue:String?
     @ScaledMetric private var mark:CGFloat = 22
 
-    private var visible:[PocketNotice] { notices.filter(filter.includes) }
-    private var groups:[PocketGroup] {
-        PocketGroup.make(visible).flatMap { group -> [PocketGroup] in
-            if group.all.contains(where:{ split.contains($0.id) }) {
-                return group.all.map { PocketGroup(first:$0) }
-            }
-            return [group]
-        }
+    private var visible:[PocketNotice] {
+        let excluded = Set((stagedIgnore?.rows ?? []).map(\.id))
+        return notices.filter { !excluded.contains($0.id) && filter.includes($0) }
+    }
+    private func isSplit(_ group:PocketGroup) -> Bool {
+        group.combined && group.all.contains { split.contains($0.id) }
+    }
+
+    // Delay the irreversible shared close, so Undo never resurrects a notice
+    // that another family member already posted while the banner was visible.
+    private func stageIgnore(_ rows:[PocketNotice]) {
+        var pending = stagedIgnore?.rows ?? []
+        let staged = Set(pending.map(\.id))
+        pending.append(contentsOf:rows.filter { !staged.contains($0.id) })
+        selected.subtract(rows.map(\.id))
+        stagedIgnore = PocketSelection(rows:pending)
+    }
+    private func finishIgnore(_ pending:PocketSelection) {
+        guard pending.id == stagedIgnore?.id else { return }
+        stagedIgnore = nil
+        do {
+            try DatabaseManager.shared.ignorePocketNotices(pending.rows)
+            NotificationCenter.default.post(name:.pocketInboxChanged,object:nil)
+            model.triggerRemoteSync(reason:"小荷包通知已忽略")
+        } catch { issue = error.localizedDescription }
+        refresh()
+    }
+    private func undoIgnore(_ pending:PocketSelection) {
+        guard pending.id == stagedIgnore?.id else { return }
+        stagedIgnore = nil
+        refresh()
     }
     private var posted:Int { confirmed.filter(\.includedInReceipt).count }
     private func refreshReceipt() {
@@ -78,8 +102,9 @@ struct PocketInboxList:View {
     }
 
     var body:some View {
-        let rows = groups
-        let singles = rows.filter { !$0.combined && !split.contains($0.first.id) }.map(\.first)
+        let rows = PocketGroup.make(visible)
+        let count = rows.reduce(0) { $0 + (isSplit($1) ? $1.all.count : 1) }
+        let singles = rows.filter { !$0.combined }.map(\.first)
         let ids = Set(singles.map(\.id))
         let chosen = singles.filter { selected.contains($0.id) }
         List {
@@ -96,7 +121,9 @@ struct PocketInboxList:View {
                 }
             }
             if rows.isEmpty {
-                if notices.isEmpty {
+                if stagedIgnore != nil {
+                    EmptyView()
+                } else if notices.isEmpty {
                     ContentUnavailableView {
                         Label("暂无待核对通知",systemImage:"checkmark.circle")
                     } description: {
@@ -111,12 +138,10 @@ struct PocketInboxList:View {
                 }
             } else {
                 Section {
-                    ForEach(rows) { group in
-                        if group.combined { groupedRow(group) } else { row(group.first) }
-                    }
+                    ForEach(rows) { group in groupRows(group) }
                 } header: {
                     HStack {
-                        if filter.label.isEmpty { Text("待核对 · \(rows.count) 笔") }
+                        if filter.label.isEmpty { Text("待核对 · \(count) 笔") }
                         else {
                             Button { filter = PocketFilter() } label: {
                                 Label(filter.label,systemImage:"xmark.circle")
@@ -124,7 +149,7 @@ struct PocketInboxList:View {
                         }
                         Spacer(minLength:12)
                         if !ids.isEmpty {
-                            Button(selected == ids ? "取消全选" : (ids.count == rows.count ? "全选" : "全选单条")) {
+                            Button(selected == ids ? "取消全选" : (ids.count == count ? "全选" : "全选单条")) {
                                 selected = selected == ids ? [] : ids
                             }.fixedSize().frame(minHeight:44)
                         }
@@ -135,21 +160,37 @@ struct PocketInboxList:View {
         .modifier(LedgerWidth())
         .refreshable { await model.refreshFromCloud(); refresh() }
         .safeAreaInset(edge:.bottom) {
-            if !chosen.isEmpty {
-                Button {
-                    if accounts.isEmpty { settingsOpen = true }
-                    else { batch = PocketSelection(rows:chosen) }
-                } label: {
-                    Text(accounts.isEmpty ? "设置家庭小荷包" : "核对所选 \(chosen.count) 笔")
-                        .font(.headline).frame(maxWidth:.infinity,minHeight:36)
-                }.buttonStyle(.borderedProminent).controlSize(.large)
-                    .frame(maxWidth:580).padding().background(.bar)
+            VStack(spacing:0) {
+                if let pending = stagedIgnore {
+                    HStack {
+                        Text("已忽略 \(pending.rows.count) 条通知").font(.subheadline)
+                            .accessibilityAddTraits(.updatesFrequently)
+                        Spacer()
+                        Button("撤销") { undoIgnore(pending) }.frame(minWidth:52,minHeight:44)
+                    }.padding(.horizontal).background(.bar)
+                }
+                if !chosen.isEmpty {
+                    Button {
+                        if accounts.isEmpty { settingsOpen = true }
+                        else { batch = PocketSelection(rows:chosen) }
+                    } label: {
+                        Text(accounts.isEmpty ? "设置家庭小荷包" : "核对所选 \(chosen.count) 笔")
+                            .font(.headline).frame(maxWidth:.infinity,minHeight:36)
+                    }.buttonStyle(.borderedProminent).controlSize(.large)
+                        .frame(maxWidth:580).padding().background(.bar)
+                }
             }
         }
+        .task(id:stagedIgnore?.id) {
+            guard let pending = stagedIgnore else { return }
+            do { try await Task.sleep(for:.seconds(6)) } catch { return }
+            finishIgnore(pending)
+        }
+        .onDisappear { if let pending = stagedIgnore { finishIgnore(pending) } }
         .onChange(of:filter) { _,_ in selected.removeAll() }
         .onChange(of:ids) { _,latest in selected.formIntersection(latest) }
         .sheet(item:$inspecting,onDismiss:refresh) { group in
-            PocketNoticeSheet(notice:group.first,similar:group.others,accounts:accounts,preferred:preferred) { _,bills in
+            PocketNoticeSheet(notice:group.first,similar:group.others,accounts:accounts,preferred:preferred,ignore:stageIgnore) { _,bills in
                 selected.subtract(group.all.map(\.id))
                 confirmed = bills
             }
@@ -166,17 +207,25 @@ struct PocketInboxList:View {
             get:{ ignoring != nil },set:{ if !$0 { ignoring = nil } }),
             titleVisibility:.visible,presenting:ignoring) { note in
             Button("忽略，不入账",role:.destructive) {
-                do {
-                    try DatabaseManager.shared.ignorePocketNotice(note.id)
-                    NotificationCenter.default.post(name:.pocketInboxChanged,object:nil)
-                    refresh()
-                    model.triggerRemoteSync(reason:"小荷包通知已忽略")
-                } catch { issue = error.localizedDescription; refresh() }
+                stageIgnore([note])
             }
         } message: { _ in Text("同步后家人也将移除这条通知，原账单不受影响。") }
         .alert("未能处理通知",isPresented:Binding(get:{ issue != nil },set:{ if !$0 { issue = nil } })) {
             Button("好") { issue = nil }
         } message: { Text(issue ?? "") }
+    }
+
+    @ViewBuilder private func groupRows(_ group:PocketGroup) -> some View {
+        if isSplit(group) {
+            HStack {
+                Text("分开核对 · \(group.all.count) 条").font(.footnote).foregroundStyle(.secondary)
+                Spacer()
+                Button("重新合并") { split.subtract(group.all.map(\.id)) }
+                    .buttonStyle(.borderless).frame(minHeight:44)
+                    .accessibilityHint("恢复相似通知分组，暂不入账")
+            }
+            ForEach(group.all) { note in row(note,separate:true) }
+        } else if group.combined { groupedRow(group) } else { row(group.first,separate:false) }
     }
 
     private func groupedRow(_ group:PocketGroup) -> some View {
@@ -200,10 +249,10 @@ struct PocketInboxList:View {
         }.padding(.vertical,4)
     }
 
-    private func row(_ note:PocketNotice) -> some View {
+    private func row(_ note:PocketNotice,separate:Bool) -> some View {
         let picked = selected.contains(note.id)
         return HStack(spacing:4) {
-            if split.contains(note.id) {
+            if separate {
                 Image(systemName:"arrow.triangle.branch").foregroundStyle(.secondary)
                     .frame(minWidth:44).accessibilityLabel("单独核对")
             } else {
@@ -235,7 +284,7 @@ struct PocketInboxList:View {
                     }.font(.body.weight(.medium))
                     Text(note.pocket + " · " + note.date.formatted(.dateTime.month().day().hour().minute().second()))
                         .font(.footnote).foregroundStyle(.secondary)
-                    if split.contains(note.id) { Text("单独核对").font(.caption).foregroundStyle(LedgerPalette.pine) }
+
                 }.frame(maxWidth:.infinity,minHeight:48,alignment:.leading).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityHint("单独核对这笔通知")
         }

@@ -717,11 +717,17 @@ private struct ReviewBillRow:View {
     @State private var source = ""
     @State private var target = ""
     @State private var remember = false
+    @State private var originalAccount = ""
     @State private var createAccount = false
 
     private var family:Bool { tx.ledgerId == DatabaseManager.familyLedgerID }
     private var accounts:[AccountBalanceSummary] {
-        model.accountSummaries.filter { $0.account.ledgerId == tx.ledgerId && ($0.account.scope == .shared) == family }
+        model.accountSummaries.filter { $0.account.ledgerId == tx.ledgerId && ($0.account.scope == .shared) == family && !WalletPrefs.archived.contains($0.id) }
+    }
+    private var canCompleteOriginal:Bool {
+        guard let original, original.requiresAccount else { return false }
+        return original.paidByMemberId == tx.paidByMemberId && original.type == tx.type &&
+            original.amountCents == tx.amountCents && original.ledgerId == tx.ledgerId
     }
     private var canConfirm:Bool {
         guard tx.unresolvedTransfer else { return true }
@@ -781,7 +787,12 @@ private struct ReviewBillRow:View {
 
     private var actions:some View {
         Group {
-            if let original {
+            if let original, canCompleteOriginal {
+                Button("只记原单") {
+                    model.completeOriginal(original,discarding:tx,source:originalAccount)
+                    if model.problem == nil { reviews += 1 }
+                }.buttonStyle(.borderedProminent).disabled(!accounts.contains { $0.id == originalAccount })
+            } else if let original {
                 Button("仅留原单") {
                     model.deleteTransaction(tx,keeping:original)
                     if model.problem == nil { reviews += 1 }
@@ -808,8 +819,18 @@ private struct ReviewBillRow:View {
             if let original {
                 Divider()
                 summary(original,original:true)
-                Text(original.requiresAccount ? "原单还需选账户，两笔均未入账。" : "本笔暂未入账。")
-                    .font(.footnote).foregroundStyle(.secondary)
+                if canCompleteOriginal {
+                    if accounts.isEmpty {
+                        if !tx.unresolvedTransfer { Button("新建账户") { createAccount = true }.buttonStyle(.borderless) }
+                    } else {
+                        picker("原单入账账户",$originalAccount)
+                    }
+                    Text("选好账户后可只记原单。保留两笔时，原单仍待选账户。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    Text(original.requiresAccount ? "原单还需选账户，两笔均未入账。" : "本笔暂未入账。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
             } else if tx.duplicateOf != nil {
                 Text("当前账本找不到有效原单，请刷新后核对。本笔暂未入账。").font(.footnote).foregroundStyle(.secondary)
             } else if tx.requiresAccount {
@@ -824,6 +845,7 @@ private struct ReviewBillRow:View {
         .onChange(of:tx,initial:true) { _,bill in
             source = bill.accountId.flatMap { id in accounts.contains(where:{ $0.id == id }) ? id : nil } ?? ""
             target = bill.targetAccountId ?? ""
+            originalAccount = canCompleteOriginal ? source : ""
             remember = false
         }
         .sheet(isPresented:$createAccount) { AddAccountSheet(scope:family ? .shared : .private,pocket:false) }

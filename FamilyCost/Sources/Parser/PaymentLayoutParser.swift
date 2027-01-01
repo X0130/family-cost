@@ -20,7 +20,7 @@ enum PaymentChannel: String {
 struct ParsedBill {
     let channel: PaymentChannel
     let type: TransactionType
-    let amountCents: Int
+    var amountCents: Int
     let merchant: String
     let paymentMethod: String
     var suggestedNote: String = ""
@@ -31,6 +31,7 @@ struct ParsedBill {
     var payerLabel = ""
     var created: Date?
     var ambiguousPaymentTime = false
+    var ambiguousRefundAmount = false
 }
 
 // Only the digest is stored in a transaction. A shared order must have the same
@@ -225,10 +226,10 @@ enum ScreenshotPolicy {
         let blocked = ["交易失败","交易取消","支付取消","付款取消","尚未支付","已关闭","未支付","等待付款","未付款","待扣费","支付待确认","待确认付款","待收款",
                        "等待支付","去付款","立即付款","立即支付","待扣款","付款中","支付中","退款失败","还款成功","提现成功","转账","提现到"]
         guard !blocked.contains(where:{ text.contains($0) }), !CaptureParser.needsReview(lines),
-              var bill = PaymentLayoutParser.parse(lines), !bill.ambiguousPaymentTime, bill.type != .transfer else { return nil }
+              var bill = PaymentLayoutParser.parse(lines), !bill.ambiguousPaymentTime, !bill.ambiguousRefundAmount, bill.type != .transfer else { return nil }
         // Never fall back to a list price when the actual payment contains
         // unparsed discount text or disagrees with the selected amount.
-        for (index,row) in rows.enumerated() where row.contains("实付") || row.contains("实际支付") {
+        for (index,row) in rows.enumerated() where bill.type != .refund && (row.contains("实付") || row.contains("实际支付")) {
             var actual = row
             if ["实付","实付款","实付金额","实际支付"].contains(row.trimmingCharacters(in:CharacterSet(charactersIn:":："))) {
                 guard index + 1 < rows.count else { return nil }
@@ -237,7 +238,7 @@ enum ScreenshotPolicy {
             guard PaymentLayoutParser.paymentCents(actual) == bill.amountCents else { return nil }
         }
         let prices = rows.filter { CaptureParser.find(#"^[+\-−]?[¥￥]?\d+(?:,\d{3})*\.\d{2}元?$"#,in:$0) != nil }
-        if prices.count > 1 && !text.contains("实付") && bill.channel != .paperReceipt { return nil }
+        if bill.type != .refund && prices.count > 1 && !text.contains("实付") && bill.channel != .paperReceipt { return nil }
         if bill.type == .refund {
             guard !BankTextParser.isFailedOrPromo(text),
                   ["已退款","退款成功","已退回","退款到账","退款已到账","退款入账","退款已入账"].contains(where:{text.contains($0)}) else { return nil }
@@ -261,7 +262,7 @@ enum ScreenshotPolicy {
 
 enum PaymentLayoutParser {
     private static let standardAnchors = [
-        "支付成功", "付款成功", "付款方式", "支付方式", "扣款方式", "退款成功", "退款已到账", "退款已入账",
+        "支付成功", "付款成功", "付款方式", "支付方式", "扣款方式", "退款成功", "退款已到账", "退款已入账", "退款到账", "退款金额", "已退回",
         "账单详情", "交易单号", "商户单号", "收款方", "订单金额", "实付金额"
     ]
 
@@ -303,7 +304,10 @@ enum PaymentLayoutParser {
             let rows = CaptureParser.rows(lines)
             if PaymentOrder.isMemberDetail(rows) { return PaymentOrder.memberExpense(rows) }
             guard var bill = parseStandardPayment(lines:lines,joined:joined) else { return nil }
-            if bill.type == .refund && BankTextParser.isFailedOrPromo(joined) { return nil }
+            if bill.type == .refund {
+                guard !BankTextParser.isFailedOrPromo(joined) else { return nil }
+                applyRefundAmount(rows,to:&bill)
+            }
             if bill.type == .expense, bill.channel == .alipay ||
                 (joined.contains("账单详情") && joined.contains("交易成功") && !joined.contains("微信")) {
                 bill.orderKey = PaymentOrder.alipayKey(rows)
@@ -313,7 +317,10 @@ enum PaymentLayoutParser {
             return bill
         }
         guard var bill = parseFallbackReceiptOrOrder(lines:lines,joined:joined) else { return nil }
-        if bill.type == .refund && BankTextParser.isFailedOrPromo(joined) { return nil }
+        if bill.type == .refund {
+            guard !BankTextParser.isFailedOrPromo(joined) else { return nil }
+            applyRefundAmount(CaptureParser.rows(lines),to:&bill)
+        }
         PaymentOrder.applyPaymentTime(CaptureParser.rows(lines),to:&bill)
         return bill
     }
@@ -464,11 +471,46 @@ enum PaymentLayoutParser {
         return Int((val * 100.0).rounded())
     }
 
+    // The largest number on a partially refunded order is usually the purchase.
+    // Never allow the generic receipt scorer to determine the amount of a credit.
+    fileprivate static func applyRefundAmount(_ rows:[String],to bill:inout ParsedBill) {
+        let fields = ["本次退款金额","实际退款金额","退款到账金额","实际退款","本次退款","退款金额","到账金额"]
+        let statuses = ["退款成功","退款已到账","退款到账","退款已入账","退款入账","已退回","已退款"]
+        let number = #"^[+−-]?¥?[+−-]?(?:\d{1,3}(?:,\d{3})+|\d{1,7})(?:\.\d{1,2})?元?$"#
+        func amount(_ value:String) -> Int? {
+            guard value.range(of:number,options:.regularExpression) != nil else { return nil }
+            return parseFirstMoneyCents(in:value)
+        }
+        var explicit = Set<Int>(), standalone = Set<Int>()
+        var unclear = false
+        for (i,row) in rows.enumerated() {
+            if let price = amount(row), row.contains("¥") || row.contains(".") || row.contains("元") {
+                standalone.insert(price)
+            }
+            guard let label = (fields + statuses).first(where:{ row.hasPrefix($0) }) else { continue }
+            var value = String(row.dropFirst(label.count)).trimmingCharacters(in:CharacterSet(charactersIn:":："))
+            if fields.contains(label) {
+                if value.isEmpty && i+1 < rows.count { value = rows[i+1] }
+                if let price = amount(value) { explicit.insert(price) }
+                else { unclear = true }
+            } else if let price = amount(value) { explicit.insert(price) }
+        }
+        let purchase = ["实付","原付","原消费","实际支付","支付金额","付款金额","订单金额","交易金额","合计","总计","部分退款"]
+        let hasPurchase = rows.contains { row in purchase.contains { row.contains($0) } }
+        let options = explicit.isEmpty && !hasPurchase ? standalone : explicit
+        if !unclear, options.count == 1, let value = options.first {
+            bill.amountCents = value
+        } else {
+            bill.amountCents = 0
+            bill.ambiguousRefundAmount = true
+        }
+    }
+
     // Both Vision and text-only shortcuts must agree on which rows can be prices.
     fileprivate static func paymentCents(_ text:String) -> Int? {
         let raw = text.filter { !$0.isWhitespace }
             .replacingOccurrences(of:"−",with:"-").replacingOccurrences(of:"．",with:".")
-        let money = #"^(?:(?:实付金额|实付款|实付|实际支付|付款金额|支付金额|订单金额|交易金额|合计|总计|退款金额|收款金额|支付成功|付款成功)[:：]?)?[+-]?[¥￥]?[+-]?(?:\d{1,3}(?:,\d{3})+|\d{1,7})(?:\.\d{1,2})?元?$"#
+        let money = #"^(?:(?:实付金额|实付款|实付|实际支付|付款金额|支付金额|订单金额|交易金额|合计|总计|本次退款金额|实际退款金额|退款到账金额|退款金额|实际退款|本次退款|到账金额|退款成功|退款已到账|退款到账|退款已入账|已退回|已退款|收款金额|支付成功|付款成功)[:：]?)?[+-]?[¥￥]?[+-]?(?:\d{1,3}(?:,\d{3})+|\d{1,7})(?:\.\d{1,2})?元?$"#
         guard raw.range(of:money,options:.regularExpression) != nil,
               raw.contains(".") || raw.contains("¥") || raw.contains("￥") || raw.contains("元") ||
                 raw.contains("付") || raw.contains("金额") || raw.hasPrefix("-") || raw.hasPrefix("+") else { return nil }
@@ -521,7 +563,7 @@ enum PaymentLayoutParser {
             .filter { $0.box.midY > amountLine.box.maxY && $0.box.midY < amountLine.box.maxY + 0.14 }
             .filter { line in
                 let t = line.text
-                return !["支付成功","付款成功","交易成功","已完成","账单详情","付款方式","商品说明","全称","交易详情","收款方","订单号"].contains(where:{ t.contains($0) }) && t.count >= 2 && t.contains(where:{ $0.isLetter })
+                return !["支付成功","付款成功","交易成功","退款","已退回","实付","已完成","账单详情","付款方式","商品说明","全称","交易详情","收款方","订单号"].contains(where:{ t.contains($0) }) && t.count >= 2 && t.contains(where:{ $0.isLetter })
             }
             .sorted { $0.box.midY < $1.box.midY }
 
@@ -697,7 +739,9 @@ enum CaptureParser {
         let feed = isTransfer(all) || anchors.count > 1 || all.contains("支付消息") || anchors.contains { i in
             i > 0 && find(time,in:items[i-1]) != nil
         }
-        if !feed {
+        let refundDetail = all.contains("退款") && !all.contains("支付消息") &&
+            (all.contains("账单详情") || all.contains("退款详情") || all.contains("退款金额"))
+        if !feed || refundDetail {
             guard !failed.contains(where:{all.contains($0)}), let single = PaymentLayoutParser.parse(lines) else { return .unreadable }
             return .payments([Payment(bill:single,clock:nil)],skipped:0)
         }
@@ -736,6 +780,7 @@ enum CaptureParser {
             var bill = ParsedBill(channel:all.contains("支付宝") || all.contains("支付消息") ? .alipay : .unknown,
                                   type:kind,amountCents:amount,merchant:name,paymentMethod:method,
                                   suggestedNote:kind == .transfer ? label : "",confidence:0.9)
+            if kind == .refund { PaymentLayoutParser.applyRefundAmount(Array(block),to:&bill) }
             if anchors.count == 1, bill.channel == .alipay, kind == .expense {
                 bill.orderKey = PaymentOrder.alipayKey(items)
                 bill.priorTransfer = PaymentOrder.alipayKey(items,priorTransfer:true)
