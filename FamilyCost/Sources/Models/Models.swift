@@ -177,6 +177,16 @@ struct TransactionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
     var feeCents: Int = 0
     var duplicateOf: String? = nil
     var unresolvedTransfer: Bool = false
+    // The person confirming a pocket entry need not be its payer.
+    var pocketCheckerID: String? = nil
+    var pocketCheckedBy: String? = nil
+    var pocketCheckedAt: Int64? = nil
+    var includedInReceipt:Bool { !isDeleted && duplicateOf == nil && !unresolvedTransfer }
+    var pocketCheckerLabel: String? {
+        guard let name = pocketCheckedBy, !name.isEmpty else { return nil }
+        if pocketCheckerID == DatabaseManager.shared.currentMemberId { return "我" }
+        return name == "我" ? "家人" : name
+    }
     var netCost: Int {
         switch type {
         case .expense: return amountCents
@@ -214,6 +224,9 @@ struct TransactionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
         case eventTag = "event_tag"
         case partnerAckBy = "partner_ack_by"
         case partnerComment = "partner_comment"
+        case pocketCheckerID = "pocket_checker_id"
+        case pocketCheckedBy = "pocket_checked_by"
+        case pocketCheckedAt = "pocket_checked_at"
         case needsReview = "needs_review"
         case updatedAt = "updated_at"
     }
@@ -294,6 +307,9 @@ struct TransactionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
         partnerAckBy = try c.decodeIfPresent(String.self, forKey: .partnerAckBy) ?? ""
         partnerComment = try c.decodeIfPresent(String.self, forKey: .partnerComment) ?? ""
         needsReview = try c.decodeIfPresent(Bool.self, forKey: .needsReview) ?? false
+        pocketCheckerID = try c.decodeIfPresent(String.self,forKey:.pocketCheckerID)
+        pocketCheckedBy = try c.decodeIfPresent(String.self,forKey:.pocketCheckedBy)
+        pocketCheckedAt = try c.decodeIfPresent(Int64.self,forKey:.pocketCheckedAt)
         
         updatedAt = try c.decode(Int64.self, forKey: .updatedAt)
         if explicitPending == nil && type == .transfer && (accountId == nil || targetAccountId == nil) { unresolvedTransfer = true }

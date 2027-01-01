@@ -51,12 +51,6 @@ struct AccountsView: View {
     @State private var showAddGoal = false
     @State private var addingPlan:PlanPreset?
     @State private var pocketReview = false
-    @AppStorage("fc15_localOnly") private var localOnly = false
-    @State private var noticeCount = 0
-
-    private func refreshNoticeCount() {
-        noticeCount = (try? DatabaseManager.shared.pendingPocketCount()) ?? 0
-    }
     @State private var contributingGoal: SavingsGoal?
     @State private var wide = false
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -97,15 +91,6 @@ struct AccountsView: View {
                     }
                 }
                 Section {
-                    if family && !hideAmounts && !localOnly && noticeCount > 0 {
-                        Button { pocketReview = true } label: {
-                            LabeledContent {
-                                Text("\(noticeCount) 笔").foregroundStyle(.secondary)
-                            } label: {
-                                Label("小荷包通知待核对",systemImage:"tray")
-                            }
-                        }
-                    }
                     NavigationLink { MonthlyPlans() } label: {
                         LabeledContent {
                             if viewModel.visiblePlans.isEmpty {
@@ -161,9 +146,6 @@ struct AccountsView: View {
             .navigationTitle("账户")
             .navigationBarTitleDisplayMode(.inline)
             .ledgerAlert(viewModel)
-            .onAppear { refreshNoticeCount() }
-            .onReceive(NotificationCenter.default.publisher(for:.pocketInboxChanged)) { _ in refreshNoticeCount() }
-            .onChange(of:phase) { _, value in if value == .active { refreshNoticeCount() } }
             .refreshable {
                 if portfolio.items.contains(where:{ $0.kind != .other }) == true { await quotes.refresh(manual:true) }
                 await viewModel.refreshFromCloud()

@@ -102,7 +102,7 @@ struct RecordBankSMSIntent: AppIntent {
 /// Receives two Shortcuts variables. No arbitrary notification content goes to sync or AI.
 struct CollectPocketNoticeIntent: AppIntent {
     static var title: LocalizedStringResource = "小荷包通知待核对"
-    static var description = IntentDescription("从支付宝小荷包资金变动通知提取金额、成员和方向，先留在本机，核对后再记入家庭账本。")
+    static var description = IntentDescription("从支付宝小荷包资金变动通知提取金额、成员和方向，同步到家庭待核对列表，确认后再入账。")
     static var openAppWhenRun: Bool = false
     static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
@@ -124,6 +124,7 @@ struct CollectPocketNoticeIntent: AppIntent {
             try DatabaseManager.shared.enqueuePocketNotice(notice)
             reportAutomation("小荷包通知 · 已放入待核对")
             await MainActor.run { NotificationCenter.default.post(name:.pocketInboxChanged,object:nil) }
+            await RemoteCloudSyncManager.shared.syncNow(reason:"小荷包通知待核对")
             return .result(value:"已放入小荷包待核对，尚未入账")
         } catch {
             reportAutomation("小荷包通知保存失败",failed:true)

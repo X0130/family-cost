@@ -1,7 +1,7 @@
 import Foundation
 
 // Notification text has no stable order number or actual payment time. This is a
-// local inbox item, never a TransactionRecord or an order deduplication key.
+// family inbox item. It has no effect on balances before explicit confirmation.
 struct PocketNotice: Identifiable, Codable, Equatable {
     let id: String
     let pocket: String
@@ -37,6 +37,72 @@ struct PocketNotice: Identifiable, Codable, Equatable {
         guard cents > 0 else { return nil }
         return PocketNotice(id:UUID().uuidString,pocket:heading[0],member:parts[0],cents:cents,
                             incoming:parts[1] == "转入",received:Int64(now.timeIntervalSince1970))
+    }
+}
+
+// Two devices can receive independent pushes without an order number. Keep
+// their original receive times, even if the bill's transaction time is edited.
+// A match is only a review candidate. The user can retain both purchases.
+struct PocketSignal {
+    private static let prefix = "pocket-notice:"
+    let group:String
+    let time:Int64
+
+    init(_ notice:PocketNotice) {
+        group = PocketStatement.digest("\(notice.pocket.utf8.count):\(notice.pocket)\(notice.member):\(notice.direction):\(notice.cents)")
+        time = notice.received
+    }
+
+    init?(_ bill:TransactionRecord) {
+        guard bill.id.hasPrefix(PocketWire.billPrefix), bill.fingerprint.hasPrefix(Self.prefix) else { return nil }
+        let values = bill.fingerprint.dropFirst(Self.prefix.count).split(separator:":")
+        guard values.count == 2, values[0].count == 64, let received = Int64(values[1]), received > 0 else { return nil }
+        group = String(values[0])
+        time = received
+    }
+
+    var fingerprint:String { Self.prefix + group + ":" + String(time) }
+    var retained:String { "pocket-kept:" + group + ":" + String(time) }
+    func near(_ other:Self) -> Bool { group == other.group && abs(time - other.time) <= 90 }
+
+    func candidates(in rows:[TransactionRecord]) -> Set<String> {
+        Set(rows.compactMap { row -> String? in
+            guard let other = PocketSignal(row), near(other) else { return nil }
+            return row.id
+        })
+    }
+}
+
+// The deployed family service only merges specific collections by ID. Carry
+// inbox events in a separate ledger namespace in the existing wire format.
+// Old apps skip this ledger. No transport row is inserted into transactions.
+// A receipt at revision 2 always supersedes its draft at revision 1, even if
+// an offline device later sends the old draft or its clock is ahead.
+enum PocketWire {
+    static let ledger = "familycost.pocket.inbox.v1"
+    static let prefix = "fcpending_"
+    static let billPrefix = "fcposted_"
+
+    static func message(_ id:String, notice:PocketNotice? = nil) -> TransactionRecord {
+        TransactionRecord(id:prefix + id,ledgerId:ledger,accountId:nil,targetAccountId:nil,
+            type:notice?.incoming == true ? .income : .expense,amountCents:notice?.cents ?? 0,
+            categoryId:"",merchant:notice?.pocket ?? "",note:"",occurredAt:notice?.received ?? 0,
+            paidByMemberId:"",paidByName:notice?.member ?? "",paymentLabel:"",fingerprint:"",
+            isDeleted:true,updatedAt:notice == nil ? 2 : 1)
+    }
+
+    static func identifier(_ row:TransactionRecord) -> String? {
+        guard row.ledgerId == ledger, row.id.hasPrefix(prefix), row.isDeleted else { return nil }
+        let id = String(row.id.dropFirst(prefix.count))
+        return UUID(uuidString:id) == nil ? nil : id
+    }
+
+    static func pending(_ row:TransactionRecord) -> PocketNotice? {
+        guard let id = identifier(row), row.updatedAt == 1, row.occurredAt > 0,
+              row.type == .expense || row.type == .income, (1..<1_000_000_000_000).contains(row.amountCents),
+              (1...48).contains(row.merchant.count), (1...48).contains(row.paidByName.count) else { return nil }
+        return PocketNotice(id:id,pocket:row.merchant,member:row.paidByName,cents:row.amountCents,
+                            incoming:row.type == .income,received:row.occurredAt)
     }
 }
 

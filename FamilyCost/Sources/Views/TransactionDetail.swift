@@ -154,6 +154,13 @@ struct TransactionDetail: View {
                         }.buttonStyle(.borderless)
                     } else { LabeledContent("账本",value:(current.isFamilyBill ? "家庭" : "我的") + " · 跟随原单") }
                     LabeledContent("付款人", value: current.paidByName)
+                    if let checker = current.pocketCheckerLabel {
+                        LabeledContent("核对人",value:checker)
+                        if let stamp = current.pocketCheckedAt {
+                            LabeledContent("确认时间",value:Date(timeIntervalSince1970:Double(stamp)/1000)
+                                .formatted(date:.abbreviated,time:.shortened))
+                        }
+                    }
                     if current.paidByMemberId == DatabaseManager.shared.currentMemberId {
                         quickAccount(false)
                         if current.type == .transfer { quickAccount(true) }

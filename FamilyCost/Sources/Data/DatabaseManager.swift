@@ -26,6 +26,7 @@ struct PocketWrite {
     let approved: PocketMatch
     var priorTransfer = ""
     var noticeID: String? = nil
+    var pocketID: String? = nil
 }
 
 extension PocketNotice: FetchableRecord, PersistableRecord {
@@ -85,7 +86,7 @@ final class DatabaseManager {
         }
     }
 
-    #if DEBUG
+    #if DEBUG || (targetEnvironment(simulator) && FAMILY_TESTFLIGHT)
     init(testFile: URL) throws {
         let testPool = try DatabasePool(path: testFile.path)
         try migrator.migrate(testPool)
@@ -394,6 +395,14 @@ final class DatabaseManager {
                     cents INTEGER NOT NULL CHECK(cents > 0), incoming INTEGER NOT NULL,
                     received INTEGER NOT NULL
                 );
+                """)
+        }
+        migrator.registerMigration("v10_family_pocket_review") { db in
+            try db.execute(sql:"""
+                CREATE TABLE pocket_closed(id TEXT PRIMARY KEY NOT NULL);
+                ALTER TABLE transactions ADD COLUMN pocket_checker_id TEXT;
+                ALTER TABLE transactions ADD COLUMN pocket_checked_by TEXT;
+                ALTER TABLE transactions ADD COLUMN pocket_checked_at INTEGER;
                 """)
         }
         return migrator
@@ -851,9 +860,42 @@ final class DatabaseManager {
 
     // Recheck inside the same writer transaction as the entire batch. A family sync
     // while the review sheet is open must not silently change the approved result.
-    // Local drafts stay out of ledger totals, family sync and exported bills.
+    // The inbox is synchronized separately from posted bills.
     func enqueuePocketNotice(_ notice:PocketNotice) throws {
-        try dbPool.write { db in try notice.insert(db) }
+        try dbPool.write { db in
+            guard try !Self.pocketClosed(db,id:notice.id) else { return }
+            try notice.insert(db)
+        }
+    }
+
+    private static func pocketClosed(_ db:Database,id:String) throws -> Bool {
+        try String.fetchOne(db,sql:"SELECT id FROM pocket_closed WHERE id=?",arguments:[id]) != nil
+    }
+
+    @discardableResult
+    private static func closePocket(_ db:Database,id:String) throws -> Bool {
+        let removed = try PocketNotice.deleteOne(db,key:id)
+        try db.execute(sql:"INSERT OR IGNORE INTO pocket_closed(id) VALUES (?)",arguments:[id])
+        return removed || db.changesCount > 0
+    }
+
+    private static func applyInbox(_ records:[TransactionRecord],db:Database) throws -> Int {
+        var changes = 0
+        for row in records {
+            if row.ledgerId == familyLedgerID && row.id.hasPrefix(PocketWire.billPrefix) {
+                let id = String(row.id.dropFirst(PocketWire.billPrefix.count))
+                if UUID(uuidString:id) != nil, try closePocket(db,id:id) { changes += 1 }
+            } else if let id = PocketWire.identifier(row) {
+                if row.updatedAt == 2 {
+                    if try closePocket(db,id:id) { changes += 1 }
+                } else if let notice = PocketWire.pending(row), try !pocketClosed(db,id:id),
+                          try PocketNotice.fetchOne(db,key:id) == nil {
+                    try notice.insert(db)
+                    changes += 1
+                }
+            }
+        }
+        return changes
     }
 
     func pendingPocketNotices() throws -> [PocketNotice] {
@@ -863,7 +905,12 @@ final class DatabaseManager {
     }
 
     func ignorePocketNotice(_ id:String) throws {
-        try dbPool.write { db in _ = try PocketNotice.deleteOne(db,key:id) }
+        try dbPool.write { db in
+            guard try PocketNotice.fetchOne(db,key:id) != nil else {
+                throw LedgerError("这条通知已处理。")
+            }
+            _ = try Self.closePocket(db,id:id)
+        }
     }
 
     func pendingPocketCount() throws -> Int {
@@ -880,29 +927,57 @@ final class DatabaseManager {
         }
     }
 
-    func insertPocket(_ edits:[PocketWrite], account:Account) throws -> [TransactionRecord] {
-        try dbPool.write { db in
+    func insertPocket(_ edits:[PocketWrite], account:Account, additional:[Account] = []) throws -> [TransactionRecord] {
+        let checker = currentMemberId, checkerName = currentMemberName
+        let time = Int64(Date().timeIntervalSince1970 * 1000)
+        return try dbPool.write { db in
             let archived = WalletPrefs.archived
-            guard !edits.isEmpty, !account.isDeleted, account.scope == .shared, account.isAlipayPocket,
-                  account.ledgerId == Self.familyLedgerID, !archived.contains(account.id),
-                  try Account.fetchOne(db,key:account.id) == account else {
-                throw LedgerError("小荷包账户已变更，请重新核对")
+            guard !edits.isEmpty else { throw LedgerError("请选择需要确认的通知") }
+            var pockets = [String:Account]()
+            for item in [account] + additional {
+                guard !item.isDeleted, item.scope == .shared, item.isAlipayPocket,
+                      item.ledgerId == Self.familyLedgerID, !archived.contains(item.id),
+                      try Account.fetchOne(db,key:item.id) == item else {
+                    throw LedgerError("小荷包账户已变更，请重新核对")
+                }
+                pockets[item.id] = item
             }
+            let defaultID = account.id
             let rows = try TransactionRecord.fetchAll(db,sql:"""
                 SELECT * FROM transactions WHERE ledger_id=? AND is_deleted=0
                     AND duplicate_of IS NULL AND unresolved_transfer=0
                 """,arguments:[Self.familyLedgerID])
-            var index = PocketIndex()
-            for row in rows { index.add(row.pocketKey(account.id)) }
+            var indices = [String:PocketIndex]()
+            for id in pockets.keys {
+                var index = PocketIndex()
+                for row in rows { index.add(row.pocketKey(id)) }
+                indices[id] = index
+            }
             var saved = [TransactionRecord]()
             for edit in edits {
+                guard let account = pockets[edit.pocketID ?? defaultID] else { throw LedgerError("请重新选择小荷包") }
+                var tx = edit.bill
+                tx.pocketCheckerID = checker
+                tx.pocketCheckedBy = checkerName
+                tx.pocketCheckedAt = time
                 // Claim atomically with the bill. Any validation error also restores the draft.
                 if let id = edit.noticeID {
-                    guard try PocketNotice.deleteOne(db,key:id) else {
-                        throw LedgerError("这条通知已经处理，请刷新待核对列表。")
+                    tx.id = PocketWire.billPrefix + id
+                    guard let pending = try PocketNotice.fetchOne(db,key:id),
+                          pending.cents == tx.amountCents,
+                          pending.incoming == (tx.type == .income || tx.targetAccountId == account.id),
+                          try TransactionRecord.fetchOne(db,key:tx.id) == nil,
+                          try !Self.pocketClosed(db,id:id) else {
+                        throw LedgerError("所选通知已处理或发生变化，未重复入账。")
                     }
+                    let signal = PocketSignal(pending)
+                    let similar = signal.candidates(in:rows + saved)
+                    guard similar.isSubset(of:edit.approved.possible) else {
+                        throw LedgerError("「" + pending.pocket + "」有相近通知，本次未入账。请单独核对 " + MoneyFormat.yuan(fromCents:pending.cents) + "。")
+                    }
+                    tx.fingerprint = similar.isEmpty ? signal.fingerprint : signal.retained
+                    try Self.closePocket(db,id:id)
                 }
-                var tx = edit.bill
                 guard tx.ledgerId == Self.familyLedgerID, !tx.isDeleted, tx.duplicateOf == nil,
                       !tx.paidByMemberId.isEmpty, !tx.merchant.isEmpty, tx.occurredAt <= Int64(Date().timeIntervalSince1970),
                       tx.accountId == account.id || (tx.type == .transfer && tx.targetAccountId == account.id) else {
@@ -918,9 +993,9 @@ final class DatabaseManager {
                 } else if tx.targetAccountId != nil { throw LedgerError("请核对收支账户") }
                 var key = tx.pocketKey(account.id)
                 key.priorTransfer = edit.priorTransfer
-                let match = index.match(key)
+                let match = indices[account.id,default:PocketIndex()].match(key)
                 guard !edit.approved.exact, !match.exact, match.possible.isSubset(of:edit.approved.possible) else {
-                    throw LedgerError("发现新的重复记录，本次未写入。请核对更新后的列表。")
+                    throw LedgerError("「" + account.name + "」有同额相近账单，本次未入账。请单独核对这笔 " + MoneyFormat.yuan(fromCents:tx.amountCents) + "。")
                 }
                 // Never overwrite a tombstone or a transaction moved to a private book.
                 if try TransactionRecord.fetchOne(db,key:tx.id) != nil { tx.id = UUID().uuidString }
@@ -929,7 +1004,7 @@ final class DatabaseManager {
                 guard !result.isDuplicate else { throw LedgerError("家庭账本中已有该订单，本次未写入。请重新核对。") }
                 let row = result.record
                 saved.append(row)
-                index.add(row.pocketKey(account.id))
+                for id in pockets.keys { indices[id,default:PocketIndex()].add(row.pocketKey(id)) }
             }
             return saved
         }
@@ -1167,6 +1242,21 @@ final class DatabaseManager {
     }
 
 
+    // Include deleted and held bills so a receipt can display undo / restore
+    // and exclude unresolved entries without exposing a different ledger.
+    func currentReceipt(_ original:[TransactionRecord]) throws -> [TransactionRecord] {
+        guard !original.isEmpty else { return [] }
+        return try dbPool.read { db in
+            let ids = original.map(\.id)
+            let rows = try TransactionRecord.filter(ids.contains(Column("id"))).fetchAll(db)
+            let index = Dictionary(uniqueKeysWithValues:rows.map { ($0.id,$0) })
+            return original.compactMap { old in
+                guard let fresh = index[old.id], fresh.ledgerId == old.ledgerId else { return nil }
+                return fresh
+            }
+        }
+    }
+
     func transaction(id: String) throws -> TransactionRecord? {
         try dbPool.read { db in
             try TransactionRecord.filter(Column("id") == id && Column("is_deleted") == false).fetchOne(db)
@@ -1342,6 +1432,9 @@ final class DatabaseManager {
                 tx.targetAccountId = target
                 tx.paymentLabel = a.name
                 tx.unresolvedTransfer = false
+            }
+            if tx.duplicateOf != nil, let signal = PocketSignal(tx) {
+                tx.fingerprint = signal.retained
             }
             tx.duplicateOf = nil
             tx.needsReview = false
@@ -1537,13 +1630,29 @@ final class DatabaseManager {
         if let local = try TransactionRecord.fetchOne(db, key: incoming.id) {
             guard local.ledgerId == Self.familyLedgerID else { return false }
             if local.updatedAt == incoming.updatedAt {
-                guard incoming.isDeleted && !local.isDeleted else { return false }
+                if incoming.isDeleted && !local.isDeleted {
+                    // A deletion takes priority over a concurrent edit.
+                } else if !incoming.isDeleted && !local.isDeleted && incoming.id.hasPrefix(PocketWire.billPrefix),
+                          let incomingID = incoming.pocketCheckerID, let localID = local.pocketCheckerID,
+                          (incoming.pocketCheckedAt != local.pocketCheckedAt || incomingID != localID) {
+                    // Concurrent confirmations share a bill ID. Resolve timestamp ties
+                    // consistently, then advance the winning revision for older servers.
+                    let remoteKey = (incoming.pocketCheckedAt ?? 0,incomingID)
+                    let localKey = (local.pocketCheckedAt ?? 0,localID)
+                    if localKey > remoteKey { updated = local }
+                    if updated.updatedAt < Int64.max { updated.updatedAt += 1 }
+                } else { return false }
             } else if local.updatedAt > incoming.updatedAt { return false }
+            if updated.pocketCheckerID == nil && !updated.isDeleted {
+                updated.pocketCheckerID = local.pocketCheckerID
+                updated.pocketCheckedBy = local.pocketCheckedBy
+                updated.pocketCheckedAt = local.pocketCheckedAt
+            }
             if incoming.isDeleted {
                 updated = local
                 updated.isDeleted = true
                 updated.updatedAt = incoming.updatedAt
-            } else if local.paidByMemberId == currentMemberId {
+            } else if local.paidByMemberId == currentMemberId && !incoming.id.hasPrefix(PocketWire.billPrefix) {
                 if incoming.accountId == nil && !local.unresolvedTransfer && incoming.paymentLabel != "未关联账户" {
                     updated.accountId = local.accountId
                     updated.paymentLabel = local.paymentLabel
@@ -1577,9 +1686,45 @@ final class DatabaseManager {
         return true
     }
 
+    // Compare once after merging a packet, independent of arrival order. Use
+    // the existing duplicate queue so a second push never adds to balances
+    // until a family member explicitly chooses to keep both.
+    private static func reviewIndependentNotices(_ db:Database) throws -> Int {
+        let rows = try TransactionRecord.fetchAll(db,sql:"""
+            SELECT * FROM transactions WHERE ledger_id=? AND id GLOB 'fcposted_*'
+              AND fingerprint GLOB 'pocket-notice:*' AND duplicate_of IS NULL
+              AND is_deleted=0 AND unresolved_transfer=0
+            """,arguments:[familyLedgerID])
+        let candidates = rows.compactMap { row -> (PocketSignal,TransactionRecord)? in
+            guard let signal = PocketSignal(row) else { return nil }
+            return (signal,row)
+        }.sorted { ($0.0.time,$0.1.id) < ($1.0.time,$1.1.id) }
+        var first = [String:(PocketSignal,TransactionRecord)]()
+        var count = 0
+        for (signal,row) in candidates {
+            guard let (earlier,original) = first[signal.group], signal.near(earlier),
+                  original.amountCents == row.amountCents else {
+                first[signal.group] = (signal,row)
+                continue
+            }
+            guard row.updatedAt < Int64.max,
+                  try Int.fetchOne(db,sql:"SELECT 1 FROM transactions WHERE refund_of=? AND is_deleted=0 LIMIT 1",
+                                   arguments:[row.id]) == nil else { continue }
+            var held = row
+            held.duplicateOf = original.id
+            held.needsReview = true
+            held.updatedAt += 1
+            try held.update(db)
+            count += 1
+        }
+        return count
+    }
+
     func upsertRemoteRecord(_ tx: TransactionRecord) throws {
         try dbPool.write { db in
-            _ = try mergeTransaction(tx, db: db)
+            if try mergeTransaction(tx, db:db), PocketSignal(tx) != nil {
+                _ = try Self.reviewIndependentNotices(db)
+            }
         }
     }
 
@@ -1615,10 +1760,16 @@ final class DatabaseManager {
 
             let sharedAccounts = allAccounts.filter { $0.scope == .shared }
             let sharedIDs = Set(sharedAccounts.map { $0.id })
-            let familyTxs = try TransactionRecord
+            var familyTxs = try TransactionRecord
                 .filter(Column("ledger_id") == Self.familyLedgerID || Column("moved_out_of_family_at") != nil)
                 .fetchAll(db)
                 .map { Self.outbound($0, shared: sharedIDs) }
+            if !UserDefaults.standard.bool(forKey:"fc15_localOnly") {
+                let notices = try PocketNotice.fetchAll(db)
+                familyTxs += notices.map { PocketWire.message($0.id,notice:$0) }
+                let closed = try String.fetchAll(db,sql:"SELECT id FROM pocket_closed")
+                familyTxs += closed.map { PocketWire.message($0) }
+            }
             let familyLedger = try Ledger.fetchOne(db, key: Self.familyLedgerID)
             let recurring = try RecurringItem.fetchAll(db).compactMap { $0.forFamilySync(shared:sharedIDs) }
             let goals = try SavingsGoal.fetchAll(db)
@@ -1646,6 +1797,9 @@ final class DatabaseManager {
         let now = Int64(Date().timeIntervalSince1970)
         let enabled = AutoNotifyPreference.isEnabled
         try dbPool.write { db in
+            if !UserDefaults.standard.bool(forKey:"fc15_localOnly") {
+                merged += try Self.applyInbox(packet.familyTransactions,db:db)
+            }
             for acc in packet.sharedAccounts where acc.scope == .shared {
                 if let local = try Account.fetchOne(db, key: acc.id), local.updatedAt >= acc.updatedAt {
                     continue
@@ -1654,6 +1808,7 @@ final class DatabaseManager {
                 merged += 1
             }
 
+            var checkNotices = false
             for tx in packet.familyTransactions where tx.ledgerId == Self.familyLedgerID {
                 let qualifies = enabled && !notify && !tx.isDeleted && !tx.needsReview &&
                     tx.type == .expense && tx.amountCents >= threshold && tx.paidByMemberId != owner &&
@@ -1662,11 +1817,14 @@ final class DatabaseManager {
                 let hasComment = !tx.isDeleted && !tx.partnerComment.isEmpty && tx.ackRevision >= now - 86400 && tx.paidByMemberId == owner && tx.partnerAckBy != currentMemberName
                 let oldAck = hasComment ? try TransactionRecord.fetchOne(db,key:tx.id)?.ackRevision : nil
                 if try mergeTransaction(tx, db: db) {
+                    if PocketSignal(tx) != nil { checkNotices = true }
                     if hasComment && (oldAck ?? 0) < tx.ackRevision { message = true }
                     merged += 1
                     if fresh { notify = true }
                 }
             }
+
+            if checkNotices { merged += try Self.reviewIndependentNotices(db) }
 
             let remoteBudgetTs = packet.familyBudgetUpdatedAt ?? Int64(Date().timeIntervalSince1970)
             if var family = try Ledger.fetchOne(db, key: Self.familyLedgerID),
@@ -1954,7 +2112,7 @@ extension DatabaseManager {
 
     func markDelivered(_ packet: FamilySyncPacket) throws {
         try dbPool.write { db in
-            for bill in packet.familyTransactions {
+            for bill in packet.familyTransactions where bill.ledgerId == Self.familyLedgerID {
                 try db.execute(sql: """
                     INSERT INTO nas_receipts VALUES(?,?,?) ON CONFLICT(bill) DO UPDATE
                     SET stamp=excluded.stamp, deleted=excluded.deleted

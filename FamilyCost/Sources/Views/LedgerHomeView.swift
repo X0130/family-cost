@@ -32,6 +32,27 @@ struct LedgerHomeView: View {
     @State private var editing: TransactionRecord?
     @State private var moveCandidate: TransactionRecord?
     @State private var showPendingReview = false
+    @AppStorage("fc15_localOnly") private var localOnly = false
+    @State private var showPocket = false
+    @State private var pocketCount = 0
+
+    private func refreshPocketCount() {
+        pocketCount = (try? DatabaseManager.shared.pendingPocketCount()) ?? 0
+    }
+
+    private var pocketEntry:some View {
+        Button { showPocket = true } label: {
+            HStack(spacing:10) {
+                Label(pocketCount > 0 ? "小荷包通知待核对" : "小荷包智能对账",systemImage:"tray")
+                    .foregroundStyle(.primary)
+                Spacer(minLength:4)
+                if pocketCount > 0 {
+                    Text("\(pocketCount) 笔").fontWeight(.semibold).foregroundStyle(LedgerPalette.pine)
+                }
+                Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+            }.frame(minHeight:36).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
     @State private var selecting = false
     @State private var selected = Set<String>()
     @State private var operation: BatchChange?
@@ -153,6 +174,7 @@ struct LedgerHomeView: View {
             .ledgerMoveDialog($moveCandidate)
             .sheet(item: $detail) { BillPager($0,in:results) }
             .sheet(item: $editing) { EditTransactionSheet(tx: $0) }
+            .sheet(isPresented:$showPocket,onDismiss:refreshPocketCount) { PocketReview() }
             .sheet(isPresented: $showPendingReview) {
                 PendingReviewSheet()
                     .presentationDetents([.medium, .large])
@@ -317,6 +339,10 @@ struct LedgerHomeView: View {
                 }
             }
 
+            if !filtering && !selecting && !localOnly && viewModel.scope != .personal &&
+                (pocketCount > 0 || viewModel.sharedAccounts.contains(where:{ $0.account.isAlipayPocket })) {
+                pocketEntry
+            }
             if !filtering && !viewModel.pendingReviewTransactions.isEmpty {
                 Button { showPendingReview = true } label: {
                     HStack {
@@ -370,6 +396,9 @@ struct LedgerHomeView: View {
         .modifier(LedgerWidth())
         .contentMargins(.top, 8, for: .scrollContent)
         .refreshable { await viewModel.refreshFromCloud() }
+        .onChange(of:viewModel.dataRevision,initial:true) { _,_ in refreshPocketCount() }
+        .onReceive(NotificationCenter.default.publisher(for:.pocketInboxChanged)) { _ in refreshPocketCount() }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in refreshPocketCount() }
     }
 
     private func billBackground(_ tx:TransactionRecord) -> some View {
@@ -607,7 +636,11 @@ struct TransactionRow: View {
                     .font(.body.weight(.semibold).monospacedDigit())
                     .foregroundStyle(!hidden && colorAmounts ? LedgerPalette.transaction(tx.type) : Color.primary)
                     .lineLimit(1).minimumScaleFactor(0.65)
-                Text(tx.occurredDate, style: .time).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                if let checker = tx.pocketCheckerLabel, !hidden && !maskNames {
+                    Text(checker + " 确认").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                } else {
+                    Text(tx.occurredDate, style: .time).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
             }.layoutPriority(1)
         }
         .padding(.vertical, 4)
@@ -622,6 +655,7 @@ private struct PendingReviewSheet: View {
     @AppStorage("fc_hide_amounts") private var hideAmounts = false
     @State private var moveCandidate: TransactionRecord?
     @State private var editing: TransactionRecord?
+    @AppStorage("fc15_mask_names") private var maskNames = false
     @State private var reviews = 0
     @State private var sources: [String:String] = [:]
     @State private var targets: [String:String] = [:]
@@ -646,10 +680,16 @@ private struct PendingReviewSheet: View {
                                 .font(.caption)
                                 .foregroundStyle(Color.secondary)
                             Text(tx.occurredDate.formatted()).font(.caption2)
+                            if let checker = tx.pocketCheckerLabel, !hideAmounts && !maskNames {
+                                Text(tx.paidByName + " · " + checker + " 确认").font(.caption)
+                            }
                             if let id = tx.duplicateOf {
                                 Text("疑似重复，暂未计入。确认保留两笔，或删除本笔。").foregroundStyle(.orange)
                                 if let old = viewModel.allMonthTransactions.first(where: { $0.id == id }) {
-                                    Text("已有：\(old.merchant) · \(old.amountLabel(hidden: hideAmounts)) · \(old.occurredDate.formatted())").font(.caption)
+                                    Text("已有 " + old.merchant + " · " + old.amountLabel(hidden:hideAmounts) + " · " + old.occurredDate.formatted()).font(.caption)
+                                    if let checker = old.pocketCheckerLabel, !hideAmounts && !maskNames {
+                                        Text(old.paidByName + " · " + checker + " 确认").font(.caption)
+                                    }
                                 }
                             }
                             if tx.unresolvedTransfer {

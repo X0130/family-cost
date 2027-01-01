@@ -7,7 +7,7 @@ import Vision
 import UniformTypeIdentifiers
 import UIKit
 
-private struct PocketDraft: Identifiable {
+struct PocketDraft: Identifiable {
     let id = UUID().uuidString
     var line: PocketLine
     var memberID: String
@@ -101,6 +101,7 @@ struct PocketReview: View {
     @State private var create = false
     @State private var busy = false
     @State private var issue: String?
+    @State private var importIssue: String?
     @State private var notice = ""
     @State private var drafts: [PocketDraft] = []
     @State private var saved: [TransactionRecord] = []
@@ -116,11 +117,10 @@ struct PocketReview: View {
     @State private var discard = false
     @State private var reviewSaved = false
     @State private var useAI = false
-    @State private var showHelp = false
+    @State private var settingsOpen = false
+    @State private var filter = PocketFilter()
     @State private var checkedAt = Date()
     @State private var notices: [PocketNotice] = []
-    @State private var inspecting: PocketNotice?
-    @State private var ignoring: PocketNotice?
 
     @ObservedObject private var dailyReminder = PocketReminder.shared
     private var allKnown:Bool { !drafts.isEmpty && drafts.allSatisfy { $0.match.exact } }
@@ -151,36 +151,20 @@ struct PocketReview: View {
                             Button("放弃并退出",role:.destructive) { dismiss() }
                         } message: { Text("尚未补录的内容不会保存。") }
                     }
-                    if drafts.isEmpty && saved.isEmpty && canReview {
+                    if saved.isEmpty && canReview {
                         ToolbarItem(placement:.topBarTrailing) {
-                            Button { showHelp = true } label: { Image(systemName:"questionmark.circle") }
-                                .accessibilityLabel("对账帮助")
+                            Button { settingsOpen = true } label: { Image(systemName:"gearshape") }
+                                .accessibilityLabel("对账设置")
+                                .disabled(busy)
                         }
                     }
                 }
-                .sheet(isPresented:$showHelp) { PocketHelp() }
+                .sheet(isPresented:$settingsOpen) { if canReview { settings } }
                 .onReceive(NotificationCenter.default.publisher(for:.NSCalendarDayChanged)) { _ in checkedAt = Date() }
                 .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in checkedAt = Date() }
                 .task(id:checkedAt) { reloadNotices() }
+                .onChange(of:model.dataRevision) { _,_ in reloadNotices() }
                 .onReceive(NotificationCenter.default.publisher(for:.pocketInboxChanged)) { _ in reloadNotices() }
-                .sheet(item:$inspecting,onDismiss:{ reloadNotices() }) { note in
-                    if canReview {
-                        PocketNoticeSheet(notice:note,accounts:accounts,preferred:chosen) { target, bills in
-                            chosen = target
-                            saved = bills
-                        }
-                    }
-                }
-                .confirmationDialog("忽略这条通知？",isPresented:Binding(get:{ ignoring != nil },
-                    set:{ if !$0 { ignoring = nil } }),titleVisibility:.visible,presenting:ignoring) { note in
-                    Button("忽略，不入账",role:.destructive) {
-                        do {
-                            try DatabaseManager.shared.ignorePocketNotice(note.id)
-                            NotificationCenter.default.post(name:.pocketInboxChanged,object:nil)
-                        } catch { issue = error.localizedDescription }
-                    }
-                } message: { _ in Text("只移除本机通知，不会删除已记账单。") }
-                .sheet(isPresented:$create) { AddAccountSheet(scope:.shared,pocket:true) }
                 .sheet(isPresented:$reviewSaved,onDismiss:{ dismiss() }) { ImportedBills(rows:saved) }
                 .sheet(item:$editing) { item in
                     if canReview, let account {
@@ -200,7 +184,7 @@ struct PocketReview: View {
 
     @ViewBuilder private var content: some View {
         if hidden || localOnly {
-            ContentUnavailableView(hidden ? "请先在账户页显示金额" : "仅本机模式下无法补录家庭账本",systemImage:"lock")
+            ContentUnavailableView(hidden ? "请先在账单页显示金额" : "仅本机模式下无法补录家庭账本",systemImage:"lock")
         } else if model.scope == .personal {
             ContentUnavailableView {
                 Label("家庭账本专用",systemImage:"person.2")
@@ -225,63 +209,69 @@ struct PocketReview: View {
         catch { issue = "未能读取待核对通知，请重新打开小荷包对账。" }
     }
 
-    private var inbox:some View {
-        Section {
-            ForEach(notices) { note in
-                Button { inspecting = note } label: {
-                    VStack(alignment:.leading,spacing:4) {
-                        LabeledContent(note.member + " · " + note.direction,
-                            value:MoneyFormat.yuan(fromCents:note.cents))
-                            .font(.body.weight(.medium)).foregroundStyle(.primary)
-                        Text(note.pocket + " · " + Self.formatter.string(from:note.date) + " 收到")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+    private var settings:some View {
+        NavigationStack {
+            Form {
+                if drafts.isEmpty && !notices.isEmpty {
+                    PocketFilters(notices:notices,filter:$filter)
                 }
-                .swipeActions(allowsFullSwipe:false) {
-                    Button("忽略",role:.destructive) { ignoring = note }
+                Section("导入账单") {
+                    if accounts.isEmpty {
+                        Button { create = true } label: { Label("新建家庭小荷包",systemImage:"plus.circle") }
+                    } else if accounts.count == 1 && account != nil {
+                        LabeledContent("小荷包",value:account?.name ?? "")
+                    } else {
+                        Picker("导入到",selection:$chosen) {
+                            Text("请选择小荷包").tag("")
+                            ForEach(accounts) { Text($0.name).tag($0.id) }
+                        }.disabled(!drafts.isEmpty)
+                    }
+                    if let account { sources(account) }
+                    if busy { ProgressView("正在识别…") }
+                    if let importIssue {
+                        Text(importIssue).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                Section("提醒") {
+                    if let account {
+                        checkButton(account)
+                        if let last = PocketCheck.last(account.id) {
+                            LabeledContent("上次核对",value:last.formatted(date:.abbreviated,time:.shortened))
+                        }
+                    }
+                    ReminderControls(reminder:.shared,title:"每日对账提醒")
+                }
+                Section {
+                    DisclosureGroup("对账说明") { PocketHelp() }
                 }
             }
-        } header: {
-            Text("小荷包通知待核对 · \(notices.count)")
-        } footer: {
-            Text("仅保存在本机，核对后才入账。已记过的通知可左滑忽略。")
+            .navigationTitle("对账设置").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("完成") { settingsOpen = false }.disabled(busy)
+                }
+            }
+            .disabled(busy)
+            .sheet(isPresented:$create) { AddAccountSheet(scope:.shared,pocket:true) }
+            .interactiveDismissDisabled(busy)
         }
     }
 
-    private var reviewList: some View {
+    @ViewBuilder private var reviewList:some View {
+        if drafts.isEmpty {
+            PocketInboxList(notices:notices,accounts:accounts,preferred:chosen,filter:$filter,
+                            settingsOpen:$settingsOpen,refresh:reloadNotices)
+        } else {
+            imports
+        }
+    }
+
+    private var imports: some View {
         List {
-            if drafts.isEmpty && !notices.isEmpty { inbox }
-            Section {
-                if accounts.isEmpty {
-                    Button { create = true } label: { Label("新建家庭小荷包",systemImage:"plus.circle") }
-                } else if accounts.count == 1 && account != nil {
-                    LabeledContent("家庭账本",value:account?.name ?? "")
-                } else {
-                    Picker("家庭账本",selection:$chosen) {
-                        Text("请选择小荷包").tag("")
-                        ForEach(accounts) { Text($0.name).tag($0.id) }
-                    }.disabled(!drafts.isEmpty)
-                }
-                if let account {
-                    sources(account)
-                } else if !drafts.isEmpty {
-                    Text("原账户已变更，请退出后重新对账。").foregroundStyle(.secondary)
-                }
-            } footer: {
-                if drafts.isEmpty, let account, let last = PocketCheck.last(account.id) {
-                    Text("上次核对 · " + last.formatted(date:.abbreviated,time:.shortened))
-                }
-            }
             if busy { ProgressView("正在处理…") }
             if !notice.isEmpty { Text(notice).font(.footnote).foregroundStyle(.secondary) }
-            if drafts.isEmpty {
-                Section {
-                    if let account { checkButton(account) }
-                    ReminderControls(reminder:.shared,title:"每日对账提醒")
-                }
-            } else if account != nil {
-                results
-            }
+            if account != nil { results }
+            else { Text("原账户已变更，请退出后重新对账。").foregroundStyle(.secondary) }
         }
         .modifier(LedgerWidth())
         .disabled(busy)
@@ -345,7 +335,7 @@ struct PocketReview: View {
                     switch result {
                     case .success(let url):
                         read(account) { try await Task.detached(priority:.userInitiated) { try PocketReader.file(url) }.value }
-                    case .failure: issue = "未能打开文件，请重新选择 CSV。"
+                    case .failure: importIssue = "未能打开文件，请重新选择 CSV。"
                     }
                 }
         }
@@ -529,6 +519,7 @@ struct PocketReview: View {
 
     private func read(_ account:Account, parse:@escaping () async throws -> PocketStatement) {
         guard !busy, canReview else { return }
+        importIssue = nil
         chosen = account.id
         busy = true
         Task {
@@ -552,7 +543,8 @@ struct PocketReview: View {
                 drafts += result.rows.map { PocketDraft(line:$0,members:memberMap,me:user,multiple:multiple) }
                 notice = ""
                 applyDay(assumedDay)
-            } catch { issue = error.localizedDescription }
+                settingsOpen = false
+            } catch { importIssue = error.localizedDescription }
         }
     }
     private func loadHistory(_ rows:[TransactionRecord],_ account:Account) {
@@ -649,7 +641,7 @@ struct PocketReview: View {
     }
 }
 
-private struct PocketNoticeSheet:View {
+struct PocketNoticeSheet:View {
     let notice:PocketNotice
     let accounts:[Account]
     let preferred:String
@@ -681,7 +673,7 @@ private struct PocketNoticeSheet:View {
                     Text("通知来自「\(notice.pocket)」。时间默认使用收到通知的时间。")
                 }
                 if accounts.isEmpty {
-                    Text("请先返回对账页，新建家庭小荷包。").foregroundStyle(.secondary)
+                    Text("请先到右上角的对账设置中新建家庭小荷包。").foregroundStyle(.secondary)
                 } else if let draft {
                     editor(Binding(get:{ self.draft ?? draft },set:{ self.draft = $0 }))
                 }
@@ -741,6 +733,7 @@ private struct PocketNoticeSheet:View {
                             do {
                                 try DatabaseManager.shared.ignorePocketNotice(notice.id)
                                 NotificationCenter.default.post(name:.pocketInboxChanged,object:nil)
+                                model.triggerRemoteSync(reason:"小荷包通知已忽略")
                                 dismiss()
                             } catch { issue = error.localizedDescription }
                         }
@@ -776,6 +769,7 @@ private struct PocketNoticeSheet:View {
         var index = PocketIndex()
         for row in rows { index.add(row.pocketKey(account.id)) }
         entry.match = index.match(entry.key)
+        entry.match.possible.formUnion(PocketSignal(notice).candidates(in:rows))
         guard entry.match.clear || entry.match == approved else { duplicate = entry.match; return }
         entry.selected = true
         do {
@@ -824,6 +818,17 @@ func verifyPocketNoticeOnSimulator() async throws {
     }
     precondition(PocketNotice.parse(title:"交易提醒",body:body) == nil)
 
+    let remote = try DatabaseManager(testFile:FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString + ".sqlite"))
+    let wire = try JSONEncoder().encode(db.makeSanitizedFamilySyncPacket())
+    precondition(!String(decoding:wire,as:UTF8.self).contains("点击查看详情"))
+    let snapshot = try JSONDecoder().decode(FamilySyncPacket.self,from:wire)
+    _ = try remote.applyFamilySyncPacket(snapshot)
+    _ = try remote.applyFamilySyncPacket(snapshot)
+    let shared = try remote.pendingPocketNotices()
+    let isolated = try remote.transaction(id:PocketWire.prefix + notice.id)
+    precondition(shared == [notice] && isolated == nil)
+
     let members = try db.receiptMembers()
     let line = PocketLine(merchant:"测试通知",cents:notice.cents,type:.expense,date:notice.date)
     var draft = PocketDraft(line:line,members:members,me:db.currentMemberId,multiple:false)
@@ -845,39 +850,112 @@ func verifyPocketNoticeOnSimulator() async throws {
     } catch is LedgerError {}
     let confirmedBalance = try balance()
     precondition(confirmedBalance == 99)
-    try db.enqueuePocketNotice(notice)
+    let posted = try JSONEncoder().encode(db.makeSanitizedFamilySyncPacket())
+    _ = try remote.applyFamilySyncPacket(JSONDecoder().decode(FamilySyncPacket.self,from:posted))
+    _ = try remote.applyFamilySyncPacket(snapshot)
+    let mirrored = try remote.transaction(id:bills[0].id)
+    let outstanding = try remote.pendingPocketCount()
+    precondition(outstanding == 0 && mirrored?.pocketCheckerID == db.currentMemberId &&
+        mirrored?.pocketCheckedAt != nil && mirrored?.pocketCheckedBy == db.currentMemberName)
+    do {
+        _ = try remote.insertPocket([edit],account:account)
+        preconditionFailure("Stale confirmation on remote")
+    } catch is LedgerError {}
+    guard let ignored = PocketNotice.parse(title:title,body:body) else { preconditionFailure() }
+    try db.enqueuePocketNotice(ignored)
+    let beforeIgnore = try db.makeSanitizedFamilySyncPacket()
+    _ = try remote.applyFamilySyncPacket(beforeIgnore)
     var index = PocketIndex()
     index.add(bills[0].pocketKey(account.id))
     precondition(index.match(draft.key).possible.contains(bills[0].id))
-    try db.ignorePocketNotice(notice.id)
+    try db.ignorePocketNotice(ignored.id)
+    _ = try remote.applyFamilySyncPacket(db.makeSanitizedFamilySyncPacket())
+    _ = try remote.applyFamilySyncPacket(beforeIgnore)
+    let afterIgnore = try remote.pendingPocketCount()
+    precondition(afterIgnore == 0)
     let remaining = try db.pendingPocketCount()
     let finalBalance = try balance()
     let original = try db.transaction(id:bills[0].id)
     precondition(remaining == 0 && original == bills[0] && finalBalance == confirmedBalance)
+    try verifyPocketBatch(remote,account:account,time:notice.received)
     _ = try await intent.perform()
+}
+
+@MainActor
+private func verifyPocketBatch(_ db:DatabaseManager,account:Account,time:Int64) throws {
+    let one = PocketNotice(id:UUID().uuidString,pocket:account.name,member:"甲",cents:200,incoming:false,received:time)
+    let two = PocketNotice(id:UUID().uuidString,pocket:account.name,member:"乙",cents:500,incoming:true,received:time)
+    try db.enqueuePocketNotice(one)
+    try db.enqueuePocketNotice(two)
+    let filter = PocketFilter(pocket:account.name,member:"甲",direction:"转出")
+    let visible = try db.pendingPocketNotices().filter(filter.includes)
+    precondition(visible == [one])
+    let members = ["payer-one":"甲","payer-two":"乙"]
+    let out = try PocketBatchPurpose(category:"other_expense").write(one,account:account,others:[],
+        payer:"payer-one",members:members)
+    let incoming = try PocketBatchPurpose(category:"other_income").write(two,account:account,others:[],
+        payer:"payer-two",members:members)
+    let bad = PocketWrite(bill:incoming.bill,approved:PocketMatch(exact:true),noticeID:two.id)
+    do {
+        _ = try db.insertPocket([out,bad],account:account)
+        preconditionFailure("Invalid batch succeeded")
+    } catch is LedgerError {}
+    let pending = try db.pendingPocketCount()
+    let early = try db.transaction(id:PocketWire.billPrefix + one.id)
+    precondition(pending == 2 && early == nil)
+    let rows = try db.insertPocket([out,incoming],account:account)
+    let remaining = try db.pendingPocketCount()
+    precondition(remaining == 0 && rows.count == 2 && rows[0].type == .expense && rows[1].type == .income)
+    precondition(rows[0].paidByMemberId == "payer-one" && rows[1].paidByMemberId == "payer-two")
+    precondition(rows.allSatisfy { $0.pocketCheckerID == db.currentMemberId && $0.pocketCheckedAt != nil })
+    _ = try db.softDeleteTransaction(id:rows[0].id)
+    let undone = try db.currentReceipt(rows)
+    precondition(undone.count == 2 && undone[0].isDeleted && undone.filter(\.includedInReceipt).count == 1)
+    _ = try db.restoreTransaction(id:rows[0].id)
+    let restored = try db.currentReceipt(rows)
+    precondition(restored.filter(\.includedInReceipt).count == 2)
+
+    // Independent captures, different IDs, same original notification fields.
+    let second = try DatabaseManager(testFile:FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString + ".sqlite"))
+    try second.saveAccount(account)
+    let push = PocketNotice(id:UUID().uuidString,pocket:one.pocket,member:one.member,
+        cents:one.cents,incoming:false,received:time - 12)
+    try second.enqueuePocketNotice(push)
+    let independent = try PocketBatchPurpose(category:"other_expense").write(push,account:account,others:[],
+        payer:"payer-one",members:members)
+    let independentBills = try second.insertPocket([independent],account:account)
+    let fromFirst = try db.makeSanitizedFamilySyncPacket()
+    let fromSecond = try second.makeSanitizedFamilySyncPacket()
+    _ = try db.applyFamilySyncPacket(fromSecond)
+    _ = try second.applyFamilySyncPacket(fromFirst)
+    for store in [db,second] {
+        let receipt = try store.currentReceipt([rows[0],independentBills[0]])
+        precondition(receipt.count == 2 && receipt[0].duplicateOf == receipt[1].id)
+        precondition(receipt[0].needsReview && receipt.filter(\.includedInReceipt).count == 1)
+    }
+    // Two genuine expenses with the same value must stay separate after review.
+    _ = try db.confirmTransactionReview(id:rows[0].id)
+    _ = try second.applyFamilySyncPacket(db.makeSanitizedFamilySyncPacket())
+    _ = try second.applyFamilySyncPacket(fromFirst)
+    var modified = independentBills[0]
+    modified.merchant = "核对后修改"
+    modified.updatedAt += 10
+    try second.upsertRemoteRecord(modified)
+    _ = try db.applyFamilySyncPacket(second.makeSanitizedFamilySyncPacket())
+    let final = try db.currentReceipt([rows[0],independentBills[0]])
+    precondition(final.filter(\.includedInReceipt).count == 2 && final[1].merchant == modified.merchant)
 }
 #endif
 
 private struct PocketHelp:View {
-    @Environment(\.dismiss) private var dismiss
     var body:some View {
-        NavigationStack {
-            List {
-                Section("识别截图") {
-                    Text("每次可选 6 张。保留小荷包标题、交易时间和金额，缺少日期时请核对日期。")
-                }
-                Section("导入账单") {
-                    Text("先解压支付宝账单，选择 CSV 文件。只筛选小荷包交易，确认后才补录到家庭账本。")
-                    Text("截图和文件留在本机。使用千问建议分类前会单独询问。")
-                }
-                Section("对账提醒") {
-                    Text("上次核对记录最近完成的批次。确认今天都对完后，点「标记今天已核对」。所有小荷包都标记后跳过今天，明天照常提醒。再次点击可取消标记。")
-                }
-            }
-            .navigationTitle("对账帮助").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } } }
-        }
-        .presentationDetents([.medium,.large])
+        Group {
+            Text("开启家庭同步后，家人都可以确认通知。忽略会从家庭待核对列表移除通知，已记账单不受影响。")
+            Text("截图每次最多 6 张，请保留小荷包标题、交易时间和金额。支付宝账单请先解压并选择 CSV。")
+            Text("只同步通知中的小荷包、成员、金额、方向和时间。截图和文件留在本机。")
+            Text("各小荷包都标记为今天已核对后，今天不再提醒。")
+        }.font(.subheadline).foregroundStyle(.secondary)
     }
 }
 

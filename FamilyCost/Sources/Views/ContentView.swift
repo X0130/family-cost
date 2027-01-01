@@ -10,9 +10,14 @@ struct ImportedBills: View {
     @EnvironmentObject private var model:AppViewModel
     @Environment(\.dismiss) private var dismiss
     @AppStorage("fc_hide_amounts") private var hidden = false
+    @AppStorage("fc15_mask_names") private var maskNames = false
+    private let original:[TransactionRecord]
     @State private var rows:[TransactionRecord]
-    init(rows:[TransactionRecord]) { _rows = State(initialValue:rows) }
-    private var kept:[TransactionRecord] { rows.filter { !$0.isDeleted } }
+    init(rows:[TransactionRecord]) {
+        original = rows
+        _rows = State(initialValue:rows)
+    }
+    private var kept:[TransactionRecord] { rows.filter(\.includedInReceipt) }
 
     var body: some View {
         NavigationStack {
@@ -24,6 +29,13 @@ struct ImportedBills: View {
                                 Text(bill.merchant).lineLimit(2)
                                 Text(bill.occurredDate.formatted(date:.abbreviated,time:.shortened))
                                     .font(.caption).foregroundStyle(.secondary)
+                                if !hidden && !maskNames, let checker = bill.pocketCheckerLabel {
+                                    Text(bill.paidByName + " · " + checker + " 确认")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                if bill.duplicateOf != nil && !bill.isDeleted {
+                                    Text("疑似重复，未计入 · 请到首页待确认").font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                             Spacer()
                             Text(bill.amountLabel(hidden:hidden)).monospacedDigit()
@@ -41,6 +53,9 @@ struct ImportedBills: View {
             .navigationTitle("本次记录").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } } }
             .ledgerAlert(model)
+        }
+        .onChange(of:model.dataRevision,initial:true) { _,_ in
+            rows = (try? DatabaseManager.shared.currentReceipt(original)) ?? []
         }
     }
     private func toggle(_ row:TransactionRecord) {

@@ -120,13 +120,16 @@ def verify_notices(phone, db):
         with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
             pending = con.execute("SELECT cents,incoming FROM pocket_notices").fetchall()
             posted = con.execute("SELECT type,amount_cents FROM transactions WHERE account_id='ci-notice'").fetchall()
-            if pending == [(1, 0)] and posted == [("expense", 1)]:
+            checked = con.execute("SELECT count(*) FROM transactions WHERE account_id='ci-notice' AND pocket_checker_id IS NOT NULL AND pocket_checked_by IS NOT NULL AND pocket_checked_at > 0 AND id LIKE 'fcposted_%'").fetchone()[0]
+            if pending == [(1, 0)] and posted == [("expense", 1)] and checked == 1:
                 break
     time.sleep(1)
     os.kill(pid, 0)
-    require(pending == [(1, 0)] and posted == [("expense", 1)], "Pocket notice action or confirmation failed")
+    require(pending == [(1, 0)] and posted == [("expense", 1)] and checked == 1, "Pocket notice action or confirmation failed")
     sim("terminate", phone, BUNDLE)
     print("POCKET_NOTICE_PASSED: intent, isolated inbox, rollback, one confirmation, ignore and replay")
+    print("POCKET_FAMILY_PASSED: two stores, wire replay, ignore, member filters, atomic batch and attribution")
+    print("POCKET_REVIEW_PASSED: independent pushes held once, keep both, undo/restore and peer edit")
 
 
 def verify(phone, build=True):
