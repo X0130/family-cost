@@ -333,6 +333,32 @@ struct ParserSelfVerify {
                              "转账说明","转出到余额","账单分类","账户存取","创建时间","2024-02-12 00:16:52",
                              "订单号",orderNo,"账单备注","打车","收起"])
         precondition(ScreenshotPolicy.automaticBill(split)?.orderKey == sameKey)
+        func shortcut(_ input:String) -> ParsedBill? {
+            ScreenshotPolicy.automaticBill(ScreenshotPolicy.shortcutLines(Data(input.utf8)))
+        }
+        let shortcutOrder = shortcut(familyDetail.joined(separator:"\n"))
+        precondition(shortcutOrder?.orderKey == sameKey && shortcutOrder?.amountCents == 1800)
+        let shortcutCharge = shortcut("账单详情\r\n−2.00\r\n交易成功\r\n付款方式\r\n余额宝\r\n收款方全称\r\n测试物业服务有限公司")
+        precondition(shortcutCharge?.amountCents == 200 && shortcutCharge?.merchant == "测试物业服务有限公司")
+        let shortcutPay = shortcut("支付成功\n山姆会员商店\n￥\n328.50\n支付方式\n微信亲属卡")
+        precondition(shortcutPay?.merchant == "山姆会员商店" && shortcutPay?.amountCents == 32850)
+        let discount = ["支付成功","订单金额￥100","实付￥88（已优惠）"]
+        precondition(shortcut(discount.joined(separator:"\n")) == nil)
+        precondition(ScreenshotPolicy.automaticBill(capture(discount)) == nil)
+        precondition(shortcut("支付成功\n订单金额￥100\n实际支付：\n￥88（已优惠）") == nil)
+        precondition(shortcut("支付成功\n实付金额：\n￥88.00")?.amountCents == 8800)
+        let integerText = "支付成功\n超市\n￥\n28\n付款方式\n余额宝"
+        precondition(shortcut(integerText)?.amountCents == 2800)
+        if let data = integerText.data(using:.utf16) {
+            precondition(ScreenshotPolicy.automaticBill(ScreenshotPolicy.shortcutLines(data))?.amountCents == 2800)
+        }
+        for raw in ["支付失败\n¥2.00\n支付方式 余额宝", "支付成功\n验证码123456\n¥2.00",
+                    "支付成功\n¥12.30\n订单金额¥24.00", "交易成功\n实付金额¥4.50\n总计￥100.00", "我的贷款\n最近应还\n2,999.00",
+                    "支付消息\n支付成功\n¥2.00\n支付成功\n¥2.00", "支付成功\n¥2.00\n\u{0}"] {
+            precondition(shortcut(raw) == nil)
+        }
+        precondition(ScreenshotPolicy.shortcutLines(Data(repeating:65,count:32769)).isEmpty)
+        print("SHORTCUT_TEXT_CHECKS_PASSED")
         print("FAMILY_ORDER_CHECKS_PASSED")
         print("SCREENSHOT_RECEIPT_CHECKS_PASSED")
         #if POCKET_TESTS

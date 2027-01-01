@@ -52,6 +52,26 @@ class Checks(unittest.TestCase):
         for value in values:
             self.assertNotIn("apple", value.casefold())
 
+    def test_accounting_shortcuts(self):
+        root = Path(__file__).resolve().parents[1] / "FamilyCost" / "Sources"
+        view = (root / "Views/AutomationGuideView.swift").read_text(encoding="utf-8")
+        # A mislabeled import can give an automation the wrong trigger or input.
+        links = re.findall(r'case \.(\w+):\s*return URL\(string:\s*"https://www\.icloud\.com/shortcuts/([a-f0-9]{32})"\)', view)
+        self.assertCountEqual(links, [
+            ("pocket", "63e5337d3ff848b7bd8f7bdb5a300a53"),
+            ("capture", "fef50896612a4ee59924d56ee68308e7"),
+            ("sms", "dafa730d02364f07b7713c3e8a9359c5"),
+        ])
+        self.assertNotIn("shortcuts://run-shortcut", view)
+        intents = (root / "Intents/ScreenshotAccountingIntents.swift").read_text(encoding="utf-8")
+        for name in ("RecordScreenshotIntent", "RecordBankSMSIntent", "CollectPocketNoticeIntent"):
+            block = intents.split(f"struct {name}: AppIntent", 1)[1].split("\n}", 1)[0]
+            self.assertRegex(block, r"openAppWhenRun\s*(?::\s*Bool)?\s*=\s*false")
+            self.assertNotIn("ShowsSnippetView", block)
+            if name == "RecordScreenshotIntent":
+                self.assertIn("var screenshot: IntentFile", block)
+                self.assertIn("[.image, .plainText]", block)
+
     def test_generation(self):
         team, profiles, group = tf.settings(fixture(), fixture(".widgets"), self.identity)
         self.assertEqual(profiles, {tf.BUNDLE: "FamilyCost App Store", tf.WIDGET: "FamilyCost Widgets App Store"})

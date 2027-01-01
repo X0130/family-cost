@@ -157,6 +157,36 @@ enum ScreenshotPolicy {
         return !s.contains("充电宝") && !s.contains("充电器") && !s.contains("充电线") &&
             ["元充电","充电桩","充电服务","充电费","汽车充电","电瓶车充电"].contains(where:{ s.contains($0) })
     }
+    // Shortcuts' Extract Text from Image action drops the Vision boxes. Preserve
+    // the reading order, joining only known label/value pairs. Without geometry
+    // don't guess which of several different amounts should be posted.
+    static func shortcutLines(_ data:Data) -> [OCRLine] {
+        guard !data.isEmpty, data.count <= 32_768 else { return [] }
+        let utf16 = data.starts(with:[0xff,0xfe]) || data.starts(with:[0xfe,0xff])
+        guard let raw = String(data:data,encoding:utf16 ? .utf16 : .utf8),
+              !raw.contains("\0"), !raw.contains("\u{FFFD}"),
+              !BankTextParser.isSensitiveOrOTP(raw) else { return [] }
+        let lines = raw.replacingOccurrences(of:"\u{FEFF}",with:"")
+            .split(whereSeparator:{ $0.isNewline })
+            .map { String($0).trimmingCharacters(in:.whitespaces) }
+            .filter { !$0.isEmpty }
+        guard (2...150).contains(lines.count), lines.allSatisfy({ $0.count <= 512 }) else { return [] }
+        let labels:Set<String> = ["收款方全称","商户全称","收款方名称","商户名称","交易对方","收款方","商家名称",
+                                  "商品说明","付款方式","支付方式","扣款方式","¥","￥","-¥","-￥"]
+        var rows = [String]()
+        for line in lines {
+            if let last = rows.last, labels.contains(last) && !labels.contains(line) {
+                rows[rows.count - 1] = last + line
+            } else { rows.append(line) }
+        }
+        let money = Set(rows.compactMap { PaymentLayoutParser.paymentCents($0) })
+        guard money.count == 1 else { return [] }
+        let gap = min(0.055,0.94 / CGFloat(rows.count))
+        return rows.enumerated().map { i,text in
+            OCRLine(text:text,box:CGRect(x:0.15,y:0.96-CGFloat(i)*gap,width:0.7,height:gap*0.55))
+        }
+    }
+
     static func automaticBill(_ lines:[OCRLine]) -> ParsedBill? {
         let rows = CaptureParser.rows(lines)
         if PaymentOrder.isMemberDetail(rows) {
@@ -168,6 +198,16 @@ enum ScreenshotPolicy {
                        "等待支付","去付款","立即付款","立即支付","待扣款","付款中","支付中","退款失败","还款成功","提现成功","转账","提现到"]
         guard !blocked.contains(where:{ text.contains($0) }), !CaptureParser.needsReview(lines),
               var bill = PaymentLayoutParser.parse(lines), bill.type != .transfer else { return nil }
+        // Never fall back to a list price when the actual payment contains
+        // unparsed discount text or disagrees with the selected amount.
+        for (index,row) in rows.enumerated() where row.contains("实付") || row.contains("实际支付") {
+            var actual = row
+            if ["实付","实付款","实付金额","实际支付"].contains(row.trimmingCharacters(in:CharacterSet(charactersIn:":："))) {
+                guard index + 1 < rows.count else { return nil }
+                actual += rows[index + 1]
+            }
+            guard PaymentLayoutParser.paymentCents(actual) == bill.amountCents else { return nil }
+        }
         let prices = rows.filter { CaptureParser.find(#"^[+\-−]?[¥￥]?\d+(?:,\d{3})*\.\d{2}元?$"#,in:$0) != nil }
         if prices.count > 1 && !text.contains("实付") && bill.channel != .paperReceipt { return nil }
         if bill.type == .refund && !["已退款","退款成功","已退回","退款到账","退款完成"].contains(where:{ text.contains($0) }) { return nil }
@@ -388,26 +428,25 @@ enum PaymentLayoutParser {
         return Int((val * 100.0).rounded())
     }
 
+    // Both Vision and text-only shortcuts must agree on which rows can be prices.
+    fileprivate static func paymentCents(_ text:String) -> Int? {
+        let raw = text.filter { !$0.isWhitespace }
+            .replacingOccurrences(of:"−",with:"-").replacingOccurrences(of:"．",with:".")
+        let money = #"^(?:(?:实付金额|实付款|实付|实际支付|付款金额|支付金额|订单金额|交易金额|合计|总计|退款金额|收款金额|支付成功|付款成功)[:：]?)?[+-]?[¥￥]?[+-]?(?:\d{1,3}(?:,\d{3})+|\d{1,7})(?:\.\d{1,2})?元?$"#
+        guard raw.range(of:money,options:.regularExpression) != nil,
+              raw.contains(".") || raw.contains("¥") || raw.contains("￥") || raw.contains("元") ||
+                raw.contains("付") || raw.contains("金额") || raw.hasPrefix("-") || raw.hasPrefix("+") else { return nil }
+        return parseFirstMoneyCents(in:raw)
+    }
+
     private static func extractPrimaryAmount(from lines: [OCRLine]) -> (Int, OCRLine)? {
-        let regex = try? NSRegularExpression(pattern: #"[¥￥+-]?\s*(\d{1,7}(?:,\d{3})*(?:\.\d{1,2})?)"#)
         var bestCandidate: (cents: Int, score: Double, line: OCRLine)?
 
         for line in lines {
-            let raw = line.text.filter { !$0.isWhitespace }
-            let money = #"^(?:(?:实付金额|实付款|实付|实际支付|付款金额|支付金额|订单金额|交易金额|合计|总计|退款金额|收款金额|支付成功|付款成功)[:：]?)?[+-]?[¥￥]?[+-]?(?:\d{1,3}(?:,\d{3})+|\d{1,7})(?:\.\d{1,2})?元?$"#
-            guard raw.range(of:money,options:.regularExpression) != nil,
-                  raw.contains(".") || raw.contains("¥") || raw.contains("￥") || raw.contains("元") ||
-                    raw.contains("付") || raw.contains("金额") || raw.hasPrefix("-") || raw.hasPrefix("+") else { continue }
-            let ns = raw as NSString
-            let range = NSRange(location: 0, length: ns.length)
-            guard let match = regex?.firstMatch(in: raw, range: range),
-                  match.numberOfRanges >= 2 else { continue }
-
-            let numStr = ns.substring(with: match.range(at: 1)).replacingOccurrences(of: ",", with: "")
-            guard let value = Double(numStr), value > 0, value < 1_000_000 else { continue }
-            let cents = Int((value * 100.0).rounded())
+            guard let cents = paymentCents(line.text) else { continue }
 
             var score = Double(line.box.height) * 100.0
+            let raw = line.text.filter { !$0.isWhitespace }
             if raw.contains("实付") || raw.contains("实际支付") { score += 18 }
             if line.text.contains("¥") || line.text.contains("￥") || line.text.hasPrefix("-") {
                 score += 6.0

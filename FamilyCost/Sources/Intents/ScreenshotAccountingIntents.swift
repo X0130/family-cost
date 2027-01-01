@@ -11,8 +11,8 @@ struct RecordScreenshotIntent: AppIntent {
     static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
     @Parameter(
-        title: "支付截图",
-        supportedContentTypes: [.image],
+        title: "支付截图或提取的文本",
+        supportedContentTypes: [.image, .plainText],
         inputConnectionBehavior: .connectToPreviousIntentResult
     )
     var screenshot: IntentFile
@@ -21,31 +21,30 @@ struct RecordScreenshotIntent: AppIntent {
         Summary("识别 \(\.$screenshot) 并自动记账")
     }
 
-    func perform() async throws -> some IntentResult & ShowsSnippetView {
-        var finished = false
-        defer { if !finished { reportAutomation("支付截图未识别", failed:true) } }
-        guard let image = UIImage(data: screenshot.data),
-              let cgImage = image.cgImage else {
-            return .result(view: BillSnippetView(state: .ignored))
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        let recovery = "未入账。请保存支付详情截图，打开「记一笔」→ 相机 →「截图识别」核对。"
+        let data = screenshot.data
+        let lines:[OCRLine]
+        if let image = UIImage(data:data)?.cgImage {
+            do { lines = try recognizeTextLines(in:image) }
+            catch {
+                reportAutomation("支付截图未识别",failed:true)
+                throw LedgerError(recovery)
+            }
+        } else {
+            lines = ScreenshotPolicy.shortcutLines(data)
         }
-
-        let lines = try recognizeTextLines(in: cgImage)
         let detail = CaptureParser.rows(lines)
         if PaymentOrder.isMemberDetail(detail), PaymentOrder.alipayKey(detail).isEmpty {
-            return .result(view:BillSnippetView(state:.check("请展开完整订单号后重新截屏，暂未入账")))
+            reportAutomation("支付截图缺少完整订单号",failed:true)
+            throw LedgerError("未入账。请展开完整订单号后重新截屏，或在「记一笔」→ 相机 →「截图识别」核对。")
         }
         guard let parsed = ScreenshotPolicy.automaticBill(lines) else {
-            return .result(view: BillSnippetView(state: .ignored))
+            reportAutomation("支付截图未识别",failed:true)
+            throw LedgerError(recovery)
         }
-
-        let state: BillSnippetView.State
-        do {
-            state = try await persistAndBuildState(parsed: parsed)
-        } catch let error as LedgerError {
-            return .result(view:BillSnippetView(state:.check(error.localizedDescription)))
-        }
-        finished = true
-        return .result(view: BillSnippetView(state: state))
+        let outcome = try await recordShortcutScreenshot(parsed:parsed)
+        return .result(value:outcome)
     }
 
     private func recognizeTextLines(in cgImage: CGImage) throws -> [OCRLine] {
@@ -212,25 +211,27 @@ private func persistSilently(parsed: ParsedBill) async throws -> String {
     return "已记账：\(saved.merchant) \(MoneyFormat.display(saved.amountCents, hidden: MoneyFormat.isHidden)) -> \(ledgerName)"
 }
 
-private func persistAndBuildState(parsed: ParsedBill) async throws -> BillSnippetView.State {
+private func recordShortcutScreenshot(parsed:ParsedBill) async throws -> String {
     let db = DatabaseManager.shared
     if !UserDefaults.standard.bool(forKey:"fc15_localOnly"), !parsed.orderKey.isEmpty,
        let existing = try db.familyOrder(order:parsed.orderKey,priorTransfer:parsed.priorTransfer) {
-        guard existing.amountCents == parsed.amountCents else { return .check("该订单已经记录，但金额不同，请核对原账单") }
+        guard existing.amountCents == parsed.amountCents else {
+            throw LedgerError("该订单已记，但金额不同。请在家庭账本的「记一笔」→ 相机 →「截图识别」核对。")
+        }
         if !parsed.payerLabel.isEmpty {
             let id = db.receiptPayer(parsed.payerLabel,members:try db.receiptMembers())
             if existing.type == .transfer || existing.paidByMemberId != id {
-                return .check("此订单已记，付款人或类型不同。请在家庭账本的「截图识别」中核对原单")
+                throw LedgerError("此订单已记，付款人或类型不同。请在家庭账本的「记一笔」→ 相机 →「截图识别」核对。")
             }
         }
-        return .skipped
+        return "已记过这笔，未重复入账"
     }
     let resolved = try BillResolver.resolve(parsed,screenshot:true)
     let (saved, isDuplicate) = try db.insertScreenshot(resolved.record,priorTransfer:parsed.priorTransfer)
     UserDefaults.standard.set(Date().timeIntervalSince1970, forKey:"fc_last_capture")
     if isDuplicate {
         reportAutomation("支付截图 · 跳过重复")
-        return .skipped
+        return "已记过这笔，未重复入账"
     }
     if saved.isFamilyBill && !saved.needsReview {
         await RemoteAIClassifier.shared.refineTransactionIfNeeded(saved,channel:parsed.channel.rawValue)
@@ -245,10 +246,10 @@ private func persistAndBuildState(parsed: ParsedBill) async throws -> BillSnippe
         WidgetSnapshot.refresh()
         NotificationCenter.default.post(name:.familyCostDataDidChange,object:nil)
     }
-    guard let current else { return .undone }
-    reportAutomation(current.needsReview ? "支付截图 · 待核对" : "支付截图 · 已记账")
-    if current.needsReview { return .pending }
-    return .recorded(transaction:current,reason:parsed.payerLabel.isEmpty ? "" : "付款人 · " + current.paidByName)
+    guard let current else { return "已撤销这笔记录" }
+    let result = current.needsReview ? "待核对，未计入余额" : "已记账"
+    reportAutomation("支付截图 · " + result)
+    return result
 }
 
 struct ToggleTransactionLedgerIntent: AppIntent {
@@ -402,19 +403,15 @@ struct FamilyCostShortcuts: AppShortcutsProvider {
 struct BillSnippetView: View {
     enum State {
         case recorded(transaction: TransactionRecord, reason: String)
-        case undone, ignored, skipped, pending
-        case check(String)
+        case undone, ignored
     }
     let state: State
 
     var body: some View {
         Group {
             switch state {
-            case .check(let message): status(message,icon:"person.crop.circle.badge.questionmark")
             case .ignored: status("未识别到已完成的单笔交易，未入账",icon:"viewfinder")
             case .undone: status("已撤销这笔记录",icon:"arrow.uturn.backward")
-            case .skipped: status("已记过这笔，未重复入账",icon:"checkmark.circle")
-            case .pending: status("疑似重复，已放入待核对，未计入余额",icon:"clock")
             case let .recorded(tx,reason): receipt(tx,reason:reason)
             }
         }.padding(.horizontal,6).padding(.vertical,4)
