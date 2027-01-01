@@ -323,6 +323,8 @@ struct RecurringItem: Codable, FetchableRecord, PersistableRecord, Identifiable,
     var updatedAt: Int64
     var firstMonth: Int? = nil
     var installmentCount: Int? = nil
+    var transferFromID: String? = nil
+    var transferToID: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, name, cycle
@@ -334,13 +336,73 @@ struct RecurringItem: Codable, FetchableRecord, PersistableRecord, Identifiable,
         case updatedAt = "updated_at"
         case firstMonth = "first_month"
         case installmentCount = "installment_count"
+        case transferFromID = "transfer_from_id"
+        case transferToID = "transfer_to_id"
     }
 
-    // Automation belongs to this device. Shared plans keep their original wire
-    // format and the posted transaction carries the actual shared account.
+    private static let transferTag = "fc.transfer.v1."
+    var isTransfer:Bool {
+        categoryId == "transfer" || categoryId.hasPrefix(Self.transferTag) ||
+            transferFromID != nil || transferToID != nil
+    }
+    var hasTransferPair:Bool {
+        guard let from = transferFromID, let to = transferToID else { return false }
+        return !from.isEmpty && !to.isEmpty && from != to
+    }
+
+    // Old clients treat every visible recurring item as an expense. Keep transfers
+    // hidden on those devices. A removed transfer has no endpoints or value.
+    func forFamilySync(shared:Set<String>) -> RecurringItem? {
+        guard !personal else { return nil }
+        guard isTransfer else { return self }
+        var wire = self
+        wire.isDeleted = true
+        wire.categoryId = "transfer"
+        if isDeleted {
+            wire.amountCents = 0
+            wire.transferFromID = nil
+            wire.transferToID = nil
+        } else {
+            guard hasTransferPair, let from = transferFromID, let to = transferToID,
+                  shared.contains(from), shared.contains(to) else { return nil }
+            // Older clients keep category_id but strip new keys on a same-timestamp echo.
+            // Carry the direction in that field on the wire only, never in the catalog.
+            wire.categoryId = Self.transferTag + Data(from.utf8).base64EncodedString()
+                + "." + Data(to.utf8).base64EncodedString()
+        }
+        return wire
+    }
+
+    var fromFamilySync:RecurringItem? {
+        guard !personal else { return nil }
+        var item = restoredSchedule
+        if categoryId.hasPrefix(Self.transferTag) {
+            let parts = categoryId.dropFirst(Self.transferTag.count).split(separator:".",omittingEmptySubsequences:false)
+            guard isDeleted, amountCents > 0, parts.count == 2,
+                  let source = Data(base64Encoded:String(parts[0])),
+                  let target = Data(base64Encoded:String(parts[1])),
+                  let from = String(data:source,encoding:.utf8), let to = String(data:target,encoding:.utf8),
+                  transferFromID == nil || transferFromID == from,
+                  transferToID == nil || transferToID == to else { return nil }
+            item.categoryId = "transfer"
+            item.transferFromID = from
+            item.transferToID = to
+        }
+        if item.isTransfer {
+            if isDeleted && amountCents == 0 { return item }
+            guard item.hasTransferPair, amountCents > 0 else { return nil }
+            item.isDeleted = false
+        }
+        return item
+    }
+
+    // Only the automation switch and the optional expense binding are device-local.
     var automaticStartKey: String { "fc_recurring_start_" + id }
     var paymentAccountKey: String { "fc_plan_account_" + id }
-    var paymentAccountID: String { UserDefaults.standard.string(forKey:paymentAccountKey) ?? "" }
+    var paymentAccountID: String {
+        if isTransfer { return transferFromID ?? "" }
+        return UserDefaults.standard.string(forKey:paymentAccountKey) ?? ""
+    }
     var automaticFrom: Date? { UserDefaults.standard.object(forKey:automaticStartKey) as? Date }
     func accepts(_ account:Account) -> Bool {
         !account.isDeleted && account.ledgerId == ledgerID && account.scope == (personal ? .private : .shared) &&

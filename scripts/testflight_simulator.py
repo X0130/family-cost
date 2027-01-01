@@ -75,6 +75,8 @@ def verify_plans(phone, db):
     """Use only the ephemeral simulator after the clean install and upgrade checks."""
     with closing(sqlite3.connect(db)) as con:
         for key, ledger, scope in [("ci-shared", "ledger_family_default", "shared"),
+                                   ("ci-shared-target", "ledger_family_default", "shared"),
+                                   ("ci-private-target", "ledger_personal_default", "private"),
                                    ("ci-private", "ledger_personal_default", "private")]:
             con.execute("""INSERT INTO accounts
               (id,ledger_id,name,scope,type,initial_balance_cents,anchor_at,updated_at)
@@ -93,13 +95,21 @@ def verify_plans(phone, db):
             with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
                 rows = con.execute("""SELECT ledger_id, account_id, amount_cents FROM transactions
                   WHERE id GLOB 'scheduled_*' AND type='expense' ORDER BY account_id""").fetchall()
-            if len(rows) >= 2:
+                moves = con.execute("""SELECT ledger_id, account_id, target_account_id, amount_cents, fee_cents
+                  FROM transactions WHERE id GLOB 'scheduled_*' AND type='transfer'
+                  AND unresolved_transfer=0 AND duplicate_of IS NULL AND is_deleted=0 ORDER BY account_id""").fetchall()
+            if len(rows) >= 2 and len(moves) >= 2:
                 break
         time.sleep(2)
         os.kill(pid, 0)
         require(rows == [("ledger_personal_default", "ci-private", 12500),
                          ("ledger_family_default", "ci-shared", 50000)], "Incorrect plan posting or account")
+        require(moves == [("ledger_personal_default", "ci-private", "ci-private-target", 2500, 0),
+                          ("ledger_family_default", "ci-shared", "ci-shared-target", 10000, 0)],
+                "Incorrect direction, repeated posting or fee for a recurring transfer")
         sim("terminate", phone, BUNDLE)
+    print("PLAN_TRANSFER_PASSED: balances, net cost, family packet, direction, manual and automatic posting")
+    print("PLAN_DETAILS_PASSED: scheduled and linked originals, deletion, legacy packet recovery")
     print("PLAN_POSTING_PASSED: account balances, ledger isolation and repeat launches")
 
 

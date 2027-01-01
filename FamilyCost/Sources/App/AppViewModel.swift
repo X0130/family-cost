@@ -251,7 +251,7 @@ final class AppViewModel: ObservableObject {
     }
 
     var monthlyFixedCostCents: Int {
-        recurringItems.filter { !$0.personal && $0.period(in: selectedMonth) != nil }
+        recurringItems.filter { !$0.personal && !$0.isTransfer && $0.period(in: selectedMonth) != nil }
             .reduce(0) { $0 + $1.monthlyEquivalentCents }
     }
 
@@ -449,10 +449,12 @@ final class AppViewModel: ObservableObject {
 
     func addRecurringItem(name: String, cents: Int, cycle: RecurringCycle, billingDay: Int, billingMonth: Int,
                           categoryId: String, personal: Bool, first: Date, installments: Int?,
-                          accountID:String, automatic:Bool,
+                          accountID:String, automatic:Bool, transferTo:String? = nil,
                           replacing old:RecurringItem? = nil) -> Bool {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty, (1..<1_000_000_000_000).contains(cents), (1...31).contains(billingDay),
+        let moving = transferTo != nil
+        guard moving == (categoryId == "transfer"), !title.isEmpty,
+              (1..<1_000_000_000_000).contains(cents), (1...31).contains(billingDay),
               (1...12).contains(billingMonth), scope.matches(family: !personal),
               installments.map({ cycle == .monthly && (1...600).contains($0) }) ?? true else {
             problem = "请检查名称、账本、金额和期数"
@@ -464,17 +466,21 @@ final class AppViewModel: ObservableObject {
                 problem = "请先处理待核对期次，再调整计划"
                 return false
             }
-            guard visiblePlans.contains(old), old.personal == personal, old.cycle == cycle,
+            guard visiblePlans.contains(old), old.isTransfer == moving, old.personal == personal, old.cycle == cycle,
                   month >= ScheduleMath.monthIndex(Date()),
                   let states = attempt({ try DatabaseManager.shared.paymentStates([old],in:Date()) }),
                   (month > ScheduleMath.monthIndex(Date()) || states[old.id] == nil || states[old.id] == .pending)
             else { problem = "本期已变更，请重新核对后调整后续计划"; return false }
         }
         guard !recurringItems.contains(where: {
-            $0.id != old?.id && $0.personal == personal && $0.name == title && $0.amountCents == cents &&
-            !$0.ended(on: first) && ($0.annualMonth == nil || cycle == .monthly || $0.annualMonth == billingMonth)
+            $0.id != old?.id && $0.personal == personal && $0.amountCents == cents &&
+            $0.isTransfer == moving && (moving
+                ? ($0.transferFromID == accountID && $0.transferToID == transferTo && $0.billingDay == billingDay)
+                : $0.name == title) &&
+            !$0.ended(on:first) && ($0.annualMonth == nil || cycle == .monthly || $0.annualMonth == billingMonth)
         }) else {
-            problem = "此账本已有同名同金额的计划。若是另一笔，请用不同的名称区分。"
+            problem = moving ? "已有同日、同金额、同方向的转账计划，请先核对。"
+                             : "此账本已有同名同金额的计划。若是另一笔，请用不同的名称区分。"
             return false
         }
         let base = (personal ? "localplan_" : "rec_") + UUID().uuidString
@@ -489,13 +495,14 @@ final class AppViewModel: ObservableObject {
             ownerName: DatabaseManager.shared.currentMemberName,
             isDeleted: false,
             updatedAt: Int64(Date().timeIntervalSince1970),
-            firstMonth: month, installmentCount: installments
+            firstMonth: month, installmentCount: installments,
+            transferFromID:moving ? accountID : nil, transferToID:transferTo
         )
         guard availableForPlan(item, accountID) else { return false }
         guard write({ try DatabaseManager.shared.saveRecurringItem(item,replacing:old) }) else { return false }
         old?.forgetAutomation()
         setPlanPreferences(item, accountID:accountID, automatic:automatic)
-        if !personal { triggerRemoteSync(reason: old == nil ? "新增固定支出" : "调整固定支出") }
+        if !personal { triggerRemoteSync(reason: old == nil ? "新增定期计划" : "调整定期计划") }
         reload()
         runScheduledBills()
         return true
@@ -508,7 +515,33 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    func planPair(_ item:RecurringItem) -> (from:Account,to:Account)? {
+        guard item.hasTransferPair,
+              let from = accountSummaries.first(where:{ $0.id == item.transferFromID })?.account,
+              let to = accountSummaries.first(where:{ $0.id == item.transferToID })?.account,
+              item.accepts(from), item.accepts(to) else { return nil }
+        return (from,to)
+    }
+
+    func repairTransfer(_ item:RecurringItem,from:String,to:String) -> Bool {
+        guard visiblePlans.contains(item), item.isTransfer, planPair(item) == nil else {
+            problem = "计划已变更，请重新打开。"
+            return false
+        }
+        guard write({ try DatabaseManager.shared.repairTransfer(item,from:from,to:to) }) else { return false }
+        if !item.personal { triggerRemoteSync(reason:"更新转账账户") }
+        reload()
+        return true
+    }
+
     private func availableForPlan(_ item:RecurringItem, _ id:String) -> Bool {
+        if item.isTransfer {
+            guard id == item.transferFromID, planPair(item) != nil else {
+                problem = "请选择同一账本内两个不同的可用账户。"
+                return false
+            }
+            return true
+        }
         if id.isEmpty || accountSummaries.contains(where:{ $0.id == id && item.accepts($0.account) }) { return true }
         problem = "扣款账户已停用或不属于本账本，请重新选择。"
         return false
@@ -516,7 +549,7 @@ final class AppViewModel: ObservableObject {
 
     private func setPlanPreferences(_ item:RecurringItem, accountID:String, automatic:Bool) {
         let prefs = UserDefaults.standard
-        prefs.set(accountID,forKey:item.paymentAccountKey)
+        if !item.isTransfer { prefs.set(accountID,forKey:item.paymentAccountKey) }
         if automatic {
             if item.automaticFrom == nil { prefs.set(Date(),forKey:item.automaticStartKey) }
         } else {
@@ -567,7 +600,7 @@ final class AppViewModel: ObservableObject {
             }
             date = day
         } else { date = due ?? Date() }
-        let accountID = due == nil ? (account?.id ?? "") : item.paymentAccountID
+        let accountID = due != nil || item.isTransfer ? item.paymentAccountID : (account?.id ?? "")
         guard recurringItems.contains(item), item.due(in: date) != nil,
               due != nil || scope.matches(family: !item.personal) else {
             problem = "计划已变更或本月无需入账"
@@ -580,7 +613,8 @@ final class AppViewModel: ObservableObject {
                 // Rebinding affects future installments. Old exceptions require explicit review.
                 return false
             }
-            let unavailable = !accountID.isEmpty && !accountSummaries.contains { $0.id == accountID && item.accepts($0.account) }
+            let unavailable = item.isTransfer ? planPair(item) == nil :
+                (!accountID.isEmpty && !accountSummaries.contains { $0.id == accountID && item.accepts($0.account) })
             if due != nil && (state == .similar || state == .outdated || (state == .pending && unavailable)) {
                 deferPayment(item, date:date)
                 return false
@@ -597,7 +631,7 @@ final class AppViewModel: ObservableObject {
             clearDeferred(item,month:date)
             syncChanges([row])
             if due != nil {
-                AutoNotifyPreference.postRecordedBanner(merchant:item.name,amountCents:item.amountCents,type:.expense)
+                AutoNotifyPreference.postRecordedBanner(merchant:item.name,amountCents:item.amountCents,type:row.type)
             }
             return true
         } catch {
@@ -650,7 +684,7 @@ final class AppViewModel: ObservableObject {
         guard write({ try DatabaseManager.shared.softDeleteRecurringItem(id: item.id) }) else { return }
         deferredMonths[item.id] = nil
         item.forgetAutomation()
-        if !item.personal { triggerRemoteSync(reason: "删除固定支出") }
+        if !item.personal { triggerRemoteSync(reason: "删除定期计划") }
         reload()
         PlanRefresh.schedule(recurringItems)
     }

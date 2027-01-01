@@ -155,7 +155,7 @@ struct FamilyCostApp: App {
         await PocketReminder.shared.refresh()
         if viewModel.recurringItems.contains(where:{ !$0.personal && $0.automaticFrom != nil }),
            !UserDefaults.standard.bool(forKey:"fc15_localOnly") {
-            await RemoteCloudSyncManager.shared.syncNow(reason:"固定支出核对")
+            await RemoteCloudSyncManager.shared.syncNow(reason:"定期计划核对")
         }
         guard !Task.isCancelled else { return }
         viewModel.reload()

@@ -42,6 +42,8 @@ struct MonthlyPlans: View {
     @State private var revision: PlanRevision?
     @State private var matching: RecurringItem?
     @State private var removing: RecurringItem?
+    @State private var repairing:RecurringItem?
+    @State private var billDetail:TransactionRecord?
     @State private var failed = false
     @State private var retry = 0
 
@@ -58,21 +60,8 @@ struct MonthlyPlans: View {
         let later = model.visiblePlans.filter { $0.due(in: now) == nil && !$0.ended(on: now) }
         let ended = model.visiblePlans.filter { $0.ended(on: now) }
         List {
-            Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(now.formatted(.dateTime.month(.wide)) + "固定支出计划")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    Text(money(current.reduce(0) { $0 + $1.amountCents }))
-                        .font(.largeTitle.bold().monospacedDigit()).foregroundStyle(LedgerPalette.pine)
-                        .lineLimit(1).minimumScaleFactor(0.55)
-                    if !current.isEmpty {
-                        let booked = current.filter { payments[$0.id]?.booked == true }.count
-                        let ready = current.allSatisfy { payments[$0.id] != nil }
-                        Text(ready ? "共 \(current.count) 笔 · 已入账 \(booked) 笔" : "共 \(current.count) 笔")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }.padding(.vertical, 6)
-                .listRowBackground(LedgerPalette.summary)
+            if !current.isEmpty {
+                Section { PlanMonthSummary(items:current,payments:payments,hidden:hidden) }
             }
             earlierSection
             if failed {
@@ -108,7 +97,7 @@ struct MonthlyPlans: View {
         }
         .modifier(LedgerWidth())
         .contentMargins(.bottom, 96, for: .scrollContent)
-        .navigationTitle("固定支出计划")
+        .navigationTitle("定期计划")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -116,11 +105,13 @@ struct MonthlyPlans: View {
                     ForEach(PlanPreset.allCases) { option in
                         Button { add = option } label: { Label(option.rawValue,systemImage:option.symbol) }
                     }
-                } label: { Label("新建固定支出计划", systemImage: "plus") }
+                } label: { Label("新建定期计划", systemImage: "plus") }
             }
         }
         .sheet(item: $add) { option in AddRecurringSheet(scope: model.scope, preset: option) }
         .sheet(item: $recording) { item in PlanEntrySheet(item: item, month: now) }
+        .sheet(item:$repairing) { item in PlanTransferRepair(item:item) }
+        .sheet(item:$billDetail,onDismiss:{ retry += 1 }) { bill in TransactionDetail(tx:bill) }
         .sheet(item:$revision) { edit in
             AddRecurringSheet(scope:model.scope,revision:edit)
         }
@@ -168,6 +159,7 @@ struct MonthlyPlans: View {
     }
 
     private func status(_ item:RecurringItem) -> String {
+        if item.isTransfer && model.planPair(item) == nil { return "请重选转账账户" }
         let account = model.planAccounts(personal:item.personal).first { $0.id == item.paymentAccountID }
         if item.automaticFrom != nil && !item.paymentAccountID.isEmpty && account == nil {
             return "已暂停 · 请重新选择扣款账户"
@@ -177,7 +169,19 @@ struct MonthlyPlans: View {
         }
         guard let start = item.automaticFrom, let due = item.due(in:now),
               due >= Calendar.current.startOfDay(for:start) else { return "待入账" }
+        if item.isTransfer { return "到期自动入账" }
         return "到期自动入账 · " + (account?.name ?? "未关联账户")
+    }
+
+    private func openBill(_ item:RecurringItem) {
+        do {
+            guard let bill = try DatabaseManager.shared.planBill(item,month:now) else {
+                retry += 1
+                model.problem = "本期账单已移除或关联已变更，请核对计划状态。"
+                return
+            }
+            billDetail = bill
+        } catch { model.problem = error.localizedDescription }
     }
 
     private func planRow(_ item: RecurringItem) -> some View {
@@ -185,9 +189,16 @@ struct MonthlyPlans: View {
         let due = item.due(in: now)
         let expired = item.ended(on: now)
         let state = payments[item.id]
+        let broken = item.isTransfer && model.planPair(item) == nil
         return DisclosureGroup {
+            if due != nil && state?.booked == true {
+                Button("查看本期账单") { openBill(item) }
+            }
+            if broken && (!expired || model.deferredMonths[item.id]?.isEmpty == false) {
+                Button("重选转账账户") { repairing = item }
+            }
             if !expired {
-                if due != nil && state == .pending {
+                if due != nil && state == .pending && !broken {
                     Button(model.deferredMonths[item.id]?.contains(ScheduleMath.monthIndex(now)) == true
                            ? "确认补记本期" : "记入本月账单") { recording = item }
                 }
@@ -202,7 +213,7 @@ struct MonthlyPlans: View {
                         } catch { model.problem = error.localizedDescription }
                     }
                 }
-                if let change = PlanRevision(item:item,month:now,state:state) {
+                if !broken, let change = PlanRevision(item:item,month:now,state:state) {
                     Button("调整后续计划") { revision = change }
                 }
                 if state?.booked != true || item.installmentCount == nil || item.period(in: now) != item.installmentCount {
@@ -215,8 +226,11 @@ struct MonthlyPlans: View {
                 LabeledContent {
                     Text(money(item.amountCents)).monospacedDigit().foregroundStyle(.primary)
                 } label: {
-                    Label(item.name, systemImage: category.symbol)
+                    Label(item.name,systemImage:item.isTransfer ? "arrow.left.arrow.right" : category.symbol)
                 }.font(.body.weight(.medium))
+                if item.isTransfer {
+                    PlanRoute(item:item).font(.subheadline).foregroundStyle(.secondary)
+                }
                 Text(schedule(item, due: due)).font(.footnote).foregroundStyle(.secondary)
                 if due != nil {
                     switch state {
@@ -226,7 +240,7 @@ struct MonthlyPlans: View {
                     case .removed: Text("原账单已移除，不再补记").font(.footnote).foregroundStyle(.secondary)
                     case .similar: Text("有同额账单待核对 · 已暂停本期补记").font(.footnote).foregroundStyle(LedgerPalette.apricot)
                     case .pending:
-                        Text(status(item)).font(.footnote).foregroundStyle(LedgerPalette.apricot)
+                        if !broken { Text(status(item)).font(.footnote).foregroundStyle(LedgerPalette.apricot) }
                     case nil: EmptyView()
                     }
                 }
@@ -234,7 +248,7 @@ struct MonthlyPlans: View {
         }
         .swipeActions(allowsFullSwipe: false) {
             Button("移除", role: .destructive) { removing = item }
-            if due != nil && state == .pending {
+            if due != nil && state == .pending && !broken {
                 Button("入账") { recording = item }.tint(LedgerPalette.pine)
             }
         }
@@ -271,10 +285,12 @@ struct MonthlyPlans: View {
 }
 
 enum PlanPreset: String, Identifiable, CaseIterable {
+    case transfer = "固定转账"
     case car = "车贷", mortgage = "房贷", rent = "房租", subscription = "会员订阅", custom = "自定义"
     var id: String { rawValue }
     var category: String {
         switch self {
+        case .transfer: return "transfer"
         case .car: return "car.loan"
         case .mortgage: return "housing.mortgage"
         case .rent: return "housing.rent"
@@ -316,6 +332,7 @@ struct AddRecurringSheet: View {
     @State private var personal: Bool
     @State private var automatic = false
     @State private var accountID = ""
+    @State private var targetID = ""
     @State private var name: String
     @State private var category: String
     @State private var amount = ""
@@ -340,7 +357,9 @@ struct AddRecurringSheet: View {
         _personal = State(initialValue: scope != .family)
         _name = State(initialValue: scanned?.name ?? (preset == .custom ? "" : preset.rawValue))
         _seeded = State(initialValue: scanned != nil || preset != .custom)
-        _category = State(initialValue: scanned.map { PlanPreset(rawValue:$0.name)?.category ?? "other_expense" } ?? preset.category)
+        let template = scanned.flatMap { PlanPreset(rawValue:$0.name) }
+        let loanCategory = template == .car || template == .mortgage ? template?.category : nil
+        _category = State(initialValue:scanned == nil ? preset.category : (loanCategory ?? "other_expense"))
         _firstMonth = State(initialValue: scanned?.due ?? Date())
         if let scanned {
             _amount = State(initialValue:String(format:"%.2f",Double(scanned.cents)/100))
@@ -354,6 +373,7 @@ struct AddRecurringSheet: View {
             _personal = State(initialValue:old.personal)
             _automatic = State(initialValue:old.automaticFrom != nil)
             _accountID = State(initialValue:old.paymentAccountID)
+            _targetID = State(initialValue:old.transferToID ?? "")
             _name = State(initialValue:old.name)
             _seeded = State(initialValue:true)
             _category = State(initialValue:old.categoryId)
@@ -392,20 +412,31 @@ struct AddRecurringSheet: View {
         if let revision { return options.filter { $0 >= revision.first } }
         return options
     }
-    private var title: String { revision != nil ? "调整后续计划" : (seeded && !name.isEmpty ? name + "计划" : "新建固定支出计划") }
+    private var transfer:Bool { category == "transfer" }
+    private var canSave:Bool {
+        guard validCount, (cents ?? 0) > 0, !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return false }
+        return !transfer || PlanTransferFields.valid(model.planAccounts(personal:personal),from:accountID,to:targetID)
+    }
+    private var title:String {
+        if revision != nil { return "调整后续计划" }
+        if transfer { return "固定转账" }
+        return seeded && !name.isEmpty ? name + "计划" : "新建定期计划"
+    }
     @ViewBuilder private var details: some View {
                     LabeledContent("名称") {
-                        TextField("车贷、房贷或订阅", text: $name).multilineTextAlignment(.trailing)
+                        TextField(transfer ? "例如每月储蓄" : "车贷、房贷或订阅", text: $name).multilineTextAlignment(.trailing)
                             .onChange(of: name) { _, title in
                                 guard category == "utilities", let option = PlanPreset(rawValue: title),
-                                      option != .custom else { return }
+                                      option != .custom && option != .transfer else { return }
                                 category = option.category
                                 if loan && revision == nil { cycle = .monthly }
                             }
                     }
-                    CategoryButton(kind: .expense, value: category) { id in
-                        category = id
-                        if loan && revision == nil { cycle = .monthly }
+                    if !transfer {
+                        CategoryButton(kind: .expense, value: category) { id in
+                            category = id
+                            if loan && revision == nil { cycle = .monthly }
+                        }
                     }
     }
     private var scheduleText: String {
@@ -419,13 +450,18 @@ struct AddRecurringSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    if model.scope == .all && revision == nil {
+                if model.scope == .all && revision == nil {
+                    Section {
                         Picker("所属账本", selection: $personal) {
                             Text("我的").tag(true)
                             Text("家庭").tag(false)
                         }
                     }
+                }
+                if transfer {
+                    PlanTransferFields(personal:personal,source:$accountID,target:$targetID)
+                }
+                Section {
                     if !seeded {
                         Menu {
                             ForEach(PlanPreset.allCases) { option in
@@ -436,7 +472,7 @@ struct AddRecurringSheet: View {
                                     seeded = option != .custom
                                 } label: { Label(option.rawValue, systemImage: option.symbol) }
                             }
-                        } label: { Label("从车贷、房租等模板开始", systemImage: "square.grid.2x2") }
+                        } label: { Label("选择转账、车贷等模板", systemImage: "square.grid.2x2") }
                         details
                     }
                     if scanned != nil {
@@ -472,7 +508,7 @@ struct AddRecurringSheet: View {
                             }
                         }
                     }
-                    Picker(loan ? "还款日" : "记账日", selection: $day) {
+                    Picker(transfer ? "转账日" : (loan ? "还款日" : "记账日"), selection: $day) {
                         ForEach(1...31, id: \.self) { Text("\($0) 日").tag($0) }
                     }
                     if cycle == .monthly && !singlePayment {
@@ -514,27 +550,31 @@ struct AddRecurringSheet: View {
                     }
                 }
                 Section {
-                    PlanAccountPicker(personal:personal,selection:$accountID)
+                    if !transfer { PlanAccountPicker(personal:personal,selection:$accountID) }
                     Toggle("到期自动入账",isOn:$automatic)
                 } footer: {
                     Text((personal ? "仅本机可见。" : "家人可见。") + (automatic ? planNote(personal) : "关闭时需手动入账。"))
                 }
             }
-            .onChange(of:personal) { _, _ in accountID = ""; automatic = false }
+            .onChange(of:personal) { _, _ in
+                accountID = ""
+                targetID = ""
+                automatic = false
+            }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        guard let cents, validCount else { return }
+                        guard let cents, canSave else { return }
                         if model.addRecurringItem(name: name, cents: cents, cycle: cycle, billingDay: day,
                             billingMonth: month, categoryId: category, personal: personal, first: first, installments: count,
-                            accountID:accountID,automatic:automatic,replacing:revision?.item) {
+                            accountID:accountID,automatic:automatic,transferTo:transfer ? targetID : nil,replacing:revision?.item) {
                             dismiss()
                             saved?()
                         }
-                    }.disabled(!validCount || (cents ?? 0) <= 0 || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }.disabled(!canSave)
                 }
             }
             .ledgerAlert(model)
@@ -571,16 +611,19 @@ private struct PlanAutoSwitch: View {
         model.configurePlan(item,accountID:id,automatic:on)
     }
     var body: some View {
-        PlanAccountPicker(personal:item.personal,selection:Binding(get:{ item.paymentAccountID },
-            set:{ apply($0,enabled) }))
+        if !item.isTransfer {
+            PlanAccountPicker(personal:item.personal,selection:Binding(get:{ item.paymentAccountID },
+                set:{ apply($0,enabled) }))
+        }
         if model.deferredMonths[item.id]?.isEmpty == false {
             Text("待核对的期次需手动补记或关联账单。更换账户后，后续期次按新账户入账。")
                 .font(.footnote).foregroundStyle(.secondary)
         }
         Toggle("到期自动入账",isOn:Binding(get:{ enabled },set:{ value in
-            if value && item.paymentAccountID.isEmpty { choosing = true }
+            if value && !item.isTransfer && item.paymentAccountID.isEmpty { choosing = true }
             else { apply(item.paymentAccountID,value) }
         }))
+        .disabled(item.isTransfer && !enabled && model.planPair(item) == nil)
         .confirmationDialog("选择扣款账户",isPresented:$choosing,titleVisibility:.visible) {
             ForEach(model.planAccounts(personal:item.personal)) { account in
                 Button(account.name) { apply(account.id,true) }
@@ -720,10 +763,17 @@ private struct PlanEntrySheet: View {
                 Section {
                     LabeledContent(item.name, value: MoneyFormat.display(item.amountCents, hidden: hidden))
                     LabeledContent("记入账本", value: item.personal ? "我的" : "家庭")
-                    PlanAccountPicker(personal:item.personal,selection:$accountID)
+                    if item.isTransfer {
+                        if let pair = model.planPair(item) {
+                            LabeledContent("转出账户",value:pair.from.name)
+                            LabeledContent("转入账户",value:pair.to.name)
+                        } else { Text("请先在定期计划中重选转账账户。") }
+                    } else { PlanAccountPicker(personal:item.personal,selection:$accountID) }
                 } footer: {
                     if !Calendar.current.isDate(month,equalTo:Date(),toGranularity:.month), let due = item.due(in:month) {
                         Text("按原计划日期 " + due.formatted(date:.abbreviated,time:.omitted) + " 补记。")
+                    } else if item.isTransfer {
+                        Text("按今天的日期记一笔转账，不会发起银行转账。")
                     } else { Text("按今天的日期记录本期支出。只记账，不会发起付款。") }
                 }
             }
@@ -747,7 +797,7 @@ private struct PlanEntrySheet: View {
                             dismiss()
                             completed?()
                         }
-                    }
+                    }.disabled(item.isTransfer && model.planPair(item) == nil)
                 }
             }
             .ledgerAlert(model)

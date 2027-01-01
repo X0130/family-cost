@@ -49,7 +49,7 @@ struct AccountsView: View {
     }
     @State private var showingAccount: Account?
     @State private var showAddGoal = false
-    @State private var showAddPlan = false
+    @State private var addingPlan:PlanPreset?
     @State private var pocketReview = false
     @State private var contributingGoal: SavingsGoal?
     @State private var wide = false
@@ -94,13 +94,13 @@ struct AccountsView: View {
                     NavigationLink { MonthlyPlans() } label: {
                         LabeledContent {
                             if viewModel.visiblePlans.isEmpty {
-                                Text("车贷、房租、订阅").font(.subheadline)
+                                Text("转账、车贷、房租").font(.subheadline)
                             } else {
                                 let count = viewModel.visiblePlans.filter { $0.due(in: Date()) != nil }.count
                                 Text("本月 \(count) 笔").font(.subheadline)
                             }
                         } label: {
-                            Label("固定支出计划", systemImage: "calendar.badge.clock")
+                            Label("定期计划", systemImage: "calendar.badge.clock")
                         }
                     }
                 }
@@ -159,7 +159,11 @@ struct AccountsView: View {
                             Button { pocketReview = true } label: { Label("小荷包智能对账",systemImage:"checklist") }
                         }
                         Button { addInvestment = true } label: { Label("理财持仓",systemImage:"chart.line.uptrend.xyaxis") }
-                        Button { showAddPlan = true } label: { Label("固定支出计划",systemImage:"calendar.badge.plus") }
+                        Menu {
+                            ForEach(PlanPreset.allCases) { preset in
+                                Button { addingPlan = preset } label: { Label(preset.rawValue,systemImage:preset.symbol) }
+                            }
+                        } label: { Label("定期计划",systemImage:"calendar.badge.plus") }
                         Button { showAddGoal = true } label: { Label("存钱目标",systemImage:"target") }
                     } label: {
                         HStack(spacing:4) {
@@ -181,7 +185,7 @@ struct AccountsView: View {
             }
             .navigationDestination(isPresented:$showingMarkets) { InvestmentPage(quotes:quotes) }
             .sheet(isPresented:$pocketReview) { PocketReview() }
-            .sheet(isPresented: $showAddPlan) { AddRecurringSheet(scope: viewModel.scope) }
+            .sheet(item:$addingPlan) { preset in AddRecurringSheet(scope:viewModel.scope,preset:preset) }
             .sheet(item:$newAccount) { preset in
                 AddAccountSheet(scope:viewModel.scope == .personal || preset == .personal ? .private : .shared,pocket:preset == .pocket)
             }

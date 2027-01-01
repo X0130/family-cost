@@ -374,6 +374,14 @@ final class DatabaseManager {
                 CREATE TABLE plan_matches (period_id TEXT PRIMARY KEY NOT NULL, bill_id TEXT NOT NULL UNIQUE);
                 """)
         }
+        migrator.registerMigration("v8_plan_transfers") { db in
+            try db.execute(sql: """
+                ALTER TABLE recurring_items ADD COLUMN transfer_from_id TEXT;
+                ALTER TABLE recurring_items ADD COLUMN transfer_to_id TEXT;
+                ALTER TABLE local_plans ADD COLUMN transfer_from_id TEXT;
+                ALTER TABLE local_plans ADD COLUMN transfer_to_id TEXT;
+                """)
+        }
         return migrator
     }
 
@@ -733,6 +741,11 @@ final class DatabaseManager {
 
     // The reverse of matches(_:item:month:). Never merge an equal payment without confirmation.
     private static func nearbyPlan(_ db: Database, _ tx: TransactionRecord) throws -> TransactionRecord? {
+        if tx.type == .transfer, !tx.id.hasPrefix("scheduled_"),
+           let from = tx.accountId, let to = tx.targetAccountId, from != to,
+           let span = ScheduleMath.matchWindow(around:tx.occurredDate) {
+            return try scheduledTransfer(db,tx:tx,from:from,to:to,span:span)
+        }
         guard tx.type == .expense, !tx.id.hasPrefix("scheduled_"),
               let interval = ScheduleMath.matchWindow(around:tx.occurredDate) else { return nil }
         return try TransactionRecord.fetchOne(db,sql:"""
@@ -742,6 +755,16 @@ final class DatabaseManager {
             ORDER BY ABS(occurred_at-?), id LIMIT 1
             """,arguments:[tx.ledgerId,tx.amountCents,Int64(interval.start.timeIntervalSince1970),
                            Int64(interval.end.timeIntervalSince1970),tx.occurredAt])
+    }
+
+    private static func scheduledTransfer(_ db:Database,tx:TransactionRecord,from:String,to:String,span:DateInterval) throws -> TransactionRecord? {
+        try TransactionRecord.fetchOne(db,sql:"""
+            SELECT * FROM transactions WHERE ledger_id=? AND type='transfer' AND amount_cents=?
+              AND account_id=? AND target_account_id=? AND is_deleted=0 AND duplicate_of IS NULL AND unresolved_transfer=0
+              AND id GLOB 'scheduled_*' AND occurred_at>=? AND occurred_at<?
+            ORDER BY ABS(occurred_at-?),id LIMIT 1
+            """,arguments:[tx.ledgerId,tx.amountCents,from,to,Int64(span.start.timeIntervalSince1970),
+                           Int64(span.end.timeIntervalSince1970),tx.occurredAt])
     }
 
     // A conflict rolls back the entire batch. On retry, validate the original snapshot again.
@@ -769,6 +792,9 @@ final class DatabaseManager {
                     AND paid_by_member_id=? AND occurred_at BETWEEN ? AND ? ORDER BY occurred_at DESC,id
                     """, arguments:[tx.ledgerId,tx.type.rawValue,tx.amountCents,tx.paidByMemberId,tx.occurredAt-60,tx.occurredAt+60])
                 let same = matches.first { old in
+                    if tx.type == .transfer && (old.accountId != tx.accountId || old.targetAccountId != tx.targetAccountId) {
+                        return false
+                    }
                     if old.fingerprint.hasPrefix("order:"), tx.fingerprint.hasPrefix("order:"), old.fingerprint != tx.fingerprint { return false }
                     return BillResolver.normalizeMerchantKey(old.merchant) == BillResolver.normalizeMerchantKey(tx.merchant)
                 }
@@ -920,10 +946,12 @@ final class DatabaseManager {
                 AND amount_cents=? AND type=? AND occurred_at BETWEEN ? AND ?
                 AND merchant=? AND paid_by_member_id=? AND ledger_id=?
                 AND (account_id IS ? OR account_id IS NULL OR ? IS NULL)
+                AND (type<>'transfer' OR target_account_id IS ?)
                 AND NOT (? AND fingerprint LIKE 'order:%' AND fingerprint<>?)
                 ORDER BY ABS(occurred_at-?) LIMIT 1
                 """, arguments: [tx.amountCents,tx.type.rawValue,tx.occurredAt-600,tx.occurredAt+600,
-                    tx.merchant,tx.paidByMemberId,tx.ledgerId,tx.accountId,tx.accountId,strong,tx.fingerprint,tx.occurredAt]) {
+                    tx.merchant,tx.paidByMemberId,tx.ledgerId,tx.accountId,tx.accountId,tx.targetAccountId,
+                    strong,tx.fingerprint,tx.occurredAt]) {
                 tx.duplicateOf = candidate.id
                 tx.needsReview = true
             }
@@ -940,6 +968,9 @@ final class DatabaseManager {
         guard let due = item.due(in:month), let window = ScheduleMath.matchWindow(around:due),
               let period = Calendar.current.dateInterval(of:item.cycle == .yearly ? .year : .month, for:month)
         else { return [] }
+        if item.isTransfer {
+            return try transferMatches(db,item:item,month:month,due:due,window:window,period:period)
+        }
         return try TransactionRecord.fetchAll(db, sql: """
             SELECT * FROM transactions WHERE ledger_id=? AND is_deleted=0 AND type='expense'
               AND amount_cents=? AND ((merchant=? AND occurred_at>=? AND occurred_at<?)
@@ -950,6 +981,25 @@ final class DatabaseManager {
             """, arguments: [item.ledgerID,item.amountCents,item.name,
                 Int64(period.start.timeIntervalSince1970),Int64(period.end.timeIntervalSince1970),
                 Int64(window.start.timeIntervalSince1970),Int64(window.end.timeIntervalSince1970),
+                item.paymentID(month),Int64(due.timeIntervalSince1970)])
+    }
+
+    private static func transferMatches(_ db:Database,item:RecurringItem,month:Date,due:Date,
+                                        window:DateInterval,period:DateInterval) throws -> [TransactionRecord] {
+        guard let from = item.transferFromID, let to = item.transferToID, item.hasTransferPair,
+              let day = Calendar.current.dateInterval(of:.day,for:due) else { return [] }
+        return try TransactionRecord.fetchAll(db,sql:"""
+            SELECT * FROM transactions WHERE ledger_id=? AND is_deleted=0 AND type='transfer'
+              AND account_id=? AND target_account_id=? AND amount_cents=?
+              AND ((merchant=? AND occurred_at>=? AND occurred_at<?) OR (occurred_at>=? AND occurred_at<?))
+              AND duplicate_of IS NULL AND unresolved_transfer=0
+              AND (id NOT GLOB 'scheduled_*' OR (occurred_at>=? AND occurred_at<?))
+              AND NOT EXISTS (SELECT 1 FROM plan_matches WHERE bill_id=transactions.id AND period_id<>?)
+            ORDER BY ABS(occurred_at-?),id
+            """,arguments:[item.ledgerID,from,to,item.amountCents,item.name,
+                Int64(period.start.timeIntervalSince1970),Int64(period.end.timeIntervalSince1970),
+                Int64(window.start.timeIntervalSince1970),Int64(window.end.timeIntervalSince1970),
+                Int64(day.start.timeIntervalSince1970),Int64(day.end.timeIntervalSince1970),
                 item.paymentID(month),Int64(due.timeIntervalSince1970)])
     }
 
@@ -977,24 +1027,46 @@ final class DatabaseManager {
         }
     }
 
+    private static func resolvePlanPayment(_ db:Database, item:RecurringItem, month:Date) throws
+        -> (state:PlanPaymentState, bill:TransactionRecord?) {
+        let id = item.paymentID(month)
+        if let bill = try TransactionRecord.fetchOne(db,key:id) {
+            guard !bill.isDeleted, bill.ledgerId == item.ledgerID else { return (.removed,nil) }
+            return (.recorded,bill)
+        }
+        let linked = try String.fetchOne(db,sql:"SELECT bill_id FROM plan_matches WHERE period_id=?",arguments:[id])
+        let candidates = try matches(db,item:item,month:month)
+        if let linked {
+            guard let bill = candidates.first(where:{ $0.id == linked }) else { return (.outdated,nil) }
+            return (.linked,bill)
+        }
+        return (candidates.isEmpty ? .pending : .similar,nil)
+    }
+
     func paymentStates(_ items: [RecurringItem], in month: Date) throws -> [String: PlanPaymentState] {
-        return try dbPool.read { db in
+        try dbPool.read { db in
             var states: [String: PlanPaymentState] = [:]
             for item in items where item.due(in: month) != nil {
-                if let bill = try TransactionRecord.fetchOne(db, key: item.paymentID(month)) {
-                    states[item.id] = bill.isDeleted || bill.ledgerId != item.ledgerID ? .removed : .recorded
-                    continue
-                }
-                if let linked = try String.fetchOne(db, sql: "SELECT bill_id FROM plan_matches WHERE period_id=?",
-                                                   arguments: [item.paymentID(month)]) {
-                    let valid = try Self.matches(db, item: item, month: month).contains { $0.id == linked }
-                    states[item.id] = valid ? .linked : .outdated
-                    continue
-                }
-                states[item.id] = try Self.matches(db,item:item,month:month).isEmpty ? .pending : .similar
+                states[item.id] = try Self.resolvePlanPayment(db,item:item,month:month).state
             }
             return states
         }
+    }
+
+    func planBill(_ item:RecurringItem, month:Date) throws -> TransactionRecord? {
+        guard item.due(in:month) != nil else { return nil }
+        return try dbPool.read { db in
+            try Self.resolvePlanPayment(db,item:item,month:month).bill
+        }
+    }
+
+    private static func validatedPair(_ item:RecurringItem,in db:Database) throws -> (Account,Account) {
+        guard item.hasTransferPair, let from = item.transferFromID, let to = item.transferToID,
+              let source = try Account.fetchOne(db,key:from), item.accepts(source),
+              let target = try Account.fetchOne(db,key:to), item.accepts(target) else {
+            throw LedgerError("请选择同一账本内两个不同的可用账户。")
+        }
+        return (source,target)
     }
 
     // Revalidate in one write transaction. A sync or manual entry can arrive
@@ -1013,7 +1085,13 @@ final class DatabaseManager {
                 throw LedgerError("计划或本期账单已变化，请重新核对。")
             }
             var source:Account?
-            if !accountID.isEmpty {
+            var target:Account?
+            if item.isTransfer {
+                guard accountID == item.transferFromID else { throw LedgerError("转出账户已变更，请重新核对。") }
+                let pair = try Self.validatedPair(item,in:db)
+                source = pair.0
+                target = pair.1
+            } else if !accountID.isEmpty {
                 guard let account = try Account.fetchOne(db,key:accountID), item.accepts(account) else {
                     throw LedgerError("扣款账户已停用或不属于本账本，请重新选择。")
                 }
@@ -1021,8 +1099,9 @@ final class DatabaseManager {
             }
             let timestamp = Int64(date.timeIntervalSince1970)
             let record = TransactionRecord(id:id,ledgerId:item.ledgerID,accountId:source?.id,
-                targetAccountId:nil,type:.expense,amountCents:item.amountCents,categoryId:item.categoryId,
-                merchant:item.name,note:"固定支出 · " + item.cycle.displayName,occurredAt:timestamp,
+                targetAccountId:target?.id,type:item.isTransfer ? .transfer : .expense,amountCents:item.amountCents,
+                categoryId:item.isTransfer ? "transfer" : item.categoryId,
+                merchant:item.name,note:(item.isTransfer ? "固定转账 · " : "固定支出 · ") + item.cycle.displayName,occurredAt:timestamp,
                 paidByMemberId:member,paidByName:name,paymentLabel:source?.name ?? "未关联账户",
                 fingerprint:"\(timestamp / 60)_\(item.amountCents)_\(BillResolver.normalizeMerchantKey(item.name))",
                 isDeleted:false,updatedAt:Int64(Date().timeIntervalSince1970))
@@ -1237,14 +1316,35 @@ final class DatabaseManager {
         guard item.personal else { throw LedgerError("个人计划标识无效") }
         try db.execute(sql: """
             INSERT OR REPLACE INTO local_plans
-              (id,name,amount_cents,cycle,billing_day,category_id,owner_name,is_deleted,updated_at,first_month,installment_count)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?)
+              (id,name,amount_cents,cycle,billing_day,category_id,owner_name,is_deleted,updated_at,first_month,installment_count,
+               transfer_from_id,transfer_to_id)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
             """, arguments: [item.id,item.name,item.amountCents,item.cycle.rawValue,item.billingDay,item.categoryId,
-                             item.ownerName,item.isDeleted,item.updatedAt,item.firstMonth,item.installmentCount])
+                             item.ownerName,item.isDeleted,item.updatedAt,item.firstMonth,item.installmentCount,
+                             item.transferFromID,item.transferToID])
+    }
+
+    // Keep period IDs stable when a closed or archived account must be replaced.
+    func repairTransfer(_ item:RecurringItem,from:String,to:String) throws {
+        try dbPool.write { db in
+            let table = item.personal ? "local_plans" : "recurring_items"
+            guard item.isTransfer, !item.isDeleted, item.updatedAt < Int64.max,
+                  item.personal || !UserDefaults.standard.bool(forKey:"fc15_localOnly"),
+                  let current = try RecurringItem.fetchOne(db,sql:"SELECT * FROM \(table) WHERE id=?",arguments:[item.id]),
+                  current.restoredSchedule == item else { throw LedgerError("计划已变更，请重新核对。") }
+            var updated = item
+            updated.transferFromID = from
+            updated.transferToID = to
+            updated.updatedAt = max(current.updatedAt + 1,Int64(Date().timeIntervalSince1970))
+            _ = try Self.validatedPair(updated,in:db)
+            if updated.personal { try Self.saveLocalPlan(updated,in:db) }
+            else { try updated.update(db) }
+        }
     }
 
     func saveRecurringItem(_ item: RecurringItem, replacing original:RecurringItem? = nil) throws {
         try dbPool.write { db in
+            if item.isTransfer { _ = try Self.validatedPair(item,in:db) }
             if let old = original {
                 let table = old.personal ? "local_plans" : "recurring_items"
                 guard old.personal == item.personal, old.id != item.id,
@@ -1481,7 +1581,7 @@ final class DatabaseManager {
                 .fetchAll(db)
                 .map { Self.outbound($0, shared: sharedIDs) }
             let familyLedger = try Ledger.fetchOne(db, key: Self.familyLedgerID)
-            let recurring = try RecurringItem.fetchAll(db).filter { !$0.personal }
+            let recurring = try RecurringItem.fetchAll(db).compactMap { $0.forFamilySync(shared:sharedIDs) }
             let goals = try SavingsGoal.fetchAll(db)
             return FamilySyncPacket(
                 senderMemberId: currentMemberId,
@@ -1539,11 +1639,12 @@ final class DatabaseManager {
                 merged += 1
             }
 
-            for item in packet.recurringItems ?? [] where !item.personal {
+            for wire in packet.recurringItems ?? [] {
+                guard let item = wire.fromFamilySync else { continue }
                 if let local = try RecurringItem.fetchOne(db, key: item.id), local.updatedAt >= item.updatedAt {
                     continue
                 }
-                try item.restoredSchedule.save(db)
+                try item.save(db)
                 merged += 1
             }
 

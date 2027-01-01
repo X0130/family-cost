@@ -179,8 +179,7 @@ struct ContentView: View {
                 }
                 viewModel.runScheduledBills()
                 viewModel.runScheduledBills()
-                precondition(viewModel.accountSummaries.first { $0.id == "ci-private" }?.currentBalanceCents == 87500)
-                precondition(viewModel.accountSummaries.first { $0.id == "ci-shared" }?.currentBalanceCents == 50000)
+                viewModel.verifyTransferPlansOnSimulator()
             default: break
             }
         }
