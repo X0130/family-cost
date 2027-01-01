@@ -1152,7 +1152,20 @@ private func verifyHouseholdReview(account:Account,time:Int64) async throws {
     pocketFixtureStage("restore")
     _ = try rescued.restoreTransactions(ids:deleted.map(\.id))
     try checkStore(rescued)
-    let approvedSibling = try rescued.confirmTransactionReview(id:siblings[0].id,expected:siblings[0])
+    // Restoring advances the revision. A sheet opened before the deletion
+    // must not approve a stale copy, even when the visible amounts are equal.
+    let prior = siblings[0]
+    do {
+        _ = try rescued.confirmTransactionReview(id:prior.id,expected:prior)
+        preconditionFailure("Pre-undo version accepted")
+    } catch is LedgerError {}
+    try checkStore(rescued)
+    pocketFixtureStage("reconfirm")
+    guard let latest = try rescued.transaction(id:prior.id) else {
+        preconditionFailure("Restored copy missing")
+    }
+    pocketFixtureCheck(latest.updatedAt > prior.updatedAt && latest.duplicateOf == repaired.id)
+    let approvedSibling = try rescued.confirmTransactionReview(id:latest.id,expected:latest)
     _ = try rescued.applyFamilySyncPacket(oldCycle)
     let keptPair = try rescued.fetchTransactions(scope:.family)
     pocketFixtureCheck(keptPair.count == 2 && approvedSibling?.separateFrom == repaired.id)
