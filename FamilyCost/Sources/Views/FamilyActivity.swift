@@ -8,7 +8,7 @@ struct FamilyActivity: View {
     @AppStorage("fc15_learn") private var learn = true
     @AppStorage("fc15_comments") private var comments = false
     @AppStorage("fc15_mask_names") private var mask = false
-    @AppStorage("fc15_week") private var weekly = false
+
     @State private var recent = [TransactionRecord]()
     @State private var lastWeek = [TransactionRecord]()
     @State private var weekBefore = [TransactionRecord]()
@@ -103,7 +103,7 @@ struct FamilyActivity: View {
                     LabeledContent("周报明细", value: "\(lastWeek.count) 笔")
                 }
             }
-            Toggle("每周一上午 9 点提醒", isOn: $weekly).onChange(of: weekly) { updateReminder() }
+            ReminderControls(reminder:.weekly,title:"每周一提醒")
         } header: {
             Text(title)
         } footer: {
@@ -131,21 +131,7 @@ struct FamilyActivity: View {
         if !allowed { message = "请先在系统设置中允许 FamilyCost 通知" }
         return allowed
     }
-    private func updateReminder() {
-        let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers:["family-week"])
-        guard weekly else { return }
-        Task {
-            guard await permission(), weekly else { weekly = false; return }
-            let content = UNMutableNotificationContent()
-            content.title = "FamilyCost · 家庭周报"
-            content.body = "打开家庭动态，查看上周收支与待确认账单。"
-            var match = DateComponents()
-            match.weekday = 2; match.hour = 9
-            do { try await center.add(UNNotificationRequest(identifier:"family-week",content:content,trigger:UNCalendarNotificationTrigger(dateMatching:match,repeats:true))) }
-            catch { weekly = false; message = error.localizedDescription }
-        }
-    }
+
 }
 
 struct LocalChecks: View {

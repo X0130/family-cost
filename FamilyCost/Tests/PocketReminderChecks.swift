@@ -95,6 +95,47 @@ import Foundation
         reopened.change(enabled:false,time:reopened.time)
         await reopened.writer?.value
         precondition(!reopened.enabled && center.scheduled == nil && reopened.time == midnight)
+        var calendar = Calendar(identifier:.gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT:0)!
+        let date = calendar.date(from:DateComponents(year:2024,month:2,day:5,hour:6))!
+        let tomorrow = calendar.date(byAdding:.day,value:1,to:date)!
+        let daily = PocketNotifications()
+        let skipped = daily.slots(morning,skip:date,now:date,calendar:calendar)
+        precondition(skipped.count == 14 && Set(skipped.map(\.identifier)).count == skipped.count)
+        precondition(skipped.allSatisfy { PocketNotifications.isPocket($0.identifier) && $0.date.weekday != 2 })
+        precondition(!PocketNotifications.isPocket("family-week"))
+        for offset in 1...56 {
+            let day = calendar.date(byAdding:.day,value:offset,to:date)!
+            let target = calendar.date(bySettingHour:7,minute:35,second:0,of:day)!
+            precondition(skipped.filter { calendar.date(target,matchesComponents:$0.date) }.count == 1)
+        }
+        precondition(daily.slots(morning,skip:date,now:tomorrow,calendar:calendar).map(\.identifier) == [PocketNotifications.identifier])
+        let weekly = PocketNotifications(weekly:true).slots(midnight,skip:date,now:date,calendar:calendar)
+        precondition(weekly.count == 1 && weekly[0].date.weekday == 2 && weekly[0].date.hour == 0)
+        let card = morning.cardDates(day:31,now:date,calendar:calendar)
+        precondition(card.count == 12 && card[0].day == 29 && card[1].day == 31 && card[0].minute == 35)
+        precondition(midnight.cardDates(day:1,now:date,calendar:calendar) == [DateComponents(day:1,hour:0,minute:0)])
+        precondition(midnight.cardDates(day:0,now:date,calendar:calendar).isEmpty)
+        PocketCheck.recordBatch("a",at:date,defaults:defaults)
+        precondition(!PocketCheck.complete(["a"],now:date,defaults:defaults))
+        PocketCheck.mark("a",at:date,defaults:defaults)
+        precondition(!PocketCheck.complete(["a","b"],now:date,defaults:defaults))
+        PocketCheck.mark("b",at:date,defaults:defaults)
+        precondition(PocketCheck.complete(["a","b"],now:date,defaults:defaults))
+        precondition(!PocketCheck.complete(["a","b"],now:tomorrow,defaults:defaults))
+        PocketCheck.setDone(true,id:"b",accounts:["a","b"],now:date,defaults:defaults)
+        let skipDate = defaults.object(forKey:PocketNotifications.skipKey) as? Date
+        precondition(skipDate == date)
+        precondition(daily.slots(morning,skip:skipDate,now:tomorrow,calendar:calendar).count == 1)
+        PocketCheck.setDone(false,id:"b",accounts:["a","b"],now:date,defaults:defaults)
+        precondition(defaults.object(forKey:PocketNotifications.skipKey) == nil)
+        precondition(!PocketCheck.complete(["a","b"],now:date,defaults:defaults))
+        let monday = PocketReminder(center:TestNotifications(),defaults:defaults,weekly:true)
+        await monday.refresh()
+        precondition(monday.time.minutes == 540)
+        monday.change(enabled:true,time:morning)
+        await monday.writer?.value
+        precondition(monday.enabled && monday.time == morning && reopened.time == midnight)
         print("POCKET_REMINDER_CHECKS_PASSED")
     }
 }

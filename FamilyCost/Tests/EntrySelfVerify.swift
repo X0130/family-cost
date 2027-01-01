@@ -120,6 +120,16 @@ struct EntrySelfVerify {
         let start = c.date(from: DateComponents(year: 2023, month: 12, day: 31))!
         let first = ScheduleMath.monthIndex(start, calendar: c)
         let last = ScheduleMath.monthIndex(feb, calendar: c)
+        let through = c.date(from:DateComponents(year:2024,month:5,day:3))!
+        let dates = ScheduleMath.payableDates(since:start,through:through,first:first,count:3,day:31,annualMonth:nil,calendar:c)
+        precondition(dates.count == 3 && dates.first == start && c.component(.day,from:dates.last!) == 29)
+        let late = c.date(byAdding:.day,value:1,to:start)!
+        precondition(ScheduleMath.payableDates(since:late,through:feb,first:first,count:3,day:31,annualMonth:nil,calendar:c).count == 1)
+        precondition(ScheduleMath.payableDates(since:start,through:through,first:first,count:nil,day:10,annualMonth:3,calendar:c).count == 1)
+        let noon = c.date(byAdding:.hour,value:12,to:start)!
+        precondition(ScheduleMath.payableDates(since:noon,through:noon,first:first,count:1,day:31,annualMonth:nil,calendar:c) == [start])
+        precondition(ScheduleMath.payableDates(since:through,through:through,first:first,count:3,day:31,annualMonth:nil,calendar:c).isEmpty)
+        print("PLAN_DATE_CHECKS_PASSED")
         let planID = ScheduleMath.planID(base: "rec_sample", first: first, count: 2, annualMonth: nil)
         let legacyPayload = try JSONEncoder().encode(["id": planID])
         let echoed = try JSONDecoder().decode([String: String].self, from: legacyPayload)

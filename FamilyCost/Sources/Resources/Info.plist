@@ -51,8 +51,13 @@
     <array>
         <string>shortcuts</string>
     </array>
+    <key>BGTaskSchedulerPermittedIdentifiers</key>
+    <array>
+        <string>com.x0130.familycost.plan-refresh</string>
+    </array>
     <key>UIBackgroundModes</key>
     <array>
+        <string>fetch</string>
         <string>remote-notification</string>
     </array>
     <key>UILaunchScreen</key>

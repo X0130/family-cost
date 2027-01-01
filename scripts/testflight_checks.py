@@ -68,6 +68,8 @@ class Checks(unittest.TestCase):
             info = plistlib.loads((root / "Sources/Resources/Info.plist").read_bytes())
             self.assertEqual(info["CFBundleURLTypes"][0]["CFBundleURLSchemes"], ["familycost-tf"])
             self.assertNotIn("_famcost-sync._tcp", info["NSBonjourServices"])
+            self.assertEqual(info["UIBackgroundModes"], ["fetch"])
+            self.assertEqual(info["BGTaskSchedulerPermittedIdentifiers"], ["com.x0130.familycost.plan-refresh"])
             for bundle, profile in profiles.items():
                 self.assertIn(f'PRODUCT_BUNDLE_IDENTIFIER: "{bundle}"', project)
                 self.assertIn(f'PROVISIONING_PROFILE_SPECIFIER: "{profile}"', project)

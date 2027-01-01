@@ -167,6 +167,20 @@ struct ContentView: View {
             case "accounts": selectedTab = .accounts
             case "stats": selectedTab = .stats
             case "entry": router.open("expense")
+            case "plan-check":
+                // Disposable simulator fixtures only. Run even with the other ledger selected.
+                viewModel.reload()
+                guard let start = Calendar.current.dateInterval(of:.month,for:Date())?.start else { return }
+                let prefs = UserDefaults.standard
+                for item in viewModel.recurringItems where item.id.hasPrefix("rec_ci-") || item.id.hasPrefix("localplan_ci-") {
+                    let target = item.id == "rec_ci-shared" ? "ci-shared" : "ci-private"
+                    prefs.set(target,forKey:item.paymentAccountKey)
+                    prefs.set(start,forKey:item.automaticStartKey)
+                }
+                viewModel.runScheduledBills()
+                viewModel.runScheduledBills()
+                precondition(viewModel.accountSummaries.first { $0.id == "ci-private" }?.currentBalanceCents == 87500)
+                precondition(viewModel.accountSummaries.first { $0.id == "ci-shared" }?.currentBalanceCents == 50000)
             default: break
             }
         }
@@ -180,6 +194,9 @@ struct ContentView: View {
         .onChange(of: hidden) { WidgetSnapshot.refresh(scope:viewModel.scope) }
         .onChange(of: protected) { WidgetSnapshot.refresh(scope:viewModel.scope) }
         .onReceive(NotificationCenter.default.publisher(for:.NSCalendarDayChanged)) { _ in
+            viewModel.reload()
+            viewModel.runScheduledBills()
+            Task { await PocketReminder.shared.refresh() }
             WidgetSnapshot.refresh(scope:viewModel.scope)
         }
         .onChange(of: router.request?.id, initial: true) { deliverRequest() }

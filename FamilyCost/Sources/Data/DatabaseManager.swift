@@ -997,6 +997,40 @@ final class DatabaseManager {
         }
     }
 
+    // Revalidate in one write transaction. A sync or manual entry can arrive
+    // after the sheet opens or while the app is waking for a scheduled posting.
+    func postPlan(_ item:RecurringItem, date:Date, accountID:String, approved:[TransactionRecord] = []) throws -> TransactionRecord {
+        let member = currentMemberId, name = currentMemberName
+        return try dbPool.write { db in
+            let table = item.personal ? "local_plans" : "recurring_items"
+            let id = item.paymentID(date)
+            guard item.personal || !UserDefaults.standard.bool(forKey:"fc15_localOnly"),
+                  let current = try RecurringItem.fetchOne(db,sql:"SELECT * FROM \(table) WHERE id=?",arguments:[item.id]),
+                  current.restoredSchedule == item, !current.isDeleted, item.due(in:date) != nil,
+                  try TransactionRecord.fetchOne(db,key:id) == nil,
+                  try String.fetchOne(db,sql:"SELECT bill_id FROM plan_matches WHERE period_id=?",arguments:[id]) == nil,
+                  try Self.matches(db,item:item,month:date) == approved else {
+                throw LedgerError("计划或本期账单已变化，请重新核对。")
+            }
+            var source:Account?
+            if !accountID.isEmpty {
+                guard let account = try Account.fetchOne(db,key:accountID), item.accepts(account) else {
+                    throw LedgerError("扣款账户已停用或不属于本账本，请重新选择。")
+                }
+                source = account
+            }
+            let timestamp = Int64(date.timeIntervalSince1970)
+            let record = TransactionRecord(id:id,ledgerId:item.ledgerID,accountId:source?.id,
+                targetAccountId:nil,type:.expense,amountCents:item.amountCents,categoryId:item.categoryId,
+                merchant:item.name,note:"固定支出 · " + item.cycle.displayName,occurredAt:timestamp,
+                paidByMemberId:member,paidByName:name,paymentLabel:source?.name ?? "未关联账户",
+                fingerprint:"\(timestamp / 60)_\(item.amountCents)_\(BillResolver.normalizeMerchantKey(item.name))",
+                isDeleted:false,updatedAt:Int64(Date().timeIntervalSince1970))
+            try Self.validateAmounts(record,in:db)
+            return try Self.insert(record,in:db,manual:true).record
+        }
+    }
+
     func pinnedTransactions(_ ids: [String]) throws -> [TransactionRecord] {
         try dbPool.read { db in
             try ids.prefix(12).compactMap { id -> TransactionRecord? in

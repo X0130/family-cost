@@ -336,6 +336,21 @@ struct RecurringItem: Codable, FetchableRecord, PersistableRecord, Identifiable,
         case installmentCount = "installment_count"
     }
 
+    // Automation belongs to this device. Shared plans keep their original wire
+    // format and the posted transaction carries the actual shared account.
+    var automaticStartKey: String { "fc_recurring_start_" + id }
+    var paymentAccountKey: String { "fc_plan_account_" + id }
+    var paymentAccountID: String { UserDefaults.standard.string(forKey:paymentAccountKey) ?? "" }
+    var automaticFrom: Date? { UserDefaults.standard.object(forKey:automaticStartKey) as? Date }
+    func accepts(_ account:Account) -> Bool {
+        !account.isDeleted && account.ledgerId == ledgerID && account.scope == (personal ? .private : .shared) &&
+            !WalletPrefs.archived.contains(account.id)
+    }
+    func forgetAutomation() {
+        UserDefaults.standard.removeObject(forKey:automaticStartKey)
+        UserDefaults.standard.removeObject(forKey:paymentAccountKey)
+    }
+
     var personal: Bool { id.hasPrefix("localplan_") }
     var ledgerID: String { personal ? DatabaseManager.personalLedgerID : DatabaseManager.familyLedgerID }
 

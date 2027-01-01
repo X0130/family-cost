@@ -142,33 +142,34 @@ enum CardReminder {
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: keys)
     }
 
-    static func schedule(_ id: String, bill: Int, due: Int) async throws {
+    static func time(_ id:String, key:String) -> PocketReminderTime {
+        PocketReminderTime(minutes:(UserDefaults.standard.object(forKey:key + "-minutes-" + id) as? Int) ?? 540)
+    }
+
+    static func schedule(_ id:String, bill:Int, due:Int, billTime:PocketReminderTime, dueTime:PocketReminderTime) async throws {
         let center = UNUserNotificationCenter.current()
         if bill + due > 0 {
             guard try await center.requestAuthorization(options: [.alert,.sound]) else {
                 throw LedgerError("未获得通知权限，请在系统设置中开启。")
             }
         }
-        clear(id)
-        let cal = Calendar.current
+        let ids = Set(["bill","due"].flatMap { key in (0..<12).map { "card-\(id)-\(key)-\($0)" } })
+        let current = await center.pendingNotificationRequests().filter { ids.contains($0.identifier) }
+        var requests = [UNNotificationRequest]()
         let now = Date()
-        guard let start = cal.dateInterval(of: .month, for: now)?.start else { return }
-        for (key, day) in [("bill", bill), ("due", due)] where day > 0 {
-            for offset in 0..<(day <= 28 ? 1 : 12) {
-                guard let month = cal.date(byAdding: .month, value: offset, to: start),
-                      let days = cal.range(of: .day, in: .month, for: month) else { continue }
-                var date = day <= 28 ? DateComponents() : cal.dateComponents([.year,.month], from: month)
-                date.hour = 9
-                date.day = min(day, days.count)
-                if day > 28 && (cal.date(from: date) ?? now) <= now { continue }
+        for (key, day, time) in [("bill",bill,billTime), ("due",due,dueTime)] where day > 0 {
+            for (offset,date) in time.cardDates(day:day,now:now).enumerated() {
                 let content = UNMutableNotificationContent()
                 content.title = key == "bill" ? "信用卡账单日" : "信用卡还款日"
                 content.body = key == "bill" ? "记得核对本期账单。" : "请确认本期是否已还款。"
                 content.sound = .default
                 let trigger = UNCalendarNotificationTrigger(dateMatching: date, repeats: day <= 28)
-                try await center.add(UNNotificationRequest(identifier: "card-\(id)-\(key)-\(offset)", content: content, trigger: trigger))
+                let identifier = "card-\(id)-\(key)-\(offset)"
+                requests.append(UNNotificationRequest(identifier:identifier,content:content,trigger:trigger))
             }
         }
+        do { try await ReminderBatch.replace(current,with:requests) }
+        catch { throw LedgerError("提醒未更新，请检查通知权限或减少已设提醒后重试。") }
     }
 }
 
@@ -176,6 +177,8 @@ struct CardDates: View {
     let account: Account
     @State private var bill = 0
     @State private var due = 0
+    @State private var billTime = PocketReminderTime(minutes:540)
+    @State private var dueTime = PocketReminderTime(minutes:540)
     @State private var saving = false
     @EnvironmentObject private var model: AppViewModel
     @Environment(\.dismiss) private var dismiss
@@ -190,12 +193,16 @@ struct CardDates: View {
     var body: some View {
         Form {
             Section {
-                picker("账单日", day: $bill)
-                picker("还款日", day: $due)
+                picker("账单日",day:$bill)
+                if bill > 0 { ReminderClock(title:"账单提醒时间",time:$billTime) }
+                picker("还款日",day:$due)
+                if due > 0 { ReminderClock(title:"还款提醒时间",time:$dueTime) }
             } header: {
                 Text(account.name)
             } footer: {
-                Text("本机在当天上午 9 点提醒。选择 29 至 31 日时，短月按月末提醒，仅安排未来 12 个自然月。请以发卡行日期为准。")
+                if bill > 28 || due > 28 {
+                    Text("短月按月末提醒，已选的 29 至 31 日安排未来 12 次。")
+                }
             }
         }
         .disabled(saving)
@@ -210,13 +217,17 @@ struct CardDates: View {
         .onAppear {
             bill = UserDefaults.standard.integer(forKey: "bill-" + account.id)
             due = UserDefaults.standard.integer(forKey: "due-" + account.id)
+            billTime = CardReminder.time(account.id,key:"bill")
+            dueTime = CardReminder.time(account.id,key:"due")
         }
     }
     private func save() {
         saving = true
         Task {
             do {
-                try await CardReminder.schedule(account.id, bill: bill, due: due)
+                try await CardReminder.schedule(account.id,bill:bill,due:due,billTime:billTime,dueTime:dueTime)
+                UserDefaults.standard.set(billTime.minutes,forKey:"bill-minutes-" + account.id)
+                UserDefaults.standard.set(dueTime.minutes,forKey:"due-minutes-" + account.id)
                 UserDefaults.standard.set(bill, forKey: "bill-" + account.id)
                 UserDefaults.standard.set(due, forKey: "due-" + account.id)
                 dismiss()

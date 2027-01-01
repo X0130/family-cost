@@ -167,6 +167,19 @@ struct MonthlyPlans: View {
         }
     }
 
+    private func status(_ item:RecurringItem) -> String {
+        let account = model.planAccounts(personal:item.personal).first { $0.id == item.paymentAccountID }
+        if item.automaticFrom != nil && !item.paymentAccountID.isEmpty && account == nil {
+            return "已暂停 · 请重新选择扣款账户"
+        }
+        if model.deferredMonths[item.id]?.contains(ScheduleMath.monthIndex(now)) == true {
+            return "本期待核对 · 请手动确认入账"
+        }
+        guard let start = item.automaticFrom, let due = item.due(in:now),
+              due >= Calendar.current.startOfDay(for:start) else { return "待入账" }
+        return "到期自动入账 · " + (account?.name ?? "未关联账户")
+    }
+
     private func planRow(_ item: RecurringItem) -> some View {
         let category = BillCategory.find(item.categoryId)
         let due = item.due(in: now)
@@ -175,7 +188,8 @@ struct MonthlyPlans: View {
         return DisclosureGroup {
             if !expired {
                 if due != nil && state == .pending {
-                    Button("记入本月账单") { recording = item }
+                    Button(model.deferredMonths[item.id]?.contains(ScheduleMath.monthIndex(now)) == true
+                           ? "确认补记本期" : "记入本月账单") { recording = item }
                 }
                 if due != nil && state == .similar {
                     Button("核对并关联已有账单") { matching = item }
@@ -193,9 +207,6 @@ struct MonthlyPlans: View {
                 }
                 if state?.booked != true || item.installmentCount == nil || item.period(in: now) != item.installmentCount {
                     PlanAutoSwitch(item: item)
-                    Text("从开启当天起，打开应用或回到前台时补记到期支出。不关联账户，不发起付款。"
-                         + (item.personal ? "" : "请家人都更新到新版，再选一台设备开启。"))
-                        .font(.footnote).foregroundStyle(.secondary)
                 }
             }
             Button("移除计划", role: .destructive) { removing = item }
@@ -215,7 +226,7 @@ struct MonthlyPlans: View {
                     case .removed: Text("原账单已移除，不再补记").font(.footnote).foregroundStyle(.secondary)
                     case .similar: Text("有同额账单待核对 · 已暂停本期补记").font(.footnote).foregroundStyle(LedgerPalette.apricot)
                     case .pending:
-                        Text("待入账").font(.footnote).foregroundStyle(LedgerPalette.apricot)
+                        Text(status(item)).font(.footnote).foregroundStyle(LedgerPalette.apricot)
                     case nil: EmptyView()
                     }
                 }
@@ -303,6 +314,8 @@ struct AddRecurringSheet: View {
     @EnvironmentObject private var model: AppViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var personal: Bool
+    @State private var automatic = false
+    @State private var accountID = ""
     @State private var name: String
     @State private var category: String
     @State private var amount = ""
@@ -339,6 +352,8 @@ struct AddRecurringSheet: View {
         } else if let revision {
             let old = revision.item
             _personal = State(initialValue:old.personal)
+            _automatic = State(initialValue:old.automaticFrom != nil)
+            _accountID = State(initialValue:old.paymentAccountID)
             _name = State(initialValue:old.name)
             _seeded = State(initialValue:true)
             _category = State(initialValue:old.categoryId)
@@ -499,10 +514,13 @@ struct AddRecurringSheet: View {
                     }
                 }
                 Section {
-                    Text((personal ? "仅本机可见。" : "家人可见。") + (revision == nil ? "保存后不自动记账。" : "沿用本机自动入账设置。"))
-                        .font(.footnote).foregroundStyle(.secondary)
-                }.listRowBackground(Color.clear)
+                    PlanAccountPicker(personal:personal,selection:$accountID)
+                    Toggle("到期自动入账",isOn:$automatic)
+                } footer: {
+                    Text((personal ? "仅本机可见。" : "家人可见。") + (automatic ? planNote(personal) : "关闭时需手动入账。"))
+                }
             }
+            .onChange(of:personal) { _, _ in accountID = ""; automatic = false }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -512,7 +530,7 @@ struct AddRecurringSheet: View {
                         guard let cents, validCount else { return }
                         if model.addRecurringItem(name: name, cents: cents, cycle: cycle, billingDay: day,
                             billingMonth: month, categoryId: category, personal: personal, first: first, installments: count,
-                            replacing:revision?.item) {
+                            accountID:accountID,automatic:automatic,replacing:revision?.item) {
                             dismiss()
                             saved?()
                         }
@@ -524,20 +542,53 @@ struct AddRecurringSheet: View {
     }
 }
 
+private func planNote(_ personal:Bool) -> String {
+    "从今天起按到期日记账，后台未运行时打开 App 补记。只更新账面余额，不发起支付。" +
+        (personal ? "" : "家庭计划请只在一台设备开启。")
+}
+
+private struct PlanAccountPicker:View {
+    let personal:Bool
+    @Binding var selection:String
+    @EnvironmentObject private var model:AppViewModel
+    var body:some View {
+        let accounts = model.planAccounts(personal:personal)
+        let missing = !selection.isEmpty && !accounts.contains(where:{ $0.id == selection })
+        Picker(missing ? "重选扣款账户" : "扣款账户",selection:$selection) {
+            Text("不关联账户").tag("")
+            if missing { Text("原账户已停用").tag(selection).disabled(true) }
+            ForEach(accounts) { account in Text(account.name).tag(account.id) }
+        }
+    }
+}
+
 private struct PlanAutoSwitch: View {
     let item: RecurringItem
     @EnvironmentObject private var model: AppViewModel
-    @State private var on = false
-    private var key: String { "fc_recurring_start_" + item.id }
+    @State private var choosing = false
+    private var enabled:Bool { item.automaticFrom != nil }
+    private func apply(_ id:String, _ on:Bool) {
+        model.configurePlan(item,accountID:id,automatic:on)
+    }
     var body: some View {
-        Toggle("自动入账", isOn: Binding(get: { on }, set: { value in
-            on = value
-            if value {
-                UserDefaults.standard.set(Date(), forKey: key)
-                model.runScheduledBills()
-            } else { UserDefaults.standard.removeObject(forKey: key) }
+        PlanAccountPicker(personal:item.personal,selection:Binding(get:{ item.paymentAccountID },
+            set:{ apply($0,enabled) }))
+        if model.deferredMonths[item.id]?.isEmpty == false {
+            Text("待核对的期次需手动补记或关联账单。更换账户后，后续期次按新账户入账。")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        Toggle("到期自动入账",isOn:Binding(get:{ enabled },set:{ value in
+            if value && item.paymentAccountID.isEmpty { choosing = true }
+            else { apply(item.paymentAccountID,value) }
         }))
-        .onAppear { on = UserDefaults.standard.object(forKey: key) != nil }
+        .confirmationDialog("选择扣款账户",isPresented:$choosing,titleVisibility:.visible) {
+            ForEach(model.planAccounts(personal:item.personal)) { account in
+                Button(account.name) { apply(account.id,true) }
+            }
+            Button("不关联账户") { apply("",true) }
+            Button("取消",role:.cancel) {}
+        }
+        if enabled { Text(planNote(item.personal)).font(.footnote).foregroundStyle(.secondary) }
     }
 }
 
@@ -553,6 +604,7 @@ private struct PlanMatchSheet: View {
     @State private var error = ""
     @State private var separate = false
     @State private var canRecord = false
+    @State private var outdated = false
     private var prior:Bool { ScheduleMath.monthIndex(month) < ScheduleMath.monthIndex(Date()) }
 
     var body: some View {
@@ -582,6 +634,22 @@ private struct PlanMatchSheet: View {
                     }
                 } footer: {
                     Text("仅在本机标记本期已入账，不会新增或修改账单。")
+                }
+                if outdated {
+                    Button("解除失效关联，重新核对") {
+                        do {
+                            let db = DatabaseManager.shared
+                            guard model.visiblePlans.contains(item),
+                                  try db.paymentStates([item],in:month)[item.id] == .outdated else {
+                                error = "计划或账单已变化，请重新打开。"
+                                return
+                            }
+                            try db.matchPlan(item,month:month,billID:nil)
+                            choices = try db.planCandidates(item,month:month)
+                            outdated = false
+                            canRecord = true
+                        } catch let issue { error = issue.localizedDescription }
+                    }
                 }
                 if canRecord {
                     Button(choices.isEmpty ? "单独记本期" : "都不是，单独记本期") { separate = true }
@@ -621,7 +689,8 @@ private struct PlanMatchSheet: View {
                         dismiss()
                         return
                     }
-                    choices = try db.planCandidates(item, month: month)
+                    outdated = state == .outdated
+                    if !outdated { choices = try db.planCandidates(item, month: month) }
                     canRecord = state == .pending || state == .similar
                 } catch let issue { error = issue.localizedDescription }
             }
@@ -637,9 +706,13 @@ private struct PlanEntrySheet: View {
     @EnvironmentObject private var model: AppViewModel
     @Environment(\.dismiss) private var dismiss
     @AppStorage("fc_hide_amounts") private var hidden = false
-    @State private var accountID = ""
-    private var accounts: [AccountBalanceSummary] {
-        item.personal ? model.privateAccounts : model.sharedAccounts
+    @State private var accountID:String
+    init(item:RecurringItem,month:Date,approved:[TransactionRecord] = [],completed:(() -> Void)? = nil) {
+        self.item = item
+        self.month = month
+        self.approved = approved
+        self.completed = completed
+        _accountID = State(initialValue:item.paymentAccountID)
     }
     var body: some View {
         NavigationStack {
@@ -647,10 +720,7 @@ private struct PlanEntrySheet: View {
                 Section {
                     LabeledContent(item.name, value: MoneyFormat.display(item.amountCents, hidden: hidden))
                     LabeledContent("记入账本", value: item.personal ? "我的" : "家庭")
-                    Picker("付款账户", selection: $accountID) {
-                        Text("不关联账户").tag("")
-                        ForEach(accounts) { account in Text(account.account.name).tag(account.id) }
-                    }
+                    PlanAccountPicker(personal:item.personal,selection:$accountID)
                 } footer: {
                     if !Calendar.current.isDate(month,equalTo:Date(),toGranularity:.month), let due = item.due(in:month) {
                         Text("按原计划日期 " + due.formatted(date:.abbreviated,time:.omitted) + " 补记。")
@@ -668,7 +738,7 @@ private struct PlanEntrySheet: View {
                             model.problem = "月份已切换，请重新打开本期计划"
                             return
                         }
-                        let selected = accounts.first { $0.id == accountID }?.account
+                        let selected = model.planAccounts(personal:item.personal).first { $0.id == accountID }
                         guard accountID.isEmpty || selected != nil else {
                             model.problem = "账户已变更，请重新选择"
                             return

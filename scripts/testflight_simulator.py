@@ -71,6 +71,38 @@ def previews(phone, db, label):
             sim("terminate", phone, BUNDLE)
 
 
+def verify_plans(phone, db):
+    """Use only the ephemeral simulator after the clean install and upgrade checks."""
+    with closing(sqlite3.connect(db)) as con:
+        for key, ledger, scope in [("ci-shared", "ledger_family_default", "shared"),
+                                   ("ci-private", "ledger_personal_default", "private")]:
+            con.execute("""INSERT INTO accounts
+              (id,ledger_id,name,scope,type,initial_balance_cents,anchor_at,updated_at)
+              VALUES (?,?,?,?,'debit',100000,0,1)""", (key, ledger, key, scope))
+        for table, key, cents in [("recurring_items", "rec_ci-shared", 50000),
+                                  ("local_plans", "localplan_ci-private", 12500),
+                                  ("recurring_items", "rec_ci-invalid", 7500)]:
+            con.execute(f"""INSERT INTO {table}
+              (id,name,amount_cents,cycle,billing_day,category_id,owner_name,is_deleted,updated_at)
+              VALUES (?,?,?,'monthly',1,'housing','ci',0,1)""", (key, key, cents))
+        con.commit()
+    for _ in range(2):
+        pid = int(sim("launch", phone, BUNDLE, "-FCPreview", "plan-check").rsplit(":", 1)[-1])
+        for _ in range(40):
+            time.sleep(0.5)
+            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+                rows = con.execute("""SELECT ledger_id, account_id, amount_cents FROM transactions
+                  WHERE id GLOB 'scheduled_*' AND type='expense' ORDER BY account_id""").fetchall()
+            if len(rows) >= 2:
+                break
+        time.sleep(2)
+        os.kill(pid, 0)
+        require(rows == [("ledger_personal_default", "ci-private", 12500),
+                         ("ledger_family_default", "ci-shared", 50000)], "Incorrect plan posting or account")
+        sim("terminate", phone, BUNDLE)
+    print("PLAN_POSTING_PASSED: account balances, ledger isolation and repeat launches")
+
+
 def verify(phone, build=True):
     sim("boot", phone)
     derived = Path(os.environ["RUNNER_TEMP"]) / "fc-simulator"
@@ -103,6 +135,9 @@ def verify(phone, build=True):
     print("PASS: installing over the same app preserved the test transaction")
     if os.environ.get("FC_VISUAL_CHECK") == "true":
         previews(phone, current, "iPhone" if build else "iPad")
+    else:
+        sim("terminate", phone, BUNDLE)
+    verify_plans(phone, current)
 
 
 if __name__ == "__main__":

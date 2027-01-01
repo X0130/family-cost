@@ -1,4 +1,33 @@
 import SwiftUI
+import BackgroundTasks
+
+enum PlanRefresh {
+    static let identifier = "com.x0130.familycost.plan-refresh"
+
+    static func schedule(_ items:[RecurringItem], now:Date = Date()) {
+        let scheduler = BGTaskScheduler.shared
+        let month = ScheduleMath.monthIndex(now)
+        let nextPlan = items.compactMap { item -> Date? in
+            guard item.automaticFrom != nil, item.personal || !UserDefaults.standard.bool(forKey:"fc15_localOnly") else { return nil }
+            let start = max(month,item.firstMonth ?? month)
+            for index in start...(start + 12) {
+                if let anchor = ScheduleMath.startOfMonth(index), let day = item.due(in:anchor), day > now { return day }
+            }
+            return nil
+        }.min()
+        let c = Calendar.current
+        let skip = UserDefaults.standard.object(forKey:PocketNotifications.skipKey) as? Date
+        let restoreDaily = skip.flatMap { c.isDate($0,inSameDayAs:now) ? c.dateInterval(of:.day,for:now)?.end : nil }
+        guard let next = [nextPlan,restoreDaily].compactMap({ $0 }).min() else {
+            scheduler.cancel(taskRequestWithIdentifier:identifier)
+            return
+        }
+        let request = BGAppRefreshTaskRequest(identifier:identifier)
+        request.earliestBeginDate = next
+        // iOS can deny or delay background refresh. The foreground path uses the same cursor.
+        try? scheduler.submit(request)
+    }
+}
 
 enum LedgerAppearance: String, CaseIterable {
     static let key = "fc_appearance_mode_v1"
@@ -41,7 +70,7 @@ struct FamilyCostApp: App {
                         .blur(radius: lockManager.isLocked ? 18 : 0)
                         .allowsHitTesting(!lockManager.isLocked)
 
-                    if lockManager.isLocked {
+                    if lockManager.isLocked && scenePhase == .active {
                         VStack(spacing: 18) {
                             Image(systemName: "faceid")
                                 .font(.system(.largeTitle, weight: .medium))
@@ -77,6 +106,7 @@ struct FamilyCostApp: App {
                     if lockManager.isLocked {
                         lockManager.unlock()
                     }
+                    await PocketReminder.shared.refresh()
                     viewModel.reload()
                     let mode = RemoteCloudSyncManager.shared.loadConfig().syncMode
                     RemoteCloudSyncManager.shared.applyTransportLifecycle(for: mode)
@@ -104,6 +134,7 @@ struct FamilyCostApp: App {
                         let mode = RemoteCloudSyncManager.shared.loadConfig().syncMode
                         RemoteCloudSyncManager.shared.applyTransportLifecycle(for: mode)
                         Task {
+                            await PocketReminder.shared.refresh()
                             await RemoteCloudSyncManager.shared.syncNow(reason: "切回前台")
                             viewModel.reload()
                             viewModel.runScheduledBills()
@@ -112,6 +143,23 @@ struct FamilyCostApp: App {
                 }
             }
         }
+        .backgroundTask(.appRefresh(PlanRefresh.identifier)) {
+            await processDuePlans()
+        }
+    }
+
+    @MainActor private func processDuePlans() async {
+        guard DatabaseManager.shared.startupError == nil else { return }
+        viewModel.reload()
+        PlanRefresh.schedule(viewModel.recurringItems)
+        await PocketReminder.shared.refresh()
+        if viewModel.recurringItems.contains(where:{ !$0.personal && $0.automaticFrom != nil }),
+           !UserDefaults.standard.bool(forKey:"fc15_localOnly") {
+            await RemoteCloudSyncManager.shared.syncNow(reason:"固定支出核对")
+        }
+        guard !Task.isCancelled else { return }
+        viewModel.reload()
+        viewModel.runScheduledBills()
     }
 }
 

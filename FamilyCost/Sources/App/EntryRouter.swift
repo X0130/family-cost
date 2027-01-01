@@ -26,7 +26,7 @@ final class ShortcutDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
 
     nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter, didReceive response:UNNotificationResponse,
                                             withCompletionHandler completionHandler:@escaping () -> Void) {
-        if response.notification.request.identifier == PocketNotifications.identifier,
+        if PocketNotifications.isPocket(response.notification.request.identifier),
            response.actionIdentifier == UNNotificationDefaultActionIdentifier {
             Task { @MainActor in
                 EntryRouter.shared.request = EntryRouter.Request(mode:"pocket",text:"",book:nil)

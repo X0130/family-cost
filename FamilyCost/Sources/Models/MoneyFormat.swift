@@ -131,6 +131,24 @@ enum ScheduleMath {
         return index + 1
     }
 
+    // Inclusive of the day on which automation is enabled. Entries use the
+    // scheduled date even when iOS grants background time several days later.
+    static func payableDates(since start:Date, through now:Date, first:Int?, count:Int?,
+                             day:Int, annualMonth:Int?, calendar c:Calendar = .current) -> [Date] {
+        guard start <= now else { return [] }
+        let lower = max(first ?? 1,monthIndex(start,calendar:c))
+        let upper = monthIndex(now,calendar:c)
+        guard lower <= upper else { return [] }
+        let today = c.startOfDay(for:start)
+        return (lower...upper).compactMap { index in
+            guard period(in:index,first:first,count:count) != nil,
+                  let month = startOfMonth(index,calendar:c),
+                  let value = due(in:month,day:day,annualMonth:annualMonth,calendar:c),
+                  value >= today, value <= now else { return nil }
+            return value
+        }
+    }
+
     static func lastDue(first: Date, count: Int, day: Int, calendar c: Calendar = .current) -> Date? {
         guard (1...600).contains(count), let start = c.dateInterval(of: .month, for: first)?.start,
               let month = c.date(byAdding: .month, value: count - 1, to: start) else { return nil }

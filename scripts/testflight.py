@@ -86,7 +86,7 @@ def configure(root, team=None, profiles=None, group=GROUP):
     values["CFBundleURLTypes"] = [{"CFBundleURLSchemes": ["familycost-tf"]}]
     values["NSBonjourServices"] = ["_famcost-tf._tcp", "_famcost-tf._udp"]
     values.pop("CKSharingSupported", None)
-    values.pop("UIBackgroundModes", None)
+    values["UIBackgroundModes"] = ["fetch"]  # Local due plans, no push entitlement
     info.write_bytes(plistlib.dumps(values))
     for name in ["Widgets/Widgets.entitlements", "Sources/Intents/WidgetEntry.swift"]:
         path = root / name

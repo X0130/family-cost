@@ -113,6 +113,11 @@ struct PocketReview: View {
     @State private var discard = false
     @State private var reviewSaved = false
     @State private var useAI = false
+    @State private var showHelp = false
+    @State private var checkedAt = Date()
+    @ObservedObject private var dailyReminder = PocketReminder.shared
+    private var allKnown:Bool { !drafts.isEmpty && drafts.allSatisfy { $0.match.exact } }
+    private var canLeave:Bool { drafts.isEmpty || allKnown }
     init(accountID:String? = nil) { _chosen = State(initialValue:accountID ?? "") }
 
     private var accounts: [Account] { model.sharedAccounts.map(\.account).filter { $0.isAlipayPocket } }
@@ -132,14 +137,23 @@ struct PocketReview: View {
                 .navigationTitle("小荷包智能对账").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement:.cancellationAction) {
-                        Button(drafts.isEmpty ? "完成" : "取消") {
-                            if drafts.isEmpty { dismiss() } else { discard = true }
+                        Button(canLeave ? "完成" : "取消") {
+                            if canLeave { finish() } else { discard = true }
                         }.disabled(busy)
                         .confirmationDialog("放弃这次对账？",isPresented:$discard,titleVisibility:.visible) {
                             Button("放弃并退出",role:.destructive) { dismiss() }
                         } message: { Text("尚未补录的内容不会保存。") }
                     }
+                    if drafts.isEmpty && saved.isEmpty && canReview {
+                        ToolbarItem(placement:.topBarTrailing) {
+                            Button { showHelp = true } label: { Image(systemName:"questionmark.circle") }
+                                .accessibilityLabel("对账帮助")
+                        }
+                    }
                 }
+                .sheet(isPresented:$showHelp) { PocketHelp() }
+                .onReceive(NotificationCenter.default.publisher(for:.NSCalendarDayChanged)) { _ in checkedAt = Date() }
+                .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in checkedAt = Date() }
                 .sheet(isPresented:$create) { AddAccountSheet(scope:.shared,pocket:true) }
                 .sheet(isPresented:$reviewSaved,onDismiss:{ dismiss() }) { ImportedBills(rows:saved) }
                 .sheet(item:$editing) { item in
@@ -155,7 +169,7 @@ struct PocketReview: View {
                     Button("好") { issue = nil }
                 } message: { Text(issue ?? "") }
         }
-        .interactiveDismissDisabled(busy || !drafts.isEmpty)
+        .interactiveDismissDisabled(busy || !canLeave)
     }
 
     @ViewBuilder private var content: some View {
@@ -172,6 +186,7 @@ struct PocketReview: View {
                 Text("已记入家庭账本 · " + (account?.name ?? "小荷包"))
             } actions: {
                 Button("查看或撤销本次补录") { reviewSaved = true }
+                if let account { checkButton(account) }
             }
         } else {
             reviewList
@@ -197,14 +212,17 @@ struct PocketReview: View {
                     Text("原账户已变更，请退出后重新对账。").foregroundStyle(.secondary)
                 }
             } footer: {
-                if drafts.isEmpty {
-                    Text("保留截图上的小荷包明细标题，或导入解压后的支付宝 CSV。只筛选小荷包交易，原图和文件留在本机。")
+                if drafts.isEmpty, let account, let last = PocketCheck.last(account.id) {
+                    Text("上次核对 · " + last.formatted(date:.abbreviated,time:.shortened))
                 }
             }
             if busy { ProgressView("正在处理…") }
             if !notice.isEmpty { Text(notice).font(.footnote).foregroundStyle(.secondary) }
             if drafts.isEmpty {
-                PocketReminderSection()
+                Section {
+                    if let account { checkButton(account) }
+                    ReminderControls(reminder:.shared,title:"每日对账提醒")
+                }
             } else if account != nil {
                 results
             }
@@ -212,8 +230,36 @@ struct PocketReview: View {
         .modifier(LedgerWidth())
         .disabled(busy)
         .safeAreaInset(edge:.bottom) {
-            if !drafts.isEmpty, let account { saveBar(account) }
+            if allKnown {
+                Button("完成本次核对") { finish() }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .frame(maxWidth:.infinity).padding().background(.bar)
+            } else if !drafts.isEmpty, let account { saveBar(account) }
         }
+    }
+
+    private func finish() {
+        if canReview, allKnown, failed == 0, let account { PocketCheck.recordBatch(account.id) }
+        dismiss()
+    }
+
+    private func checkButton(_ account:Account) -> some View {
+        let done = PocketCheck.complete([account.id],now:checkedAt)
+        return Button {
+            checkedAt = Date()
+            PocketCheck.setDone(!done,id:account.id,accounts:accounts.map(\.id),now:checkedAt)
+            PlanRefresh.schedule(model.recurringItems)
+            Task { await dailyReminder.reconcileToday() }
+        } label: {
+            VStack(alignment:.leading,spacing:4) {
+                Label(done ? "今天已核对" : "标记今天已核对",systemImage:done ? "checkmark.circle.fill" : "circle")
+                if done && dailyReminder.enabled && !dailyReminder.denied && dailyReminder.issue == nil {
+                    Text(PocketCheck.complete(accounts.map(\.id),now:checkedAt) ? "明天照常提醒" : "还有小荷包未核对，今天照常提醒")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .accessibilityHint(done ? "取消今天的标记" : "所有小荷包核对后，跳过今天的提醒")
     }
 
     private func sources(_ account:Account) -> some View {
@@ -254,6 +300,13 @@ struct PocketReview: View {
         let possible = drafts.filter { !$0.match.exact && !$0.match.clear }
         let pending = drafts.filter { $0.match.clear && ($0.needsCheck || $0.line.type == .transfer) }
         let fresh = drafts.filter { $0.match.clear && !$0.needsCheck && $0.line.type != .transfer }
+        if allKnown {
+            Section {
+                Label(failed == 0 ? "全部已记，无需补录" : "已识别的订单都已记",systemImage:"checkmark.circle.fill")
+                    .foregroundStyle(LedgerPalette.pine)
+                if failed > 0 { Text("另有 \(failed) 处未读清，请检查原图或账单。").font(.footnote) }
+            }
+        }
         Section {
             if drafts.contains(where:{ $0.useBatchMember && !$0.match.exact }) {
                 Picker("未标明付款人",selection:Binding(get:{ defaultMember.isEmpty ? me : defaultMember },set:{ id in
@@ -294,7 +347,7 @@ struct PocketReview: View {
                     Text("有 \(count) 笔未标明付款人，将记在「\(payer)」名下。请核对，也可逐笔修改。")
                 }
                 if ignored > 0 { Text("已过滤其他交易或未完成记录 \(ignored) 条") }
-                if failed > 0 { Text("有 \(failed) 处未读清，请核对原图或账单。") }
+                if failed > 0 && !allKnown { Text("有 \(failed) 处未读清，请核对原图或账单。") }
             }
         }
         if !fresh.isEmpty {
@@ -499,6 +552,9 @@ struct PocketReview: View {
             let batch = try selection.map { try $0.write(to:account,others:counter,members:names) }
             let included = selection
             saved = try model.recordPocket(batch,account:account)
+            if !saved.isEmpty && failed == 0 && drafts.allSatisfy({ $0.selected || $0.match.exact }) {
+                PocketCheck.recordBatch(account.id)
+            }
             for row in included where !row.line.member.isEmpty && row.rememberPayer {
                 DatabaseManager.shared.rememberReceiptPayer(row.memberID,label:row.line.member)
             }
@@ -537,39 +593,64 @@ struct PocketReview: View {
     }
 }
 
-private struct PocketReminderSection: View {
+private struct PocketHelp:View {
+    @Environment(\.dismiss) private var dismiss
+    var body:some View {
+        NavigationStack {
+            List {
+                Section("识别截图") {
+                    Text("每次可选 6 张。保留小荷包标题、交易时间和金额，缺少日期时请核对日期。")
+                }
+                Section("导入账单") {
+                    Text("先解压支付宝账单，选择 CSV 文件。只筛选小荷包交易，确认后才补录到家庭账本。")
+                    Text("截图和文件留在本机。使用千问建议分类前会单独询问。")
+                }
+                Section("对账提醒") {
+                    Text("上次核对记录最近完成的批次。确认今天都对完后，点「标记今天已核对」。所有小荷包都标记后跳过今天，明天照常提醒。再次点击可取消标记。")
+                }
+            }
+            .navigationTitle("对账帮助").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } } }
+        }
+        .presentationDetents([.medium,.large])
+    }
+}
+
+struct ReminderClock:View {
+    let title:String
+    @Binding var time:PocketReminderTime
+    var body:some View {
+        DatePicker(title,selection:Binding(get:{ time.pickerDate },set:{ time = PocketReminderTime(pickerDate:$0) }),
+                   displayedComponents:.hourAndMinute)
+            .datePickerStyle(.compact)
+            .environment(\.timeZone,PocketReminderTime.pickerZone)
+    }
+}
+
+struct ReminderControls:View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
-    @ObservedObject private var reminder = PocketReminder.shared
-
-    var body: some View {
-        Section {
-            Toggle("每日对账提醒",isOn:Binding(
-                get:{ reminder.enabled },
-                set:{ reminder.change(enabled:$0,time:reminder.time) }
-            ))
-            .disabled(!reminder.ready || (reminder.denied && !reminder.enabled))
-            if reminder.enabled {
-                DatePicker("提醒时间",selection:Binding(
-                    get:{ reminder.time.pickerDate },
-                    set:{ reminder.change(enabled:true,time:PocketReminderTime(pickerDate:$0)) }
-                ),displayedComponents:.hourAndMinute)
-                .datePickerStyle(.compact)
-                .environment(\.timeZone,PocketReminderTime.pickerZone)
-                .disabled(reminder.denied)
-            }
-            if reminder.denied, let settings = URL(string:UIApplication.openNotificationSettingsURLString) {
-                Button("前往通知设置") { openURL(settings) }
-            }
-        } footer: {
-            if reminder.denied {
-                Text("系统通知已关闭，提醒无法送达。")
-            } else if let issue = reminder.issue {
-                Text(issue).accessibilityAddTraits(.updatesFrequently)
-            }
-        }
+    @ObservedObject var reminder:PocketReminder
+    let title:String
+    var body:some View {
+        Toggle(title,isOn:Binding(
+            get:{ reminder.enabled },
+            set:{ reminder.change(enabled:$0,time:reminder.time) }
+        ))
+        .disabled(!reminder.ready || (reminder.denied && !reminder.enabled))
         .task(id:phase) {
             if phase == .active { await reminder.refresh() }
+        }
+        if reminder.enabled {
+            ReminderClock(title:"提醒时间",time:Binding(get:{ reminder.time },
+                set:{ reminder.change(enabled:true,time:$0) }))
+                .disabled(reminder.denied)
+        }
+        if reminder.denied, let settings = URL(string:UIApplication.openNotificationSettingsURLString) {
+            Button("通知已关闭，前往设置") { openURL(settings) }
+        } else if let issue = reminder.issue {
+            Button(issue) { reminder.change(enabled:reminder.enabled,time:reminder.time,force:true) }
+                .font(.footnote).accessibilityAddTraits(.updatesFrequently)
         }
     }
 }
