@@ -135,16 +135,18 @@ func verifyScreenshotAssignment(_ store:DatabaseManager, account:Account) throws
     totals.onlyTotals = true
     let pending = try waiting.record(family:true,accounts:[],members:[:])
     let stats = try totals.record(family:true,accounts:[],members:[:])
-    precondition(pending.requiresAccount && pending.needsReview && !pending.includedInReceipt)
-    precondition(stats.includedInReceipt && stats.accountId == nil && !stats.needsReview)
+    pocketFixtureCheck(pending.requiresAccount && pending.needsReview && !pending.includedInReceipt)
+    pocketFixtureCheck(stats.includedInReceipt && stats.accountId == nil && !stats.needsReview)
+    pocketFixtureStage("save screenshot")
     _ = try store.insertReviewedCapture([pending,stats],choices:[:])
     let visible = try store.fetchTransactions(scope:.family)
     let prior = try store.fetchAccountBalanceSummaries().first { $0.id == account.id }
-    precondition(visible.map(\.id) == [stats.id] && prior?.currentBalanceCents == account.initialBalanceCents)
+    pocketFixtureCheck(visible.map(\.id) == [stats.id] && prior?.currentBalanceCents == account.initialBalanceCents)
+    pocketFixtureStage("assign screenshot")
     _ = try store.confirmTransactionReview(id:pending.id,source:account.id,expected:pending)
     let count = try store.fetchTransactions(scope:.family).count
     let after = try store.fetchAccountBalanceSummaries().first { $0.id == account.id }
-    precondition(count == 2 && after?.currentBalanceCents == account.initialBalanceCents - 1800)
+    pocketFixtureCheck(count == 2 && after?.currentBalanceCents == account.initialBalanceCents - 1800)
 }
 #endif
 

@@ -114,15 +114,27 @@ def verify_plans(phone, db):
 
 
 def verify_notices(phone, db):
+    marker = Path(sim("get_app_container", phone, BUNDLE, "data")) / "tmp/fc-pocket-check"
+    marker.unlink(missing_ok=True)
     pid = int(sim("launch", phone, BUNDLE, "-FCPreview", "pocket-notice-check").rsplit(":", 1)[-1])
-    for _ in range(50):
+    stage = "launch"
+    for _ in range(240):
         time.sleep(0.5)
-        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
-            pending = con.execute("SELECT cents,incoming FROM pocket_notices").fetchall()
-            posted = con.execute("SELECT type,amount_cents FROM transactions WHERE account_id='ci-notice'").fetchall()
-            checked = con.execute("SELECT count(*) FROM transactions WHERE account_id='ci-notice' AND pocket_checker_id IS NOT NULL AND pocket_checked_by IS NOT NULL AND pocket_checked_at > 0 AND id LIKE 'fcposted_%'").fetchone()[0]
-            if pending == [(1, 0)] and posted == [("expense", 1)] and checked == 1:
-                break
+        if marker.exists():
+            stage = marker.read_text().strip()
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError as exc:
+            raise RuntimeError(f"Pocket simulator exited at {stage}") from exc
+        if stage == "completed":
+            break
+    require(stage == "completed", f"Pocket simulator stalled at {stage}")
+    # Intermediate states can also contain one notice and one posted bill.
+    # Check the final database only after all independent stores were verified.
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+        pending = con.execute("SELECT cents,incoming FROM pocket_notices").fetchall()
+        posted = con.execute("SELECT type,amount_cents FROM transactions WHERE account_id='ci-notice'").fetchall()
+        checked = con.execute("SELECT count(*) FROM transactions WHERE account_id='ci-notice' AND pocket_checker_id IS NOT NULL AND pocket_checked_by IS NOT NULL AND pocket_checked_at > 0 AND id LIKE 'fcposted_%'").fetchone()[0]
     time.sleep(1)
     os.kill(pid, 0)
     require(pending == [(1, 0)] and posted == [("expense", 1)] and checked == 1, "Pocket notice action or confirmation failed")
@@ -130,6 +142,8 @@ def verify_notices(phone, db):
     print("POCKET_NOTICE_PASSED: intent, isolated inbox, rollback, one confirmation, ignore and replay")
     print("POCKET_FAMILY_PASSED: two stores, wire replay, ignore, member filters, atomic batch and attribution")
     print("POCKET_REVIEW_PASSED: independent pushes held once, keep both, undo/restore and peer edit")
+    print("CROSS_DEVICE_REPLAY_36_AND_REPAIR_PASSED: three channels, group undo and linked refunds")
+    print("POCKET_DELIVERY_AND_ACCOUNT_RULES_PASSED: stale replay, missing account, totals only and balance")
 
 
 def verify(phone, build=True):

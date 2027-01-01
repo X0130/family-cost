@@ -796,9 +796,24 @@ struct PocketNoticeSheet:View {
 }
 
 #if targetEnvironment(simulator) && FAMILY_TESTFLIGHT
+// Keep a non-sensitive stage marker outside the disposable databases.
+// A release build can trap without leaving a source location in the host log.
+func pocketFixtureStage(_ stage:String) {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("fc-pocket-check")
+    try? Data(stage.utf8).write(to:url,options:.atomic)
+}
+
+func pocketFixtureCheck(_ valid:Bool, file:String = #fileID, line:Int = #line) {
+    guard valid else {
+        pocketFixtureStage("failed \(file) \(line)")
+        preconditionFailure("Pocket check failed")
+    }
+}
+
 // Disposable CI fixture only. Check the action through the same commit path as the UI.
 @MainActor
 func verifyPocketNoticeOnSimulator() async throws {
+    pocketFixtureStage("shortcut")
     let db = DatabaseManager.shared
     let title = "小荷包「日常消费」资金变动"
     let body = "小明转出了0.01元，点击查看详情>"
@@ -817,25 +832,25 @@ func verifyPocketNoticeOnSimulator() async throws {
     let pending = try db.pendingPocketNotices()
     let after = try db.pocketHistory().count
     let unconfirmed = try balance()
-    precondition(pending.count == 1 && after == before && opening == 100 && unconfirmed == opening)
+    pocketFixtureCheck(pending.count == 1 && after == before && opening == 100 && unconfirmed == opening)
     let notice = pending[0]
-    precondition(notice.cents == 1 && notice.member == "小明" && notice.pocket == "日常消费" && !notice.incoming)
-    precondition(PocketNotice.parse(title:title,body:"小明转入了1,002.50元")?.cents == 100250)
+    pocketFixtureCheck(notice.cents == 1 && notice.member == "小明" && notice.pocket == "日常消费" && !notice.incoming)
+    pocketFixtureCheck(PocketNotice.parse(title:title,body:"小明转入了1,002.50元")?.cents == 100250)
     for invalid in ["小明转出了0元","小明转出了1.234元","小明转出了3元，交易失败","验证码123转出2元","领取红包2元"] {
-        precondition(PocketNotice.parse(title:title,body:invalid) == nil)
+        pocketFixtureCheck(PocketNotice.parse(title:title,body:invalid) == nil)
     }
-    precondition(PocketNotice.parse(title:"交易提醒",body:body) == nil)
+    pocketFixtureCheck(PocketNotice.parse(title:"交易提醒",body:body) == nil)
 
     let remote = try DatabaseManager(testFile:FileManager.default.temporaryDirectory
         .appendingPathComponent(UUID().uuidString + ".sqlite"))
     let wire = try JSONEncoder().encode(db.makeSanitizedFamilySyncPacket())
-    precondition(!String(decoding:wire,as:UTF8.self).contains("点击查看详情"))
+    pocketFixtureCheck(!String(decoding:wire,as:UTF8.self).contains("点击查看详情"))
     let snapshot = try JSONDecoder().decode(FamilySyncPacket.self,from:wire)
     _ = try remote.applyFamilySyncPacket(snapshot)
     _ = try remote.applyFamilySyncPacket(snapshot)
     let shared = try remote.pendingPocketNotices()
     let isolated = try remote.transaction(id:PocketWire.prefix + notice.id)
-    precondition(shared == [notice] && isolated == nil)
+    pocketFixtureCheck(shared == [notice] && isolated == nil)
 
     let members = try db.receiptMembers()
     let line = PocketLine(merchant:"测试通知",cents:notice.cents,type:.expense,date:notice.date)
@@ -849,21 +864,21 @@ func verifyPocketNoticeOnSimulator() async throws {
         preconditionFailure("Invalid notice should roll back")
     } catch is LedgerError {}
     let retained = try db.pendingPocketCount()
-    precondition(retained == 1)
+    pocketFixtureCheck(retained == 1)
     let bills = try db.insertPocket([edit],account:account)
-    precondition(bills.count == 1 && bills[0].amountCents == 1)
+    pocketFixtureCheck(bills.count == 1 && bills[0].amountCents == 1)
     do {
         _ = try db.insertPocket([edit],account:account)
         preconditionFailure("Same notice committed twice")
     } catch is LedgerError {}
     let confirmedBalance = try balance()
-    precondition(confirmedBalance == 99)
+    pocketFixtureCheck(confirmedBalance == 99)
     let posted = try JSONEncoder().encode(db.makeSanitizedFamilySyncPacket())
     _ = try remote.applyFamilySyncPacket(JSONDecoder().decode(FamilySyncPacket.self,from:posted))
     _ = try remote.applyFamilySyncPacket(snapshot)
     let mirrored = try remote.transaction(id:bills[0].id)
     let outstanding = try remote.pendingPocketCount()
-    precondition(outstanding == 0 && mirrored?.pocketCheckerID == db.currentMemberId &&
+    pocketFixtureCheck(outstanding == 0 && mirrored?.pocketCheckerID == db.currentMemberId &&
         mirrored?.pocketCheckedAt != nil && mirrored?.pocketCheckedBy == db.currentMemberName)
     do {
         _ = try remote.insertPocket([edit],account:account)
@@ -875,29 +890,32 @@ func verifyPocketNoticeOnSimulator() async throws {
     _ = try remote.applyFamilySyncPacket(beforeIgnore)
     var index = PocketIndex()
     index.add(bills[0].pocketKey(account.id))
-    precondition(index.match(draft.key).possible.contains(bills[0].id))
+    pocketFixtureCheck(index.match(draft.key).possible.contains(bills[0].id))
     try db.ignorePocketNotice(ignored.id)
     _ = try remote.applyFamilySyncPacket(db.makeSanitizedFamilySyncPacket())
     _ = try remote.applyFamilySyncPacket(beforeIgnore)
     let afterIgnore = try remote.pendingPocketCount()
-    precondition(afterIgnore == 0)
+    pocketFixtureCheck(afterIgnore == 0)
     let remaining = try db.pendingPocketCount()
     let finalBalance = try balance()
     let original = try db.transaction(id:bills[0].id)
-    precondition(remaining == 0 && original == bills[0] && finalBalance == confirmedBalance)
-    try verifyPocketBatch(remote,account:account,time:notice.received)
+    pocketFixtureCheck(remaining == 0 && original == bills[0] && finalBalance == confirmedBalance)
+    pocketFixtureStage("batch")
+    try await verifyPocketBatch(remote,account:account,time:notice.received)
+    pocketFixtureStage("second intent")
     _ = try await intent.perform()
+    pocketFixtureStage("completed")
 }
 
 @MainActor
-private func verifyPocketBatch(_ db:DatabaseManager,account:Account,time:Int64) throws {
+private func verifyPocketBatch(_ db:DatabaseManager,account:Account,time:Int64) async throws {
     let one = PocketNotice(id:UUID().uuidString,pocket:account.name,member:"甲",cents:200,incoming:false,received:time)
     let two = PocketNotice(id:UUID().uuidString,pocket:account.name,member:"乙",cents:500,incoming:true,received:time)
     try db.enqueuePocketNotice(one)
     try db.enqueuePocketNotice(two)
     let filter = PocketFilter(pocket:account.name,member:"甲",direction:"转出")
     let visible = try db.pendingPocketNotices().filter(filter.includes)
-    precondition(visible == [one])
+    pocketFixtureCheck(visible == [one])
     let members = ["payer-one":"甲","payer-two":"乙"]
     let out = try PocketBatchPurpose(category:"other_expense").write(one,account:account,others:[],
         payer:"payer-one",members:members)
@@ -910,18 +928,18 @@ private func verifyPocketBatch(_ db:DatabaseManager,account:Account,time:Int64) 
     } catch is LedgerError {}
     let pending = try db.pendingPocketCount()
     let early = try db.transaction(id:PocketWire.billPrefix + one.id)
-    precondition(pending == 2 && early == nil)
+    pocketFixtureCheck(pending == 2 && early == nil)
     let rows = try db.insertPocket([out,incoming],account:account)
     let remaining = try db.pendingPocketCount()
-    precondition(remaining == 0 && rows.count == 2 && rows[0].type == .expense && rows[1].type == .income)
-    precondition(rows[0].paidByMemberId == "payer-one" && rows[1].paidByMemberId == "payer-two")
-    precondition(rows.allSatisfy { $0.pocketCheckerID == db.currentMemberId && $0.pocketCheckedAt != nil })
+    pocketFixtureCheck(remaining == 0 && rows.count == 2 && rows[0].type == .expense && rows[1].type == .income)
+    pocketFixtureCheck(rows[0].paidByMemberId == "payer-one" && rows[1].paidByMemberId == "payer-two")
+    pocketFixtureCheck(rows.allSatisfy { $0.pocketCheckerID == db.currentMemberId && $0.pocketCheckedAt != nil })
     _ = try db.softDeleteTransaction(id:rows[0].id)
     let undone = try db.currentReceipt(rows)
-    precondition(undone.count == 2 && undone[0].isDeleted && undone.filter(\.includedInReceipt).count == 1)
+    pocketFixtureCheck(undone.count == 2 && undone[0].isDeleted && undone.filter(\.includedInReceipt).count == 1)
     _ = try db.restoreTransaction(id:rows[0].id)
     let restored = try db.currentReceipt(rows)
-    precondition(restored.filter(\.includedInReceipt).count == 2)
+    pocketFixtureCheck(restored.filter(\.includedInReceipt).count == 2)
 
     // Independent captures, different IDs, same original notification fields.
     let second = try DatabaseManager(testFile:FileManager.default.temporaryDirectory
@@ -939,8 +957,8 @@ private func verifyPocketBatch(_ db:DatabaseManager,account:Account,time:Int64) 
     _ = try second.applyFamilySyncPacket(fromFirst)
     for store in [db,second] {
         let receipt = try store.currentReceipt([rows[0],independentBills[0]])
-        precondition(receipt.count == 2 && receipt[0].duplicateOf == receipt[1].id)
-        precondition(receipt[0].needsReview && receipt.filter(\.includedInReceipt).count == 1)
+        pocketFixtureCheck(receipt.count == 2 && receipt[0].duplicateOf == receipt[1].id)
+        pocketFixtureCheck(receipt[0].needsReview && receipt.filter(\.includedInReceipt).count == 1)
     }
     // Two genuine expenses with the same value must stay separate after review.
     _ = try db.confirmTransactionReview(id:rows[0].id)
@@ -952,12 +970,13 @@ private func verifyPocketBatch(_ db:DatabaseManager,account:Account,time:Int64) 
     try second.upsertRemoteRecord(modified)
     _ = try db.applyFamilySyncPacket(second.makeSanitizedFamilySyncPacket())
     let final = try db.currentReceipt([rows[0],independentBills[0]])
-    precondition(final.filter(\.includedInReceipt).count == 2 && final[1].merchant == modified.merchant)
-    try verifyHouseholdReview(account:account,time:time)
+    pocketFixtureCheck(final.filter(\.includedInReceipt).count == 2 && final[1].merchant == modified.merchant)
+    pocketFixtureStage("household")
+    try await verifyHouseholdReview(account:account,time:time)
 }
 
 @MainActor
-private func verifyHouseholdReview(account:Account,time:Int64) throws {
+private func verifyHouseholdReview(account:Account,time:Int64) async throws {
     func makeStore() throws -> DatabaseManager {
         let db = try DatabaseManager(testFile:FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString + ".sqlite"))
@@ -969,23 +988,23 @@ private func verifyHouseholdReview(account:Account,time:Int64) throws {
         PocketNotice(id:UUID().uuidString,pocket:account.name,member:"甲",cents:1800,incoming:false,received:time-100+offset)
     }
     let first = push(0), next = push(90)
-    precondition(PocketGroup.make([push(91),next,first]).count == 2)
+    pocketFixtureCheck(PocketGroup.make([push(91),next,first]).count == 2)
     try left.enqueuePocketNotice(first)
     try right.enqueuePocketNotice(next)
     let stale = try right.makeSanitizedFamilySyncPacket()
     _ = try left.applyFamilySyncPacket(stale)
     let groups = PocketGroup.make(try left.pendingPocketNotices())
-    precondition(groups.count == 1 && groups[0].all == [first,next])
+    pocketFixtureCheck(groups.count == 1 && groups[0].all == [first,next])
     var write = try PocketBatchPurpose(category:"transport").write(first,account:account,others:[],
         payer:"payer",members:["payer":"甲"])
     write.similar = groups[0].others
     let posted = try left.insertPocket([write],account:account)
-    precondition(posted.count == 1 && posted[0].pocketCheckerID != nil)
+    pocketFixtureCheck(posted.count == 1 && posted[0].pocketCheckerID != nil)
     _ = try right.applyFamilySyncPacket(left.makeSanitizedFamilySyncPacket())
     _ = try right.applyFamilySyncPacket(stale)
     let pending = try right.pendingPocketCount()
     let shared = try right.fetchTransactions(scope:.family)
-    precondition(pending == 0 && shared.map(\.id) == posted.map(\.id))
+    pocketFixtureCheck(pending == 0 && shared.map(\.id) == posted.map(\.id))
 
     let db = try makeStore()
     func bill(_ fingerprint:String, _ when:Int64) -> TransactionRecord {
@@ -998,39 +1017,39 @@ private func verifyHouseholdReview(account:Account,time:Int64) throws {
     let key = PaymentOrder.key("2024123111111111111100",type:.expense)
     let receipt = try db.insertScreenshot(bill(key,midnight-10)).record
     let replay = try db.insertScreenshot(bill(key,midnight+200))
-    precondition(replay.isDuplicate && replay.record.id == receipt.id)
+    pocketFixtureCheck(replay.isDuplicate && replay.record.id == receipt.id)
     var bank = bill("sms-local:localOnly",midnight+20)
     bank.merchant = "银行快捷支付"
     let deferred = try db.insertAutomated(bank).record
     let originals = try db.reviewOriginals(db.fetchPendingReviewTransactions())
-    precondition(deferred.duplicateOf == receipt.id && originals[deferred.id] == receipt)
+    pocketFixtureCheck(deferred.duplicateOf == receipt.id && originals[deferred.id] == receipt)
     let total = try db.fetchAccountBalanceSummaries().first { $0.id == account.id }?.currentBalanceCents
-    precondition(total == account.initialBalanceCents - 1800)
+    pocketFixtureCheck(total == account.initialBalanceCents - 1800)
     let packet = try db.makeSanitizedFamilySyncPacket()
-    precondition(packet.familyTransactions.first(where:{ $0.id == deferred.id })?.fingerprint == "sms-event:" + deferred.id)
+    pocketFixtureCheck(packet.familyTransactions.first(where:{ $0.id == deferred.id })?.fingerprint == "sms-event:" + deferred.id)
     _ = try db.softDeleteTransaction(id:deferred.id,keeping:receipt,expected:deferred)
     let distinct = try db.insertScreenshot(bill(PaymentOrder.key("2024123111111111111101",type:.expense),midnight-5)).record
-    precondition(distinct.includedInReceipt)
+    pocketFixtureCheck(distinct.includedInReceipt)
     var absent = bill("capture:absent",midnight+3600)
     absent.accountId = "missing"
     let held = try db.insertScreenshot(absent).record
     let before = try db.fetchTransactions(scope:.family)
-    precondition(held.requiresAccount && held.needsReview && before.count == 2)
+    pocketFixtureCheck(held.requiresAccount && held.needsReview && before.count == 2)
     do {
         _ = try db.confirmTransactionReview(id:held.id,source:"missing",expected:held)
         preconditionFailure("Invalid account released a bill")
     } catch is LedgerError {}
     _ = try db.confirmTransactionReview(id:held.id,source:account.id,expected:held)
     let after = try db.fetchTransactions(scope:.family)
-    precondition(after.count == 3 && after.allSatisfy(\.includedInReceipt))
+    pocketFixtureCheck(after.count == 3 && after.allSatisfy(\.includedInReceipt))
     var legacy = bill("order:sms_4213_1800_6557",midnight+7200)
     legacy.accountId = "private"
     legacy.paymentLabel = "卡 4213"
     let wire = DatabaseManager.outbound(legacy,shared:[account.id])
-    precondition(wire.fingerprint == "sms-event:" + legacy.id && wire.accountId == nil && wire.paymentLabel == "个人支付")
+    pocketFixtureCheck(wire.fingerprint == "sms-event:" + legacy.id && wire.accountId == nil && wire.paymentLabel == "个人支付")
     try db.upsertRemoteRecord(legacy)
     let cleaned = try db.transaction(id:legacy.id)
-    precondition(cleaned?.fingerprint == wire.fingerprint)
+    pocketFixtureCheck(cleaned?.fingerprint == wire.fingerprint)
     let csv = """
     交易时间,交易分类,交易对方,商品说明,收/支,金额(元),收/付款方式,交易状态
     2025-02-02 10:00:00,购物,甲店,测试,支出,100.00,小荷包,已部分退款
@@ -1038,9 +1057,10 @@ private func verifyHouseholdReview(account:Account,time:Int64) throws {
     2025-02-02 14:00:00,退款,甲店,退款,收入,18.00,小荷包,退款处理中
     """
     let bills = BillCSVImporter.parseRows(from:csv).rows
-    precondition(bills.map(\.type) == [.expense,.refund] && bills[0].amountCents - bills[1].amountCents == 8200)
+    pocketFixtureCheck(bills.map(\.type) == [.expense,.refund] && bills[0].amountCents - bills[1].amountCents == 8200)
     // Two stores each post while offline. On reconnect both must keep the same
     // receipt, including if the bank gets the family packet first.
+    pocketFixtureStage("paired snapshots")
     let phone = try makeStore(), tablet = try makeStore()
     let slip = try phone.insertScreenshot(bill("capture:offline",midnight-20)).record
     var alert = bill("sms-local:test",midnight+20)
@@ -1053,7 +1073,7 @@ private func verifyHouseholdReview(account:Account,time:Int64) throws {
     for store in [phone,tablet] {
         let pending = try store.fetchPendingReviewTransactions().first { $0.id == debit.id }
         let balance = try store.fetchAccountBalanceSummaries().first { $0.id == account.id }?.currentBalanceCents
-        precondition(pending?.duplicateOf == slip.id && balance == account.initialBalanceCents - 1800)
+        pocketFixtureCheck(pending?.duplicateOf == slip.id && balance == account.initialBalanceCents - 1800)
     }
     _ = try phone.confirmTransactionReview(id:debit.id)
     let approved = try phone.makeSanitizedFamilySyncPacket()
@@ -1065,8 +1085,9 @@ private func verifyHouseholdReview(account:Account,time:Int64) throws {
     for store in [phone,tablet,restored] {
         let separate = try store.transaction(id:debit.id)
         let balance = try store.fetchAccountBalanceSummaries().first { $0.id == account.id }?.currentBalanceCents
-        precondition(separate?.separateFrom == slip.id && balance == account.initialBalanceCents - 3600)
+        pocketFixtureCheck(separate?.separateFrom == slip.id && balance == account.initialBalanceCents - 3600)
     }
+    pocketFixtureStage("three channels")
     let channels = [bill("wallet:example",midnight),alert,slip]
     var variants = [FamilySyncPacket]()
     for order in [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]] {
@@ -1075,12 +1096,12 @@ private func verifyHouseholdReview(account:Account,time:Int64) throws {
             try store.upsertRemoteRecord(DatabaseManager.outbound(channels[i],shared:[account.id]))
             let posted = try store.fetchTransactions(scope:.family)
             let value = try store.fetchAccountBalanceSummaries().first { $0.id == account.id }?.currentBalanceCents
-            precondition(posted.count == 1 && value == account.initialBalanceCents - 1800)
+            pocketFixtureCheck(posted.count == 1 && value == account.initialBalanceCents - 1800)
         }
         let pending = try store.fetchPendingReviewTransactions()
         let original = try store.fetchTransactions(scope:.family).first
-        precondition(pending.count == 2 && pending.allSatisfy { $0.duplicateOf == original?.id })
-        precondition(original?.id == slip.id)
+        pocketFixtureCheck(pending.count == 2 && pending.allSatisfy { $0.duplicateOf == original?.id })
+        pocketFixtureCheck(original?.id == slip.id)
         variants.append(try store.makeSanitizedFamilySyncPacket())
     }
     func checkStore(_ store:DatabaseManager) throws {
@@ -1088,17 +1109,21 @@ private func verifyHouseholdReview(account:Account,time:Int64) throws {
         let held = try store.fetchPendingReviewTransactions()
         let total = try store.fetchAccountBalanceSummaries().first { $0.id == account.id }
         let queue = ReviewQueue(held,originals:try store.reviewOriginals(held))
-        precondition(posted.map(\.id) == [slip.id] && total?.currentBalanceCents == account.initialBalanceCents-1800)
-        precondition(held.count == 2 && queue.count == 1 && queue.clusters.first?.copies.count == 2)
+        pocketFixtureCheck(posted.map(\.id) == [slip.id] && total?.currentBalanceCents == account.initialBalanceCents-1800)
+        pocketFixtureCheck(held.count == 2 && queue.count == 1 && queue.clusters.first?.copies.count == 2)
     }
+    pocketFixtureStage("replay")
     for a in variants {
         for b in variants {
+            // Let the simulator service its run loop between independent fresh installs.
+            try await Task.sleep(nanoseconds:1_000_000)
             let store = try makeStore()
             for packet in [a,b,debitPacket,slipPacket,a] { _ = try store.applyFamilySyncPacket(packet) }
             try checkStore(store)
         }
     }
     // A pre-upgrade packet with no active original must heal even on a clean install.
+    pocketFixtureStage("repair")
     var circular = channels.map { DatabaseManager.outbound($0,shared:[account.id]) }
     for i in circular.indices {
         circular[i].duplicateOf = i == 2 ? channels[0].id : slip.id
@@ -1111,6 +1136,7 @@ private func verifyHouseholdReview(account:Account,time:Int64) throws {
     _ = try rescued.applyFamilySyncPacket(oldCycle)
     _ = try rescued.applyFamilySyncPacket(oldCycle)
     try checkStore(rescued)
+    pocketFixtureStage("keep original")
     let repaired = try rescued.fetchTransactions(scope:.family)[0]
     let siblings = try rescued.fetchPendingReviewTransactions()
     var staleGroup = siblings
@@ -1122,13 +1148,15 @@ private func verifyHouseholdReview(account:Account,time:Int64) throws {
     try checkStore(rescued)
     let deleted = try rescued.keepOriginal(repaired,copies:siblings,source:nil)
     let leftPending = try rescued.fetchPendingReviewTransactions()
-    precondition(leftPending.isEmpty && deleted.count == 2 && deleted.allSatisfy(\.isDeleted))
+    pocketFixtureCheck(leftPending.isEmpty && deleted.count == 2 && deleted.allSatisfy(\.isDeleted))
+    pocketFixtureStage("restore")
     _ = try rescued.restoreTransactions(ids:deleted.map(\.id))
     try checkStore(rescued)
     let approvedSibling = try rescued.confirmTransactionReview(id:siblings[0].id,expected:siblings[0])
     _ = try rescued.applyFamilySyncPacket(oldCycle)
     let keptPair = try rescued.fetchTransactions(scope:.family)
-    precondition(keptPair.count == 2 && approvedSibling?.separateFrom == repaired.id)
+    pocketFixtureCheck(keptPair.count == 2 && approvedSibling?.separateFrom == repaired.id)
+    pocketFixtureStage("linked refund")
     let refunded = try makeStore()
     var refund = bill("refund:1",midnight+60)
     refund.type = .refund
@@ -1137,9 +1165,10 @@ private func verifyHouseholdReview(account:Account,time:Int64) throws {
     try refunded.upsertRemoteRecord(refund)
     _ = try refunded.applyFamilySyncPacket(oldCycle)
     let protected = try refunded.transaction(id:channels[0].id)
-    precondition(protected?.includedInReceipt == true)
+    pocketFixtureCheck(protected?.includedInReceipt == true)
     print("CROSS_DEVICE_REPLAY_36_AND_REPAIR_PASSED")
 
+    pocketFixtureStage("delivery")
     let outbox = try makeStore()
     let only = push(100)
     try outbox.enqueuePocketNotice(only)
@@ -1152,8 +1181,9 @@ private func verifyHouseholdReview(account:Account,time:Int64) throws {
     try outbox.markDelivered(outbox.makeSanitizedFamilySyncPacket())
     try outbox.markDelivered(pendingPacket)
     let afterDelivery = try outbox.pendingNASCount()
-    precondition(beforeDelivery == 1 && delivered == 0 && closing == 1 && afterDelivery == 0)
+    pocketFixtureCheck(beforeDelivery == 1 && delivered == 0 && closing == 1 && afterDelivery == 0)
 
+    pocketFixtureStage("preference")
     let domain = "capture-fixture-" + UUID().uuidString
     let prefs = UserDefaults(suiteName:domain)!
     defer { prefs.removePersistentDomain(forName:domain) }
@@ -1166,40 +1196,43 @@ private func verifyHouseholdReview(account:Account,time:Int64) throws {
         BillResolver.screenshotAccount(type:.refund,method:"支付宝",family:true,member:false,
                                        accounts:accounts,defaults:prefs)?.id
     }
-    precondition(matched([alternate,account]) == alternate.id)
+    pocketFixtureCheck(matched([alternate,account]) == alternate.id)
     alternate.isDeleted = true
-    precondition(matched([alternate,account]) == account.id)
+    pocketFixtureCheck(matched([alternate,account]) == account.id)
     alternate.isDeleted = false
     alternate.name = account.name
     prefs.removeObject(forKey:keyName)
-    precondition(matched([account,alternate]) == nil)
+    pocketFixtureCheck(matched([account,alternate]) == nil)
+    pocketFixtureStage("screenshot")
     try verifyScreenshotAssignment(makeStore(),account:account)
     print("POCKET_DELIVERY_AND_ACCOUNT_RULES_PASSED")
+    pocketFixtureStage("ignore")
     let ignoreStore = try makeStore()
     let queued = [push(0),push(120)], arriving = push(130)
     for row in queued + [arriving] { try ignoreStore.enqueuePocketNotice(row) }
     try ignoreStore.ignorePocketNotices(queued)
     let stillPending = try ignoreStore.pendingPocketNotices()
-    precondition(stillPending == [arriving])
+    pocketFixtureCheck(stillPending == [arriving])
     let third = try makeStore()
     var familyMember = bill("wallet:family",midnight)
     familyMember.paidByMemberId = "another"
     _ = try third.insertAutomated(familyMember)
     _ = try third.applyFamilySyncPacket(slipPacket)
     let unrelated = try third.fetchTransactions(scope:.family)
-    precondition(unrelated.count == 2)
+    pocketFixtureCheck(unrelated.count == 2)
 
+    pocketFixtureStage("unassigned original")
     let incomplete = try makeStore()
     let unassigned = try incomplete.insertScreenshot(absent).record
     let second = try incomplete.insertAutomated(bill("sms-local:paid",midnight+3610)).record
-    precondition(second.duplicateOf == unassigned.id && unassigned.requiresAccount)
+    pocketFixtureCheck(second.duplicateOf == unassigned.id && unassigned.requiresAccount)
     do {
         _ = try incomplete.completeOriginal(unassigned,discarding:second,source:"missing")
         preconditionFailure("Inactive account accepted")
     } catch is LedgerError {}
     let kept = try incomplete.completeOriginal(unassigned,discarding:second,source:account.id)
     let amount = try incomplete.fetchAccountBalanceSummaries().first { $0.id == account.id }?.currentBalanceCents
-    precondition(kept[0].includedInReceipt && kept[1].isDeleted && amount == account.initialBalanceCents - 1800)
+    pocketFixtureCheck(kept[0].includedInReceipt && kept[1].isDeleted && amount == account.initialBalanceCents - 1800)
     do {
         _ = try incomplete.completeOriginal(unassigned,discarding:second,source:account.id)
         preconditionFailure("Stale confirmation applied twice")
