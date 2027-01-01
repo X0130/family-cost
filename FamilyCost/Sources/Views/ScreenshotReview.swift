@@ -102,7 +102,7 @@ private struct ScannedEntry: Identifiable {
             accountId:account?.id,targetAccountId:kind == .transfer ? target : nil,type:kind,amountCents:cents,
             categoryId:category,merchant:name,note:payerLabel.isEmpty ? "" : name,occurredAt:now,paidByMemberId:payer,
             paidByName:members[payer] ?? db.currentMemberName,paymentLabel:account?.name ?? "截图记账",
-            fingerprint:kind == .expense && !orderKey.isEmpty ? orderKey : "\(now/60)_\(cents)_\(BillResolver.normalizeMerchantKey(name))",
+            fingerprint:kind == .expense && !orderKey.isEmpty ? orderKey : "capture:" + id.uuidString,
             isDeleted:false,movedOutOfFamilyAt:nil,eventTag:"",partnerAckBy:"",partnerComment:"",
             needsReview:false,updatedAt:Int64(Date().timeIntervalSince1970))
     }
@@ -572,15 +572,18 @@ struct ScreenshotReview: View {
             entries[i].existing = nil
             let anchor = calendar.startOfDay(for:row.date)
             if byDay[anchor] == nil, let end = calendar.date(byAdding:.day,value:1,to:anchor) {
-                let range = DateInterval(start:anchor.addingTimeInterval(-60),end:end.addingTimeInterval(60))
+                let range = DateInterval(start:anchor.addingTimeInterval(-600),end:end.addingTimeInterval(600))
                 byDay[anchor] = try? db.fetchTransactions(scope:scope,interval:range)
             }
             guard let existing = byDay[anchor] else { continue }
             let duplicate = existing.contains { tx in
-                if !row.orderKey.isEmpty && tx.fingerprint.hasPrefix("order:") && tx.fingerprint != row.orderKey { return false }
-                return tx.paidByMemberId == (row.payerID.isEmpty ? member : row.payerID) && tx.type == row.kind && tx.amountCents == row.cents &&
-                abs(tx.occurredDate.timeIntervalSince(row.date)) <= 60 &&
-                BillResolver.normalizeMerchantKey(tx.merchant) == BillResolver.normalizeMerchantKey(row.merchant)
+                guard tx.paidByMemberId == (row.payerID.isEmpty ? member : row.payerID), tx.type == row.kind, tx.amountCents == row.cents else { return false }
+                if !row.orderKey.isEmpty && !tx.isBankNotice && tx.fingerprint.hasPrefix("order:") && tx.fingerprint != row.orderKey { return false }
+                let seconds = abs(tx.occurredDate.timeIntervalSince(row.date))
+                if row.kind != .transfer && (tx.isBankNotice || tx.fingerprint.hasPrefix("wallet:")) {
+                    return seconds <= 90 || (seconds <= 600 && BillResolver.normalizeMerchantKey(tx.merchant) == BillResolver.normalizeMerchantKey(row.merchant))
+                }
+                return seconds <= 60 && BillResolver.normalizeMerchantKey(tx.merchant) == BillResolver.normalizeMerchantKey(row.merchant)
             }
             entries[i].duplicate = duplicate
             entries[i].selected = row.userSelection ?? (!duplicate && row.kind != .transfer)

@@ -73,6 +73,31 @@ struct PocketSignal {
     }
 }
 
+// Groups are a presentation of the original rows, never a replacement for
+// them. Pick the same representative on both phones, including timestamp ties.
+struct PocketGroup: Identifiable {
+    let first: PocketNotice
+    var others: [PocketNotice] = []
+    var id: String { first.id }
+    var all: [PocketNotice] { [first] + others }
+    var combined: Bool { !others.isEmpty }
+
+    static func make(_ notices: [PocketNotice]) -> [PocketGroup] {
+        var groups = [PocketGroup]()
+        var latest = [String:Int]()
+        for note in notices.sorted(by:{ ($0.received,$0.id) < ($1.received,$1.id) }) {
+            let key = PocketSignal(note).group
+            if let i = latest[key], PocketSignal(groups[i].first).near(PocketSignal(note)) {
+                groups[i].others.append(note)
+            } else {
+                latest[key] = groups.count
+                groups.append(PocketGroup(first:note))
+            }
+        }
+        return Array(groups.reversed())
+    }
+}
+
 // The deployed family service only merges specific collections by ID. Carry
 // inbox events in a separate ledger namespace in the existing wire format.
 // Old apps skip this ledger. No transport row is inserted into transactions.

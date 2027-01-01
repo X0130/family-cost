@@ -37,21 +37,25 @@ struct LedgerHomeView: View {
     @State private var pocketCount = 0
 
     private func refreshPocketCount() {
-        pocketCount = (try? DatabaseManager.shared.pendingPocketCount()) ?? 0
+        do { pocketCount = PocketGroup.make(try DatabaseManager.shared.pendingPocketNotices()).count }
+        catch { viewModel.problem = "未能读取小荷包通知，请下拉刷新" }
     }
 
-    private var pocketEntry:some View {
-        Button { showPocket = true } label: {
+    private var visiblePocketCount:Int { localOnly || viewModel.scope == .personal ? 0 : pocketCount }
+    private var pendingCount:Int { visiblePocketCount + viewModel.pendingReviewTransactions.count }
+
+    private var reviewEntry:some View {
+        Button {
+            if viewModel.pendingReviewTransactions.isEmpty { showPocket = true }
+            else { showPendingReview = true }
+        } label: {
             HStack(spacing:10) {
-                Label(pocketCount > 0 ? "小荷包通知待核对" : "小荷包智能对账",systemImage:"tray")
-                    .foregroundStyle(.primary)
+                Label("待核对",systemImage:"tray")
                 Spacer(minLength:4)
-                if pocketCount > 0 {
-                    Text("\(pocketCount) 笔").fontWeight(.semibold).foregroundStyle(LedgerPalette.pine)
-                }
+                Text("\(pendingCount) 笔").fontWeight(.semibold).foregroundStyle(LedgerPalette.pine)
                 Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
-            }.frame(minHeight:36).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+            }.frame(minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityHint("查看全部月份的待核对事项")
     }
     @State private var selecting = false
     @State private var selected = Set<String>()
@@ -175,9 +179,9 @@ struct LedgerHomeView: View {
             .sheet(item: $detail) { BillPager($0,in:results) }
             .sheet(item: $editing) { EditTransactionSheet(tx: $0) }
             .sheet(isPresented:$showPocket,onDismiss:refreshPocketCount) { PocketReview() }
-            .sheet(isPresented: $showPendingReview) {
-                PendingReviewSheet()
-                    .presentationDetents([.medium, .large])
+            .sheet(isPresented:$showPendingReview,onDismiss:refreshPocketCount) {
+                PendingReviewSheet(pocketCount:visiblePocketCount,refresh:refreshPocketCount)
+                    .presentationDetents([.large])
             }
             .sensoryFeedback(.selection, trigger: viewModel.scope)
             .sensoryFeedback(.selection, trigger: viewModel.selectedMonth)
@@ -339,19 +343,7 @@ struct LedgerHomeView: View {
                 }
             }
 
-            if !filtering && !selecting && !localOnly && viewModel.scope != .personal &&
-                (pocketCount > 0 || viewModel.sharedAccounts.contains(where:{ $0.account.isAlipayPocket })) {
-                pocketEntry
-            }
-            if !filtering && !viewModel.pendingReviewTransactions.isEmpty {
-                Button { showPendingReview = true } label: {
-                    HStack {
-                        Label("\(viewModel.pendingReviewTransactions.count) 笔待确认 · 全部月份", systemImage: "tray.full.fill")
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
+            if !filtering && !selecting && pendingCount > 0 { reviewEntry }
 
             if range != .month && loadedHistoryKey != historyKey {
                 ProgressView("正在查找账单…").frame(maxWidth: .infinity)
@@ -652,99 +644,45 @@ struct TransactionRow: View {
 private struct PendingReviewSheet: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("fc_hide_amounts") private var hideAmounts = false
-    @State private var moveCandidate: TransactionRecord?
-    @State private var editing: TransactionRecord?
-    @AppStorage("fc15_mask_names") private var maskNames = false
+    let pocketCount:Int
+    let refresh:() -> Void
+    @State private var showPocket = false
+    @State private var moveCandidate:TransactionRecord?
+    @State private var editing:TransactionRecord?
     @State private var reviews = 0
-    @State private var sources: [String:String] = [:]
-    @State private var targets: [String:String] = [:]
 
-    var body: some View {
-        NavigationStack {
+    var body:some View {
+        let all = viewModel.pendingReviewTransactions
+        let singles = all.filter { $0.duplicateOf == nil }
+        return NavigationStack {
             List {
-                if viewModel.pendingReviewTransactions.isEmpty {
-                    ContentUnavailableView("全部已确认", systemImage: "checkmark.seal.fill", description: Text("当前没有待确认的自动账单"))
-                } else {
-                    ForEach(viewModel.pendingReviewTransactions) { tx in
-                        let isFamily = tx.ledgerId == DatabaseManager.familyLedgerID
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Text(tx.merchant)
-                                    .font(.subheadline.weight(.semibold))
-                                Spacer()
-                                Text(tx.amountLabel(hidden: hideAmounts))
-                                    .font(.subheadline.weight(.bold).monospacedDigit())
-                            }
-                            Text("\(BillCategory.find(tx.categoryId).name) · \(tx.paymentLabel) · \(isFamily ? "家庭账本" : "个人账本")")
-                                .font(.caption)
-                                .foregroundStyle(Color.secondary)
-                            Text(tx.occurredDate.formatted()).font(.caption2)
-                            if let checker = tx.pocketCheckerLabel, !hideAmounts && !maskNames {
-                                Text(tx.paidByName + " · " + checker + " 确认").font(.caption)
-                            }
-                            if let id = tx.duplicateOf {
-                                Text("疑似重复，暂未计入。确认保留两笔，或删除本笔。").foregroundStyle(.orange)
-                                if let old = viewModel.allMonthTransactions.first(where: { $0.id == id }) {
-                                    Text("已有 " + old.merchant + " · " + old.amountLabel(hidden:hideAmounts) + " · " + old.occurredDate.formatted()).font(.caption)
-                                    if let checker = old.pocketCheckerLabel, !hideAmounts && !maskNames {
-                                        Text(old.paidByName + " · " + checker + " 确认").font(.caption)
-                                    }
-                                }
-                            }
-                            if tx.unresolvedTransfer {
-                                Picker("转出", selection: Binding(get: { sources[tx.id] ?? tx.accountId ?? "" }, set: { sources[tx.id] = $0 })) {
-                                    Text("请选择").tag("")
-                                    ForEach(viewModel.visibleAccounts) { Text($0.account.name).tag($0.account.id) }
-                                }
-                                Picker("转入", selection: Binding(get: { targets[tx.id] ?? "" }, set: { targets[tx.id] = $0 })) {
-                                    Text("请选择").tag("")
-                                    ForEach(viewModel.visibleAccounts) { Text($0.account.name).tag($0.account.id) }
-                                }
-                            }
-                            HStack(spacing: 8) {
-                                Button(tx.duplicateOf == nil ? "确认无误" : "保留两笔") {
-                                    viewModel.confirmReview(for: tx, source: sources[tx.id] ?? tx.accountId, target: targets[tx.id])
-                                    guard viewModel.problem == nil else { return }
-                                    reviews += 1
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .font(.caption.weight(.semibold))
-
-                                Button(isFamily ? "切至个人" : "转入家庭") {
-                                    moveCandidate = tx
-                                }
-                                .buttonStyle(.bordered)
-                                .font(.caption.weight(.semibold))
-
-                                Spacer()
-
-                                Button(role: .destructive) {
-                                    viewModel.deleteTransaction(tx)
-                                    reviews += 1
-                                } label: {
-                                    if tx.duplicateOf == nil {
-                                        Image(systemName: "trash").accessibilityLabel("删除账单")
-                                    } else {
-                                        Text("仅留原单")
-                                    }
-                                }
-                                .buttonStyle(.bordered)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                        .contentShape(Rectangle())
-                        .billSwipeActions(tx, editing: $editing, model: viewModel)
-                    }
+                if pocketCount > 0 {
+                    Button { showPocket = true } label: {
+                        HStack {
+                            Label("小荷包通知",systemImage:"tray")
+                            Spacer()
+                            Text("\(pocketCount) 笔").foregroundStyle(.secondary)
+                            Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
+                        }.frame(minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
                 }
+                if all.isEmpty && pocketCount == 0 {
+                    ContentUnavailableView("已全部核对",systemImage:"checkmark.seal")
+                }
+                section("疑似重复",all.filter { $0.duplicateOf != nil })
+                section("待选账户",singles.filter(\.requiresAccount))
+                section("待确认转账",singles.filter { $0.type == .transfer && $0.unresolvedTransfer })
+                section("其他账单",singles.filter { !$0.unresolvedTransfer })
             }
+            .sheet(isPresented:$showPocket,onDismiss:refresh) { PocketReview() }
+            .refreshable { await viewModel.refreshFromCloud(); refresh() }
             .sensoryFeedback(.success, trigger: reviews)
             .sheet(item: $editing) { EditTransactionSheet(tx: $0) }
             .ledgerMoveDialog($moveCandidate)
             .safeAreaInset(edge: .bottom) {
                 if let message = viewModel.undoToastMessage { UndoBanner(message: message).padding(.horizontal) }
             }
-            .navigationTitle("待确认账单")
+            .navigationTitle("待核对")
             .navigationBarTitleDisplayMode(.inline)
             .ledgerAlert(viewModel)
             .toolbar {
@@ -753,5 +691,141 @@ private struct PendingReviewSheet: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder private func section(_ title:String,_ rows:[TransactionRecord]) -> some View {
+        if !rows.isEmpty {
+            Section(title) {
+                ForEach(rows) { tx in
+                    ReviewBillRow(tx:tx,original:viewModel.reviewOriginals[tx.id],reviews:$reviews,move:$moveCandidate)
+                        .padding(.vertical,4)
+                        .billSwipeActions(tx,editing:$editing,model:viewModel)
+                }
+            }
+        }
+    }
+}
+
+private struct ReviewBillRow:View {
+    @EnvironmentObject private var model:AppViewModel
+    @AppStorage("fc_hide_amounts") private var hidden = false
+    @AppStorage("fc15_mask_names") private var maskNames = false
+    let tx:TransactionRecord
+    let original:TransactionRecord?
+    @Binding var reviews:Int
+    @Binding var move:TransactionRecord?
+    @State private var source = ""
+    @State private var target = ""
+    @State private var remember = false
+    @State private var createAccount = false
+
+    private var family:Bool { tx.ledgerId == DatabaseManager.familyLedgerID }
+    private var accounts:[AccountBalanceSummary] {
+        model.accountSummaries.filter { $0.account.ledgerId == tx.ledgerId && ($0.account.scope == .shared) == family }
+    }
+    private var canConfirm:Bool {
+        guard tx.unresolvedTransfer else { return true }
+        guard accounts.contains(where:{ $0.id == source }) else { return false }
+        return tx.requiresAccount || (target != source && accounts.contains(where:{ $0.id == target }))
+    }
+
+    private func summary(_ bill:TransactionRecord,original:Bool) -> some View {
+        let category = BillCategory.find(bill.categoryId).name
+        let title = maskNames || bill.merchant.isEmpty ? category : bill.merchant
+        let details:[String?] = [bill.captureChannel,bill.paymentLabel,title == category ? nil : category]
+        return VStack(alignment:.leading,spacing:4) {
+            HStack(alignment:.firstTextBaseline) {
+                Text((original ? "原单 · " : "") + title).fontWeight(.medium)
+                Spacer()
+                Text(bill.amountLabel(hidden:hidden)).monospacedDigit().fixedSize()
+            }
+            Text(details.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator:" · "))
+                .font(.footnote).foregroundStyle(.secondary)
+            Text(bill.occurredDate.formatted(date:.abbreviated,time:.standard) + (family ? " · 家庭" : " · 个人"))
+                .font(.caption).foregroundStyle(.secondary)
+            if let checker = bill.pocketCheckerLabel, !hidden && !maskNames {
+                Text(bill.paidByName + " · " + checker + " 确认").font(.caption)
+            }
+        }.accessibilityElement(children:.combine)
+    }
+
+    private func picker(_ title:String,_ selection:Binding<String>) -> some View {
+        Picker(title,selection:selection) {
+            Text("请选择").tag("")
+            ForEach(accounts) { row in
+                let sameName = accounts.filter { $0.account.name == row.account.name }.count > 1
+                let detail = row.account.typeLabel + " · " + MoneyFormat.display(row.currentBalanceCents,hidden:hidden)
+                Text(row.account.name + (sameName ? " · " + detail : "")).tag(row.id)
+            }
+        }
+    }
+
+    @ViewBuilder private var assignment:some View {
+        if tx.unresolvedTransfer {
+            if !accounts.isEmpty {
+                picker(tx.requiresAccount ? "入账账户" : "转出",$source)
+                if tx.requiresAccount {
+                    if !source.isEmpty { Toggle("同类账单记住此账户",isOn:$remember).font(.subheadline) }
+                } else { picker("转入",$target) }
+            }
+            if accounts.count < (tx.requiresAccount ? 1 : 2) {
+                Button("新建账户") { createAccount = true }.buttonStyle(.borderless)
+            }
+        }
+    }
+
+    private var confirmTitle:String {
+        if tx.duplicateOf != nil { return original == nil ? "保留本笔" : "保留两笔" }
+        return tx.unresolvedTransfer ? "确认入账" : "确认无误"
+    }
+
+    private var actions:some View {
+        Group {
+            if let original {
+                Button("仅留原单") {
+                    model.deleteTransaction(tx,keeping:original)
+                    if model.problem == nil { reviews += 1 }
+                }.buttonStyle(.borderedProminent)
+            }
+            Button(confirmTitle) {
+                model.confirmReview(for:tx,source:source,target:target,remember:remember)
+                if model.problem == nil { reviews += 1 }
+            }.buttonStyle(.bordered).disabled(!canConfirm)
+            if tx.duplicateOf == nil {
+                Button(family ? "切至个人" : "转入家庭") { move = tx }.buttonStyle(.bordered)
+            }
+            if original == nil {
+                Button(role:.destructive) { model.deleteTransaction(tx) } label: {
+                    Image(systemName:"trash").accessibilityLabel("删除本笔")
+                }.buttonStyle(.bordered)
+            }
+        }.font(.subheadline.weight(.medium))
+    }
+
+    var body:some View {
+        VStack(alignment:.leading,spacing:10) {
+            summary(tx,original:false)
+            if let original {
+                Divider()
+                summary(original,original:true)
+                Text(original.requiresAccount ? "原单还需选账户，两笔均未入账。" : "本笔暂未入账。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else if tx.duplicateOf != nil {
+                Text("当前账本找不到有效原单，请刷新后核对。本笔暂未入账。").font(.footnote).foregroundStyle(.secondary)
+            } else if tx.requiresAccount {
+                Text("选择账户后才会计入收支和余额。").font(.footnote).foregroundStyle(.secondary)
+            }
+            assignment
+            ViewThatFits(in:.horizontal) {
+                HStack { actions }.fixedSize(horizontal:true,vertical:false)
+                VStack(alignment:.leading) { actions }
+            }
+        }
+        .onChange(of:tx,initial:true) { _,bill in
+            source = bill.accountId.flatMap { id in accounts.contains(where:{ $0.id == id }) ? id : nil } ?? ""
+            target = bill.targetAccountId ?? ""
+            remember = false
+        }
+        .sheet(isPresented:$createAccount) { AddAccountSheet(scope:family ? .shared : .private,pocket:false) }
     }
 }

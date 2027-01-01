@@ -27,6 +27,7 @@ struct PocketWrite {
     var priorTransfer = ""
     var noticeID: String? = nil
     var pocketID: String? = nil
+    var similar: [PocketNotice] = []
 }
 
 extension PocketNotice: FetchableRecord, PersistableRecord {
@@ -34,6 +35,30 @@ extension PocketNotice: FetchableRecord, PersistableRecord {
 }
 
 extension TransactionRecord {
+    var captureChannel:String? {
+        if isBankNotice { return "银行通知" }
+        if fingerprint.hasPrefix("wallet:") { return "Apple Pay" }
+        if fingerprint.hasPrefix("capture:") || fingerprint.hasPrefix("order:") { return "支付凭证" }
+        return nil
+    }
+
+    // Query supplies the ledger, payer, amount, direction and ten-minute bounds.
+    // An account or merchant label may differ between a receipt and a bank alert.
+    func possibleCopy(of old:TransactionRecord, reviewedCapture:Bool = false) -> Bool {
+        if isBankNotice && old.isBankNotice && fingerprint.hasPrefix("sms-local:") &&
+            old.fingerprint.hasPrefix("sms-local:") && fingerprint != old.fingerprint { return false }
+        if !isBankNotice && !old.isBankNotice && fingerprint.hasPrefix("order:") &&
+            old.fingerprint.hasPrefix("order:") && fingerprint != old.fingerprint { return false }
+        let seconds = abs(occurredAt - old.occurredAt)
+        let sameMerchant = BillResolver.normalizeMerchantKey(merchant) == BillResolver.normalizeMerchantKey(old.merchant)
+        if type != .transfer, let channel = captureChannel, let other = old.captureChannel, channel != other {
+            return seconds <= 90 || sameMerchant
+        }
+        if type == .transfer && targetAccountId != old.targetAccountId { return false }
+        if reviewedCapture { return seconds <= 60 && sameMerchant && (type != .transfer || accountId == old.accountId) }
+        return sameMerchant && (accountId == old.accountId || accountId == nil || old.accountId == nil)
+    }
+
     func pocketKey(_ account:String) -> PocketKey {
         PocketKey(id:id,order:fingerprint.hasPrefix("order:") ? fingerprint : "",
                   cents:amountCents,type:type,date:occurredDate,merchant:merchant,
@@ -405,6 +430,14 @@ final class DatabaseManager {
                 ALTER TABLE transactions ADD COLUMN pocket_checked_at INTEGER;
                 """)
         }
+        migrator.registerMigration("v11_private_sms_keys") { db in
+            // Advance the revision so family sync can replace an older plaintext key.
+            try db.execute(sql:"""
+                UPDATE transactions SET fingerprint='sms-event:' || id,
+                    updated_at=CASE WHEN updated_at<9223372036854775807 THEN updated_at+1 ELSE updated_at END
+                WHERE fingerprint GLOB 'order:sms_*'
+                """)
+        }
         return migrator
     }
 
@@ -669,6 +702,21 @@ final class DatabaseManager {
         }
     }
 
+    func reviewOriginals(_ pending:[TransactionRecord]) throws -> [String:TransactionRecord] {
+        let ids = Set(pending.compactMap(\.duplicateOf))
+        guard !ids.isEmpty else { return [:] }
+        return try dbPool.read { db in
+            let rows = try TransactionRecord.filter(ids.contains(Column("id"))).fetchAll(db)
+            let originals = Dictionary(uniqueKeysWithValues:rows.map { ($0.id,$0) })
+            var result = [String:TransactionRecord]()
+            for tx in pending {
+                if let id = tx.duplicateOf, let old = originals[id], !old.isDeleted,
+                   old.id != tx.id, old.duplicateOf == nil, old.ledgerId == tx.ledgerId { result[tx.id] = old }
+            }
+            return result
+        }
+    }
+
     /// Cross-month aggregation of all family/personal bills carrying an event tag (e.g. 房子装修, 国庆旅游).
     func fetchEventTagSummaries(scope: ViewScope = .all) throws -> [EventTagSummary] {
         try dbPool.read { db in
@@ -743,23 +791,47 @@ final class DatabaseManager {
     }
 
     func insertScreenshot(_ input: TransactionRecord,priorTransfer:String = "") throws -> (record:TransactionRecord,isDuplicate:Bool) {
+        try insertAutomated(input,screenshot:true,priorTransfer:priorTransfer)
+    }
+
+    func insertAutomated(_ input:TransactionRecord,screenshot:Bool = false,priorTransfer:String = "") throws
+        -> (record:TransactionRecord,isDuplicate:Bool) {
         try dbPool.write { db in
             let local = UserDefaults.standard.bool(forKey:"fc15_localOnly")
-            guard input.ledgerId == (local ? Self.personalLedgerID : Self.familyLedgerID), input.type != .transfer else {
-                throw LedgerError("账本已切换，请重新截屏")
+            if local && input.ledgerId != Self.personalLedgerID ||
+               screenshot && (input.type == .transfer || (!local && input.ledgerId != Self.familyLedgerID)) {
+                throw LedgerError("账本已切换，请重新识别")
             }
             var tx = input
-            if let id = tx.accountId {
-                let account = try Account.fetchOne(db,key:id)
-                if account?.ledgerId != tx.ledgerId || account?.isDeleted != false ||
-                   account?.scope != (local ? AccountScope.private : AccountScope.shared) || WalletPrefs.archived.contains(id) {
+            if tx.type != .transfer {
+                let account = try tx.accountId.flatMap { try Account.fetchOne(db,key:$0) }
+                // A bank SMS can refer to a private card used to pay for a family bill.
+                let valid = account.map { card in
+                    !card.isDeleted && !WalletPrefs.archived.contains(card.id) &&
+                    ((card.ledgerId == tx.ledgerId && (card.scope == .shared) == (tx.ledgerId == Self.familyLedgerID)) ||
+                     (!screenshot && !local && card.scope == .private))
+                } ?? false
+                if !valid {
                     tx.accountId = nil
                     tx.paymentLabel = "未关联账户"
+                    tx.unresolvedTransfer = true
+                    tx.needsReview = true
                 }
             }
             try Self.validateAmounts(tx,in:db)
             return try Self.insert(tx,in:db,manual:false,priorTransfer:priorTransfer)
         }
+    }
+
+    private static func possibleCopy(_ db:Database,_ tx:TransactionRecord,reviewedCapture:Bool = false) throws -> TransactionRecord? {
+        let candidates = try TransactionRecord.fetchAll(db,sql:"""
+            SELECT * FROM transactions WHERE is_deleted=0 AND duplicate_of IS NULL
+              AND amount_cents=? AND type=? AND occurred_at BETWEEN ? AND ?
+              AND paid_by_member_id=? AND ledger_id=? AND id<>?
+            ORDER BY unresolved_transfer, ABS(occurred_at-?), id
+            """,arguments:[tx.amountCents,tx.type.rawValue,tx.occurredAt-600,tx.occurredAt+600,
+                           tx.paidByMemberId,tx.ledgerId,tx.id,tx.occurredAt])
+        return candidates.first { tx.possibleCopy(of:$0,reviewedCapture:reviewedCapture) }
     }
 
     // The reverse of matches(_:item:month:). Never merge an equal payment without confirmation.
@@ -809,18 +881,7 @@ final class DatabaseManager {
                         throw LedgerError("账户已变更，请重新选择")
                     }
                 }
-                let matches = try TransactionRecord.fetchAll(db, sql: """
-                    SELECT * FROM transactions WHERE ledger_id=? AND is_deleted=0 AND type=? AND amount_cents=?
-                    AND duplicate_of IS NULL AND unresolved_transfer=0
-                    AND paid_by_member_id=? AND occurred_at BETWEEN ? AND ? ORDER BY occurred_at DESC,id
-                    """, arguments:[tx.ledgerId,tx.type.rawValue,tx.amountCents,tx.paidByMemberId,tx.occurredAt-60,tx.occurredAt+60])
-                let same = matches.first { old in
-                    if tx.type == .transfer && (old.accountId != tx.accountId || old.targetAccountId != tx.targetAccountId) {
-                        return false
-                    }
-                    if old.fingerprint.hasPrefix("order:"), tx.fingerprint.hasPrefix("order:"), old.fingerprint != tx.fingerprint { return false }
-                    return BillResolver.normalizeMerchantKey(old.merchant) == BillResolver.normalizeMerchantKey(tx.merchant)
-                }
+                let same = try Self.possibleCopy(db,tx,reviewedCapture:true)
                 let candidate = try same ?? Self.nearbyPlan(db,tx)
                 if let decision = choices[tx.id] {
                     guard candidate == decision.existing else { throw LedgerError("原账单已变更，请重新核对。") }
@@ -904,11 +965,25 @@ final class DatabaseManager {
         }
     }
 
-    func ignorePocketNotice(_ id:String) throws {
+    // Validate the exact snapshot under the same write lock as the bill.
+    // Notices arriving after the sheet opened must stay available for review.
+    private static func closeRelated(_ db:Database,first:PocketNotice,similar:[PocketNotice]) throws {
+        for sibling in similar {
+            guard sibling.id != first.id, PocketSignal(first).near(PocketSignal(sibling)),
+                  try PocketNotice.fetchOne(db,key:sibling.id) == sibling,
+                  try !pocketClosed(db,id:sibling.id) else {
+                throw LedgerError("家人已处理部分通知，请返回列表重新核对。")
+            }
+            _ = try closePocket(db,id:sibling.id)
+        }
+    }
+
+    func ignorePocketNotice(_ id:String,similar:[PocketNotice] = []) throws {
         try dbPool.write { db in
-            guard try PocketNotice.fetchOne(db,key:id) != nil else {
+            guard let first = try PocketNotice.fetchOne(db,key:id) else {
                 throw LedgerError("这条通知已处理。")
             }
+            try Self.closeRelated(db,first:first,similar:similar)
             _ = try Self.closePocket(db,id:id)
         }
     }
@@ -953,6 +1028,8 @@ final class DatabaseManager {
                 for row in rows { index.add(row.pocketKey(id)) }
                 indices[id] = index
             }
+            let groupedIDs = edits.count > 1 ? Set(PocketGroup.make(try PocketNotice.fetchAll(db))
+                .filter(\.combined).flatMap { $0.all.map(\.id) }) : Set<String>()
             var saved = [TransactionRecord]()
             for edit in edits {
                 guard let account = pockets[edit.pocketID ?? defaultID] else { throw LedgerError("请重新选择小荷包") }
@@ -970,12 +1047,16 @@ final class DatabaseManager {
                           try !Self.pocketClosed(db,id:id) else {
                         throw LedgerError("所选通知已处理或发生变化，未重复入账。")
                     }
+                    if edit.similar.isEmpty && groupedIDs.contains(id) {
+                        throw LedgerError("收到新的相似通知，请刷新后单独核对。")
+                    }
                     let signal = PocketSignal(pending)
                     let similar = signal.candidates(in:rows + saved)
                     guard similar.isSubset(of:edit.approved.possible) else {
                         throw LedgerError("「" + pending.pocket + "」有相近通知，本次未入账。请单独核对 " + MoneyFormat.yuan(fromCents:pending.cents) + "。")
                     }
                     tx.fingerprint = similar.isEmpty ? signal.fingerprint : signal.retained
+                    try Self.closeRelated(db,first:pending,similar:edit.similar)
                     try Self.closePocket(db,id:id)
                 }
                 guard tx.ledgerId == Self.familyLedgerID, !tx.isDeleted, tx.duplicateOf == nil,
@@ -1049,23 +1130,13 @@ final class DatabaseManager {
                   let b = try Account.fetchOne(db, key: to), !b.isDeleted else { throw LedgerError("转账账户已变更") }
         }
         if !manual {
-            let strong = tx.fingerprint.hasPrefix("order:")
+            let strong = !tx.isBankNotice && tx.fingerprint.hasPrefix("order:")
             if strong, let match = try TransactionRecord.fetchOne(db, sql: """
                 SELECT * FROM transactions WHERE is_deleted=0 AND fingerprint=? AND type=? AND amount_cents=? AND occurred_at=? AND ledger_id=?
                 """, arguments: [tx.fingerprint,tx.type.rawValue,tx.amountCents,tx.occurredAt,tx.ledgerId]) {
                 return (match, true)
             }
-            if let candidate = try TransactionRecord.fetchOne(db, sql: """
-                SELECT * FROM transactions WHERE is_deleted=0 AND duplicate_of IS NULL
-                AND amount_cents=? AND type=? AND occurred_at BETWEEN ? AND ?
-                AND merchant=? AND paid_by_member_id=? AND ledger_id=?
-                AND (account_id IS ? OR account_id IS NULL OR ? IS NULL)
-                AND (type<>'transfer' OR target_account_id IS ?)
-                AND NOT (? AND fingerprint LIKE 'order:%' AND fingerprint<>?)
-                ORDER BY ABS(occurred_at-?) LIMIT 1
-                """, arguments: [tx.amountCents,tx.type.rawValue,tx.occurredAt-600,tx.occurredAt+600,
-                    tx.merchant,tx.paidByMemberId,tx.ledgerId,tx.accountId,tx.accountId,tx.targetAccountId,
-                    strong,tx.fingerprint,tx.occurredAt]) {
+            if let candidate = try possibleCopy(db,tx) {
                 tx.duplicateOf = candidate.id
                 tx.needsReview = true
             }
@@ -1237,7 +1308,7 @@ final class DatabaseManager {
 
     func expenses(ledger: String) throws -> [TransactionRecord] {
         try dbPool.read { db in
-            try TransactionRecord.fetchAll(db, sql: "SELECT * FROM transactions WHERE ledger_id=? AND type='expense' AND is_deleted=0 AND duplicate_of IS NULL ORDER BY occurred_at DESC", arguments: [ledger])
+            try TransactionRecord.fetchAll(db, sql: "SELECT * FROM transactions WHERE ledger_id=? AND type='expense' AND is_deleted=0 AND duplicate_of IS NULL AND unresolved_transfer=0 ORDER BY occurred_at DESC", arguments: [ledger])
         }
     }
 
@@ -1294,6 +1365,10 @@ final class DatabaseManager {
                     guard let card = try Account.fetchOne(db, key: id), !card.isDeleted else {
                         throw LedgerError("账户不可用，请重新选择")
                     }
+                }
+                if tx.requiresAccount, let id = draft.accountId {
+                    _ = try Self.reviewAccount(db,id:id,ledger:tx.ledgerId)
+                    tx.unresolvedTransfer = false
                 }
                 if tx.type == .transfer {
                     guard draft.accountId != nil, draft.targetAccountId != nil, draft.accountId != draft.targetAccountId
@@ -1418,16 +1493,31 @@ final class DatabaseManager {
         }
     }
 
-    func confirmTransactionReview(id: String, source: String? = nil, target: String? = nil) throws -> TransactionRecord? {
+    private static func reviewAccount(_ db:Database,id:String?,ledger:String) throws -> Account {
+        guard let id, let account = try Account.fetchOne(db,key:id), !account.isDeleted,
+              !WalletPrefs.archived.contains(id), account.ledgerId == ledger,
+              (account.scope == .shared) == (ledger == familyLedgerID) else {
+            throw LedgerError("账户已变更，请重新选择同一账本的可用账户")
+        }
+        return account
+    }
+
+    func confirmTransactionReview(id:String, source:String? = nil, target:String? = nil,
+                                  expected:TransactionRecord? = nil) throws -> TransactionRecord? {
         let now = Int64(Date().timeIntervalSince1970)
         return try dbPool.write { db in
-            guard var tx = try TransactionRecord.fetchOne(db, key: id) else { return nil }
-            if tx.unresolvedTransfer {
-                guard let source, let target, source != target,
-                      let a = try Account.fetchOne(db, key: source), !a.isDeleted,
-                      let b = try Account.fetchOne(db, key: target), !b.isDeleted else {
-                    throw LedgerError("请选择不同的转出、转入账户")
-                }
+            guard var tx = try TransactionRecord.fetchOne(db,key:id), !tx.isDeleted, tx.needsReview,
+                  expected == nil || expected == tx else { throw LedgerError("账单已变化，请刷新后重新核对") }
+            if tx.requiresAccount {
+                let account = try Self.reviewAccount(db,id:source,ledger:tx.ledgerId)
+                tx.accountId = account.id
+                tx.paymentLabel = account.name
+                tx.unresolvedTransfer = false
+                tx.detailsRevision = max(now,tx.updatedAt+1)
+            } else if tx.unresolvedTransfer {
+                guard let source, let target, source != target else { throw LedgerError("请选择不同的转出、转入账户") }
+                let a = try Self.reviewAccount(db,id:source,ledger:tx.ledgerId)
+                _ = try Self.reviewAccount(db,id:target,ledger:tx.ledgerId)
                 tx.accountId = source
                 tx.targetAccountId = target
                 tx.paymentLabel = a.name
@@ -1564,9 +1654,17 @@ final class DatabaseManager {
         }
     }
 
-    func softDeleteTransaction(id: String) throws -> TransactionRecord? {
+    func softDeleteTransaction(id:String, keeping original:TransactionRecord? = nil,
+                               expected:TransactionRecord? = nil) throws -> TransactionRecord? {
         try dbPool.write { db in
-            guard var tx = try TransactionRecord.fetchOne(db, key: id), !tx.isDeleted else { return nil }
+            guard var tx = try TransactionRecord.fetchOne(db,key:id), !tx.isDeleted else { return nil }
+            if let original {
+                guard tx == expected, tx.needsReview, tx.duplicateOf == original.id, tx.id != original.id,
+                      tx.ledgerId == original.ledgerId, !original.isDeleted, original.duplicateOf == nil,
+                      try TransactionRecord.fetchOne(db,key:original.id) == original else {
+                    throw LedgerError("原单已变化，两笔均未改动，请刷新后再核对")
+                }
+            }
             try Self.trash(&tx, in: db)
             return tx
         }
@@ -1660,6 +1758,10 @@ final class DatabaseManager {
                 if incoming.targetAccountId == nil && !local.unresolvedTransfer { updated.targetAccountId = local.targetAccountId }
             }
         }
+        if updated.isBankNotice && updated.sharedFingerprint != updated.fingerprint {
+            updated.fingerprint = updated.sharedFingerprint
+            if updated.updatedAt < Int64.max { updated.updatedAt += 1 }
+        }
         try updated.save(db)
         if !updated.isDeleted, updated.type == .expense || updated.type == .transfer, updated.duplicateOf == nil,
            let preferred = PaymentOrder.sharedID(updated.fingerprint),
@@ -1747,6 +1849,7 @@ final class DatabaseManager {
                 updatedAt: tx.movedOutOfFamilyAt ?? tx.updatedAt)
         }
         var result = tx
+        result.fingerprint = tx.sharedFingerprint
         if !shared.contains(tx.accountId ?? "") {
             result.accountId = nil
             result.paymentLabel = tx.accountId == nil && tx.paymentLabel == "未关联账户" ? "未关联账户" : "个人支付"

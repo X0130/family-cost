@@ -483,7 +483,14 @@ enum AccountingShortcut: String, CaseIterable {
 struct ShortcutSetup: View {
     @Environment(\.openURL) private var openURL
     @AppStorage("fc15_localOnly") private var localOnly = false
+    @AppStorage("fc_automation_error") private var needsRepair = false
+    @AppStorage("fc_automation_status") private var status = ""
     @State private var choice:AccountingShortcut = .pocket
+    private var repair:AccountingShortcut {
+        if status.hasPrefix("小荷包") { return .pocket }
+        if status.hasPrefix("支付截图") { return .capture }
+        return .sms
+    }
     @State private var failed = false
     private var isPhone:Bool { UIDevice.current.userInterfaceIdiom == .phone }
     private var blocked:Bool { choice == .pocket && localOnly }
@@ -501,6 +508,12 @@ struct ShortcutSetup: View {
                         .font(.title2.bold()).foregroundStyle(LedgerPalette.pine)
                         .accessibilityAddTraits(.isHeader)
                     Text(summary).font(.subheadline).foregroundStyle(.secondary).lineSpacing(3)
+                    if needsRepair && choice == repair && !blocked {
+                        Text(choice == .capture ? "没识别成功？在「记一笔」→ 相机 →「截图识别」中重新选择图片。" :
+                            choice == .pocket ? "请检查通知的「标题」和「正文」是否分别传给了对应参数。" :
+                            "请检查发件号码、信息内容和 FamilyCost 动作的绑定。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }.padding(.horizontal,4)
                 VStack(alignment:.leading,spacing:0) {
                     instructions
@@ -511,17 +524,21 @@ struct ShortcutSetup: View {
                 if !blocked {
                     VStack(alignment:.leading,spacing:0) {
                         if choice == .sms {
-                            Button { open(choice.share) } label: {
-                                Label("添加短信模板（旧版）",systemImage:"square.and.arrow.down")
+                            DisclosureGroup("使用旧版短信模板") {
+                                VStack(alignment:.leading,spacing:8) {
+                                    Text("模板关联旧版 App。请按上方步骤更换记账动作，核对银行号码和筛选条件。")
+                                        .font(.footnote).foregroundStyle(.secondary)
+                                    Button { open(choice.share) } label: {
+                                        Label("添加旧版模板",systemImage:"square.and.arrow.down")
+                                    }.frame(minHeight:44)
+                                }.padding(.top,8)
                             }.frame(minHeight:44)
-                            Text("模板关联旧版 App。启用前，请按上方步骤替换记账动作，核对发送号码和短信筛选条件。")
-                                .font(.footnote).foregroundStyle(LedgerPalette.quiet)
                         } else {
                             DisclosureGroup("手动配置") { manual.padding(.top,8) }
                                 .frame(minHeight:44)
                         }
                         if choice == .pocket {
-                            Text("如果系统没有「通知」触发条件，可改用截图记账。")
+                            Text("两人都收到的相似通知会合并展示。系统没有「通知」触发条件时，可改用截图记账。")
                                 .font(.footnote).foregroundStyle(LedgerPalette.quiet)
                         }
                         if choice == .sms {
@@ -540,25 +557,26 @@ struct ShortcutSetup: View {
         .background(LedgerPalette.paper.ignoresSafeArea())
         .navigationTitle("自动记账").navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge:.bottom) { commands }
+        .onAppear { if needsRepair { choice = repair } }
         .alert("无法打开快捷指令",isPresented:$failed) {
             if let url = choice.share, choice != .sms {
                 Button("复制添加链接") { UIPasteboard.general.url = url }
             }
             Button("好",role:.cancel) {}
-        } message: { Text("请检查是否已安装 Apple「快捷指令」。也可以打开该 App 手动配置。") }
+        } message: { Text("请确认已安装 Apple「快捷指令」，再按本页步骤手动配置。") }
     }
 
     private var summary:String {
         switch choice {
         case .pocket: return "小荷包转入、转出通知先放入「账单」首页，家人确认后才入账。"
-        case .capture: return localOnly ? "识别单笔支付详情，记入个人账本。" : "识别单笔支付详情，消费优先记入家庭账本的「日常消费」。"
+        case .capture: return localOnly ? "识别单笔支付详情，记入个人账本。" : "识别单笔支付详情，消费默认使用家庭「日常消费」。账户不明确时到「账单」核对。"
         case .sms: return "收到指定银行的动账短信后自动记账，验证码会被跳过。"
         }
     }
 
     @ViewBuilder private var instructions:some View {
         if blocked {
-            Text("当前为仅本机模式。请切换到个人账本，前往「我的」›「记账与外观」关闭「默认打开我的账本」，再配置家庭小荷包。")
+            Text("请在「我的」→「记账与外观」打开「家庭自动记账」，再设置小荷包通知。")
                 .padding(.vertical,16)
         } else {
             switch choice {
@@ -620,7 +638,8 @@ struct ShortcutSetup: View {
     private var commands:some View {
         VStack(spacing:2) {
             if blocked {
-                Button("改用截图记账") { choice = .capture }.frame(minHeight:48)
+                NavigationLink("打开记账与外观") { HomePreferences() }.frame(minHeight:44)
+                Button("改用截图记账") { choice = .capture }.frame(minHeight:44)
             } else {
                 if choice != .sms {
                     Button("编辑已添加的指令") { open(choice.editor) }
@@ -629,7 +648,7 @@ struct ShortcutSetup: View {
                 Button {
                     open(choice == .sms ? URL(string:"shortcuts://") : choice.share)
                 } label: {
-                    Text(choice == .sms ? "打开快捷指令" : "添加" + choice.rawValue + "指令")
+                    Text(choice == .sms ? "打开快捷指令，按步骤新建" : "添加" + choice.rawValue + "指令")
                         .font(.headline).frame(maxWidth:.infinity,minHeight:34)
                 }.buttonStyle(.borderedProminent).controlSize(.large)
             }

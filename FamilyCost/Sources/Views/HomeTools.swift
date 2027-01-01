@@ -50,7 +50,8 @@ struct LedgerAppearanceSection: View {
 }
 
 struct HomePreferences: View {
-    @AppStorage("fc15_localOnly") private var personal = false
+    @AppStorage("fc_start_ledger") private var startLedger = ""
+    @AppStorage("fc15_localOnly") private var personalOnly = false
     @EnvironmentObject private var model: AppViewModel
     @AppStorage("fc18_show_budget") private var showBudget = true
     @AppStorage("fc18_show_pins") private var showPins = true
@@ -62,6 +63,13 @@ struct HomePreferences: View {
     @AppStorage("fc_color_amounts") private var colorAmounts = true
     @AppStorage("fc_default_ledger") private var defaultLedger = "family"
     @State private var error = ""
+    @State private var rememberedKeys = [String]()
+    @State private var resetAccounts = false
+    private func loadAccounts() {
+        rememberedKeys = UserDefaults.standard.dictionaryRepresentation().keys.filter {
+            $0.hasPrefix(TransactionRecord.accountPreferencePrefix)
+        }.sorted()
+    }
     @State private var icon = UIApplication.shared.alternateIconName ?? ""
     var body: some View {
         List {
@@ -127,20 +135,36 @@ struct HomePreferences: View {
                     order = modules.joined(separator: ",")
                 }
             }.environment(\.editMode, .constant(.active))
-            if model.scope != .family {
             Section {
-                Toggle(isOn: $personal) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("默认打开我的账本")
-                        Text("开启后，小组件只显示个人账本，家庭记账链接和持仓跨账本移动将停用。")
-                            .font(.footnote).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                Picker("启动时打开",selection:$startLedger) {
+                    Text("上次使用的账本").tag("")
+                    ForEach(ViewScope.allCases,id:\.self) { scope in Text(scope.rawValue).tag(scope.rawValue) }
                 }
+                Toggle("家庭自动记账",isOn:Binding(
+                    get:{ !personalOnly },
+                    set:{ enabled in
+                        personalOnly = !enabled
+                        PlanRefresh.schedule(model.recurringItems)
+                    }))
+            } footer: {
+                Text("关闭后，自动记账只记入个人账本，小荷包通知和家庭计划自动入账暂停。小组件、记账链接和持仓移动也仅限个人账本。")
             }
+            if !rememberedKeys.isEmpty {
+                Section {
+                    Button("取消记住入账账户") { resetAccounts = true }
+                        .confirmationDialog("清除本机自动记账时记住的账户？",isPresented:$resetAccounts,titleVisibility:.visible) {
+                            Button("清除账户偏好",role:.destructive) {
+                                for key in rememberedKeys { UserDefaults.standard.removeObject(forKey:key) }
+                                loadAccounts()
+                            }
+                        } message: {
+                            Text("已有账单不变。以后会重新匹配账户，无法确定的账单进入「待核对」。")
+                        }
+                }
             }
             if !error.isEmpty { Text(error).foregroundStyle(.red) }
         }.navigationTitle("记账与外观")
+        .onAppear { loadAccounts() }
     }
 }
 

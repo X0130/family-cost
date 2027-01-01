@@ -58,7 +58,7 @@ enum BillResolver {
     /// 1) Account keyword matching (shared account -> automatically routes to family ledger)
     /// 2) User's past merchant_rules memory
     /// 3) Local NLP weighted category + household heuristic
-    static func resolve(_ bill: ParsedBill, now: Date = Date(), screenshot: Bool = false) throws -> ResolvedBill {
+    static func resolve(_ bill: ParsedBill, now: Date = Date(), screenshot: Bool = false, automatic:Bool = false) throws -> ResolvedBill {
         let db = DatabaseManager.shared
         let accounts = try db.fetchActiveAccounts()
         let merchantKey = normalizeMerchantKey(bill.merchant)
@@ -66,9 +66,11 @@ enum BillResolver {
         let semanticText = "\(bill.merchant) \(bill.suggestedNote)"
 
         let archived = WalletPrefs.archived
-        let familyCapture = screenshot && !UserDefaults.standard.bool(forKey:"fc15_localOnly")
+        let personalOnly = (screenshot || automatic) && UserDefaults.standard.bool(forKey:"fc15_localOnly")
+        let familyCapture = screenshot && !personalOnly
         let visible = accounts.filter { !archived.contains($0.id) }
         let eligible = visible.filter { account in
+            if personalOnly { return account.scope == .private && account.ledgerId == DatabaseManager.personalLedgerID }
             if !screenshot { return true }
             return familyCapture
                 ? account.scope == .shared && account.ledgerId == DatabaseManager.familyLedgerID
@@ -91,9 +93,12 @@ enum BillResolver {
 
         let ledgerId: String
         let reason: String
-        if screenshot {
-            ledgerId = familyCapture ? DatabaseManager.familyLedgerID : DatabaseManager.personalLedgerID
-            reason = familyCapture ? "截屏记入家庭账本" : "仅本机模式"
+        if personalOnly {
+            ledgerId = DatabaseManager.personalLedgerID
+            reason = "家庭自动记账已关闭"
+        } else if screenshot {
+            ledgerId = DatabaseManager.familyLedgerID
+            reason = "截屏记入家庭账本"
         } else if let rule = memoryRule {
             ledgerId = rule.defaultLedgerId
             reason = "命中历史商户偏好"
@@ -145,9 +150,14 @@ enum BillResolver {
         }
         let epoch = Int64((bill.created ?? now).timeIntervalSince1970)
         let minuteBucket = epoch / 60
-        let fingerprint = !bill.orderKey.isEmpty ? bill.orderKey : (bill.externalEventId ?? "\(minuteBucket)_\(bill.amountCents)_\(merchantKey)")
+        let fingerprint:String
+        if !bill.orderKey.isEmpty { fingerprint = bill.orderKey }
+        else if let event = bill.externalEventId { fingerprint = event }
+        else if screenshot { fingerprint = "capture:" + UUID().uuidString }
+        else if bill.channel == .applePay { fingerprint = "wallet:" + UUID().uuidString }
+        else { fingerprint = "\(minuteBucket)_\(bill.amountCents)_\(merchantKey)" }
 
-        let record = TransactionRecord(
+        var record = TransactionRecord(
             id: UUID().uuidString,
             ledgerId: ledgerId,
             accountId: matchedAccount?.id,
@@ -171,6 +181,22 @@ enum BillResolver {
             updatedAt: Int64(Date().timeIntervalSince1970)
         )
 
+        if (automatic || screenshot) && bill.type != .transfer {
+            // A remembered daily account replaces the name lookup, never an explicit bank card.
+            let daily = familyCapture && (bill.type == .expense || bill.type == .refund)
+            let fallback = matchedAccount == nil && extractFourDigitTail(in:bill.paymentMethod) == nil && !bill.paymentMethod.contains(Account.pocketKeyword)
+            if daily || fallback, let saved = UserDefaults.standard.string(forKey:record.accountPreference),
+               let account = eligible.first(where:{ $0.id == saved && $0.ledgerId == ledgerId && !$0.isDeleted }) {
+                matchedAccount = account
+                record.accountId = account.id
+                record.paymentLabel = account.name
+            }
+            if matchedAccount == nil {
+                record.paymentLabel = "未关联账户"
+                record.needsReview = true
+                record.unresolvedTransfer = true
+            }
+        }
         return ResolvedBill(record: record, matchedAccount: matchedAccount, routingReason: reason)
     }
 

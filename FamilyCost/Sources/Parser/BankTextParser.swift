@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// Stores the last 10 masked incoming bank SMS/email automation events for on-device diagnostics.
 /// OTP/verification messages are strictly rejected before logging; all 4+ digit runs are masked.
@@ -89,12 +90,26 @@ enum BankTextParser {
         return sensitiveOTPKeywords.contains { lower.contains($0.lowercased()) }
     }
 
-    static func isFailedOrPromo(_ text: String) -> Bool {
-        let isRefundNotice = text.contains("退款") || text.contains("退货") || text.contains("已退回") || text.contains("并退回")
-        if isRefundNotice { return false }
+    static func refundPendingOrFailed(_ text:String) -> Bool {
+        let compact = text.filter { !$0.isWhitespace }
+        let blocked = ["失败","申请","处理中","受理","审核","退款中","预计","待入账","待到账","未入账","未到账",
+                       "已提交","将于","将退","待退","取消","关闭","拒绝","未成功","尚未","即将","正在",
+                       "原路退回中","到账中","等待","到账时间以","请以实际到账","个工作日","退回中"]
+        return blocked.contains(where:{ compact.contains($0) })
+    }
 
-        if failedOrPromoKeywords.contains(where: { text.contains($0) }) {
-            return true
+    static func isFailedOrPromo(_ text: String) -> Bool {
+        let compact = text.filter { !$0.isWhitespace }
+        if failedOrPromoKeywords.contains(where: { compact.contains($0) }) { return true }
+        if ["退款","退货","退回"].contains(where:{ compact.contains($0) }) {
+            // A refund application or an expected credit is not a balance change.
+            if refundPendingOrFailed(compact) { return true }
+            let credit = ["退款到账","退款已到账","退款入账","退款已入账","已退回","并退回","已收到退款","收到退款","已退款","退款成功","退货入账"]
+            let posted = compact.range(of:#"(?:退款|退货|退回).{0,20}(?:已到账|已入账)"#,options:.regularExpression) != nil
+            // Bank movement notices may report the credited amount and the resulting balance without a status.
+            let balance = extractPostBalanceCents(from:compact) != nil &&
+                compact.range(of:#"(?:退款|退货|退回)(?:人民币|¥|￥)?\d[\d,.]*元[,，。;；]?(?:活期|可用|当前)?余额"#,options:.regularExpression) != nil
+            if !posted && !balance && !credit.contains(where:{ compact.contains($0) }) { return true }
         }
         if let regex = try? NSRegularExpression(pattern: #"满\s*\d+(?:\.\d+)?\s*(?:元)?\s*(?:立)?减\s*\d+"#),
            regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil {
@@ -111,7 +126,8 @@ enum BankTextParser {
         }
         guard actionAnchors.contains(where: { text.contains($0) }) else { return nil }
 
-        guard let amountCents = extractAmountCents(from: text) else { return nil }
+        let txType = detectType(in:text)
+        guard let amountCents = txType == .refund ? refundCents(text) : extractAmountCents(from:text) else { return nil }
 
         let bank = detectBank(in: text, sender: sender)
         let last4 = extractCardLast4(from: text)
@@ -127,7 +143,6 @@ enum BankTextParser {
         }
 
         let payApp = detectPayApp(in: text)
-        let txType = detectType(in: text)
         let merchant = extractMerchant(from: text, bank: bank, payApp: payApp)
         let note: String
         if let payApp {
@@ -136,12 +151,11 @@ enum BankTextParser {
             note = "银行短信自动记账"
         }
 
-        // If SMS includes post-transaction balance (e.g. "余额65.64" vs "余额65.63"),
-        // build a unique event ID so two consecutive real same-amount transactions in the same minute are BOTH kept!
-        var eventId: String? = nil
-        if let balCents = extractPostBalanceCents(from: text) {
-            let tailTag = last4.isEmpty ? "card" : last4
-            eventId = "order:sms_\(tailTag)_\(amountCents)_\(balCents)"
+        // Only a local comparison key. Family exports use the transaction ID instead.
+        var eventId = "sms-event:" + UUID().uuidString
+        if let balance = extractPostBalanceCents(from:text) {
+            let value = "\(bank)|\(last4)|\(amountCents)|\(balance)"
+            eventId = "sms-local:" + SHA256.hash(data:Data(value.utf8)).map { String(format:"%02x",$0) }.joined()
         }
 
         return ParsedBill(
@@ -213,6 +227,32 @@ enum BankTextParser {
             }
         }
         return ""
+    }
+
+    static func needsRefundReview(_ text:String) -> Bool {
+        detectType(in:text) == .refund && !isSensitiveOrOTP(text) && !isFailedOrPromo(text) && refundCents(text) == nil
+    }
+
+    // A credit may quote the full purchase, the refund, and the remaining balance.
+    // Only a unique credit amount can be posted without asking the user.
+    private static func refundCents(_ text:String) -> Int? {
+        let cleaned = stripNoiseForAmount(from:text).filter { !$0.isWhitespace }
+        let money = #"(?:人民币|RMB|CNY|¥|￥)?[+]?((?:\d{1,3}(?:,\d{3})+|\d{1,7})(?:\.\d{1,2})?)(?![0-9.]|[年月日时分秒])"#
+        func amounts(_ pattern:String) -> [Int] {
+            guard let regex = try? NSRegularExpression(pattern:pattern,options:.caseInsensitive) else { return [] }
+            return regex.matches(in:cleaned,range:NSRange(cleaned.startIndex...,in:cleaned)).compactMap { match in
+                guard let range = Range(match.range(at:1),in:cleaned),
+                      let value = Double(cleaned[range].replacingOccurrences(of:",",with:"")),
+                      value > 0, value < 1_000_000 else { return nil }
+                return Int((value * 100).rounded())
+            }
+        }
+        let credit = #"(?:退款|退货|退回)(?:已?到账|已?入账|成功|金额|款项|本金)?[,:：，]?(?:金额|为)?[:：]?"#
+        let labelled = amounts(credit + money)
+        if !labelled.isEmpty { return labelled.count == 1 ? labelled[0] : nil }
+        let values = amounts(money + "元")
+        guard values.count == 1, !cleaned.contains("原消费"), !cleaned.contains("原订单") else { return nil }
+        return values[0]
     }
 
     private static func extractAmountCents(from text: String) -> Int? {
@@ -337,6 +377,6 @@ enum BankTextParser {
         let isNumeric = s.allSatisfy { $0.isNumber || $0 == "*" || $0 == "＊" || $0 == "." }
         if isNumeric { return false }
         let banned = ["人民币", "余额", "尾号", "账户", "微信支付", "财付通", "支付宝", "快捷支付", "银联"]
-        return !banned.contains(where: { s == $0 || s.contains("人民币") || s.contains("余额") })
+        return !banned.contains(s) && !["人民币","余额","尾号","末尾","卡号","可用额度"].contains(where:{ s.contains($0) })
     }
 }

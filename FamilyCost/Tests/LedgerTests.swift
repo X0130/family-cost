@@ -35,7 +35,10 @@ final class LedgerTests: XCTestCase {
         let a = try database(), b = try database()
         var first = row()
         first.fingerprint = PaymentOrder.key("2024021200000000000000001234",type:.expense)
-        first.accountId = nil
+        let account = Account(id:"acc_shared_pot",ledgerId:first.ledgerId,name:"日常消费",scope:.shared,
+            type:.wallet,matchKeywordsJSON:"[]",initialBalanceCents:0,anchorAt:0,isDeleted:false,updatedAt:1)
+        try a.saveAccount(account)
+        try b.saveAccount(account)
         let saved = try a.insertScreenshot(first).record
         var second = first
         second.id = UUID().uuidString
@@ -62,6 +65,25 @@ final class LedgerTests: XCTestCase {
         different.fingerprint = PaymentOrder.key("2024021200000000000000001235",type:.expense)
         XCTAssertFalse(try a.insertScreenshot(different).isDuplicate)
         XCTAssertEqual(try a.fetchTransactions(scope:.family).count,2)
+    }
+
+    func testMissingAccountCannotAffectTotalsAndOldReviewCannotDelete() throws {
+        let db = try database()
+        var first = row()
+        first.accountId = nil
+        first.fingerprint = "capture:first"
+        let held = try db.insertScreenshot(first).record
+        XCTAssertTrue(held.requiresAccount)
+        XCTAssertTrue(try db.fetchTransactions(scope:.family).isEmpty)
+        var second = row()
+        second.fingerprint = "sms-event:second"
+        second.merchant = "不同渠道商户名"
+        let copy = try db.insertAutomated(second).record
+        XCTAssertEqual(copy.duplicateOf,held.id)
+        _ = try db.softDeleteTransaction(id:held.id)
+        XCTAssertNil(try db.reviewOriginals([copy])[copy.id])
+        XCTAssertThrowsError(try db.softDeleteTransaction(id:copy.id,keeping:held,expected:copy))
+        XCTAssertNotNil(try db.transaction(id:copy.id))
     }
 
     func testAlipayOrderCorrectionAndTransfer() throws {

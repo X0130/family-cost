@@ -52,7 +52,8 @@ struct PocketInboxList:View {
     @Binding var settingsOpen:Bool
     let refresh:()->Void
     @State private var selected = Set<String>()
-    @State private var inspecting:PocketNotice?
+    @State private var inspecting:PocketGroup?
+    @State private var split = Set<String>()
     @State private var ignoring:PocketNotice?
     @State private var batch:PocketSelection?
     @State private var confirmed:[TransactionRecord] = []
@@ -61,7 +62,14 @@ struct PocketInboxList:View {
     @ScaledMetric private var mark:CGFloat = 22
 
     private var visible:[PocketNotice] { notices.filter(filter.includes) }
-    private var chosen:[PocketNotice] { visible.filter { selected.contains($0.id) } }
+    private var groups:[PocketGroup] {
+        PocketGroup.make(visible).flatMap { group -> [PocketGroup] in
+            if group.all.contains(where:{ split.contains($0.id) }) {
+                return group.all.map { PocketGroup(first:$0) }
+            }
+            return [group]
+        }
+    }
     private var posted:Int { confirmed.filter(\.includedInReceipt).count }
     private func refreshReceipt() {
         guard !confirmed.isEmpty else { return }
@@ -70,8 +78,10 @@ struct PocketInboxList:View {
     }
 
     var body:some View {
-        let rows = visible
-        let ids = Set(rows.map(\.id))
+        let rows = groups
+        let singles = rows.filter { !$0.combined && !split.contains($0.first.id) }.map(\.first)
+        let ids = Set(singles.map(\.id))
+        let chosen = singles.filter { selected.contains($0.id) }
         List {
             if !confirmed.isEmpty {
                 Button {
@@ -101,7 +111,9 @@ struct PocketInboxList:View {
                 }
             } else {
                 Section {
-                    ForEach(rows) { note in row(note) }
+                    ForEach(rows) { group in
+                        if group.combined { groupedRow(group) } else { row(group.first) }
+                    }
                 } header: {
                     HStack {
                         if filter.label.isEmpty { Text("待核对 · \(rows.count) 笔") }
@@ -111,9 +123,11 @@ struct PocketInboxList:View {
                             }.accessibilityHint("清除筛选")
                         }
                         Spacer(minLength:12)
-                        Button(selected == ids ? "取消全选" : "全选") {
-                            selected = selected == ids ? [] : ids
-                        }.fixedSize().frame(minHeight:36)
+                        if !ids.isEmpty {
+                            Button(selected == ids ? "取消全选" : (ids.count == rows.count ? "全选" : "全选单条")) {
+                                selected = selected == ids ? [] : ids
+                            }.fixedSize().frame(minHeight:44)
+                        }
                     }.textCase(nil)
                 }
             }
@@ -134,9 +148,9 @@ struct PocketInboxList:View {
         }
         .onChange(of:filter) { _,_ in selected.removeAll() }
         .onChange(of:ids) { _,latest in selected.formIntersection(latest) }
-        .sheet(item:$inspecting,onDismiss:refresh) { note in
-            PocketNoticeSheet(notice:note,accounts:accounts,preferred:preferred) { _,bills in
-                selected.remove(note.id)
+        .sheet(item:$inspecting,onDismiss:refresh) { group in
+            PocketNoticeSheet(notice:group.first,similar:group.others,accounts:accounts,preferred:preferred) { _,bills in
+                selected.subtract(group.all.map(\.id))
                 confirmed = bills
             }
         }
@@ -165,21 +179,47 @@ struct PocketInboxList:View {
         } message: { Text(issue ?? "") }
     }
 
+    private func groupedRow(_ group:PocketGroup) -> some View {
+        let note = group.first
+        return VStack(alignment:.leading,spacing:6) {
+            HStack {
+                Text(note.member + " · " + note.direction)
+                Spacer()
+                Text(MoneyFormat.yuan(fromCents:note.cents)).monospacedDigit().fontWeight(.medium)
+            }
+            Text("\(note.pocket) · \(group.all.count) 条相似通知").font(.subheadline)
+            Text(group.all.map { $0.date.formatted(.dateTime.month().day().hour().minute().second()) }
+                .joined(separator:"、")).font(.footnote).foregroundStyle(.secondary)
+            HStack {
+                Button(accounts.isEmpty ? "设置家庭小荷包" : "按一笔核对") {
+                    if accounts.isEmpty { settingsOpen = true } else { inspecting = group }
+                }
+                Spacer()
+                Button("分开核对") { split.formUnion(group.all.map(\.id)) }
+            }.buttonStyle(.borderless).frame(minHeight:44)
+        }.padding(.vertical,4)
+    }
+
     private func row(_ note:PocketNotice) -> some View {
         let picked = selected.contains(note.id)
         return HStack(spacing:4) {
+            if split.contains(note.id) {
+                Image(systemName:"arrow.triangle.branch").foregroundStyle(.secondary)
+                    .frame(minWidth:44).accessibilityLabel("单独核对")
+            } else {
+                Button {
+                    if picked { selected.remove(note.id) } else { selected.insert(note.id) }
+                } label: {
+                    Image(systemName:picked ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size:mark))
+                        .foregroundStyle(picked ? LedgerPalette.pine : Color.secondary)
+                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+                }.buttonStyle(.borderless)
+                    .accessibilityLabel((picked ? "取消选择" : "选择") + note.member + note.direction + MoneyFormat.yuan(fromCents:note.cents))
+                    .accessibilityAddTraits(picked ? .isSelected : [])
+            }
             Button {
-                if picked { selected.remove(note.id) } else { selected.insert(note.id) }
-            } label: {
-                Image(systemName:picked ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size:mark))
-                    .foregroundStyle(picked ? LedgerPalette.pine : Color.secondary)
-                    .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
-            }.buttonStyle(.borderless)
-                .accessibilityLabel((picked ? "取消选择" : "选择") + note.member + note.direction + MoneyFormat.yuan(fromCents:note.cents))
-                .accessibilityAddTraits(picked ? .isSelected : [])
-            Button {
-                if accounts.isEmpty { settingsOpen = true } else { inspecting = note }
+                if accounts.isEmpty { settingsOpen = true } else { inspecting = PocketGroup(first:note) }
             } label: {
                 VStack(alignment:.leading,spacing:5) {
                     ViewThatFits(in:.horizontal) {
@@ -193,8 +233,9 @@ struct PocketInboxList:View {
                             Text(MoneyFormat.yuan(fromCents:note.cents)).monospacedDigit()
                         }
                     }.font(.body.weight(.medium))
-                    Text(note.pocket + " · " + note.date.formatted(.dateTime.month().day().hour().minute()))
+                    Text(note.pocket + " · " + note.date.formatted(.dateTime.month().day().hour().minute().second()))
                         .font(.footnote).foregroundStyle(.secondary)
+                    if split.contains(note.id) { Text("单独核对").font(.caption).foregroundStyle(LedgerPalette.pine) }
                 }.frame(maxWidth:.infinity,minHeight:48,alignment:.leading).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityHint("单独核对这笔通知")
         }

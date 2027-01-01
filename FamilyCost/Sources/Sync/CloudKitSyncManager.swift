@@ -124,7 +124,7 @@ actor CloudKitSyncManager {
         record["paidByMemberId"] = tx.paidByMemberId as CKRecordValue
         record["paidByName"] = tx.paidByName as CKRecordValue
         record["paymentLabel"] = (isPrivatePaid ? "\(tx.paidByName)个人支付" : tx.paymentLabel) as CKRecordValue
-        record["fingerprint"] = tx.fingerprint as CKRecordValue
+        record["fingerprint"] = tx.sharedFingerprint as CKRecordValue
         record["isDeleted"] = (tx.isDeleted ? 1 : 0) as CKRecordValue
         record["updatedAt"] = tx.updatedAt as CKRecordValue
         record["ackRevision"] = tx.ackRevision as CKRecordValue

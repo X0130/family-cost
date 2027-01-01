@@ -111,16 +111,21 @@ struct PocketStatement {
             guard c.count >= max(when,who,direction,money,method,state)+1,
                   let date = fmt.date(from:normalize), let cents = amount(field(money)),
                   !party.isEmpty, party != "/" else { result.failed += 1; continue }
-            guard ["交易成功","支付成功","付款成功","转账成功","转入成功","转出成功","收款成功","已完成","已支付","退款成功","已收款"].contains(status) else {
+            let originalDebit = explicitPocket && sign == "支出" && !label.hasPrefix("退款") &&
+                (status.contains("部分退款") || status == "已退款" || status == "退款成功") &&
+                !BankTextParser.refundPendingOrFailed(status)
+            guard originalDebit || ["交易成功","支付成功","付款成功","转账成功","转入成功","转出成功","收款成功","已完成","已支付","退款成功","退款已入账","退款已到账","已退款","已收款"].contains(status) else {
                 result.ignored += 1
                 continue
             }
             let type: TransactionType
             var incoming = false, uncertain = false
             let hints = label + "|" + note + "|" + status
-            if status == "退款成功" || label.contains("退款") || sign.contains("退款") || note.hasPrefix("退款") {
+            if originalDebit {
+                type = .expense
+            } else if status.contains("退款") || label.contains("退款") || sign.contains("退款") || note.hasPrefix("退款") {
                 // An original expense marked refunded is not a second incoming payment.
-                guard explicitPocket, sign != "支出" else { result.failed += 1; continue }
+                guard explicitPocket, sign != "支出", !BankTextParser.refundPendingOrFailed(hints) else { result.failed += 1; continue }
                 type = .refund
             } else if walletMovement && (label.contains("收益") || note.hasPrefix("收益")) {
                 type = .income
@@ -242,6 +247,10 @@ struct PocketStatement {
             let heading = name+"|"+detail
             let transfer = ["转入","转出","转账","存入","取出","充值","提现","还款"].contains(where:{heading.contains($0)})
             let kind:TransactionType = transfer ? .transfer : heading.contains("退款") ? .refund : sign ? .income : .expense
+            if kind == .refund && (!sign || BankTextParser.refundPendingOrFailed(heading + suffix.joined())) {
+                result.ignored += 1
+                continue
+            }
             var member = ""
             if let s = CaptureParser.find(#"(?:付款人|成员|支付人)[:：]?[\p{L}·]{1,15}"#,in:heading) {
                 member = String(s.dropFirst(s.hasPrefix("成员") ? 2 : 3)).trimmingCharacters(in:CharacterSet(charactersIn:":："))

@@ -176,7 +176,20 @@ struct TransactionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
     var refundOf: String? = nil
     var feeCents: Int = 0
     var duplicateOf: String? = nil
+    // The existing wire/storage flag excludes unassigned bills from both
+    // spending and balances on older clients, just like an incomplete transfer.
     var unresolvedTransfer: Bool = false
+    var requiresAccount:Bool { unresolvedTransfer && type != .transfer }
+    var isBankNotice:Bool {
+        fingerprint.hasPrefix("sms-local:") || fingerprint.hasPrefix("sms-event:") || fingerprint.hasPrefix("order:sms_")
+    }
+    var sharedFingerprint:String { isBankNotice ? "sms-event:" + id : fingerprint }
+    static let accountPreferencePrefix = "fc_auto_account."
+    var accountPreference:String {
+        let source = isBankNotice ? "bank" : fingerprint.hasPrefix("wallet:") ? "wallet" : "capture"
+        let kind = type == .refund ? "expense" : type.rawValue
+        return Self.accountPreferencePrefix + ledgerId + "." + source + "." + kind
+    }
     // The person confirming a pocket entry need not be its payer.
     var pocketCheckerID: String? = nil
     var pocketCheckedBy: String? = nil

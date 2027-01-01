@@ -79,6 +79,7 @@ final class AppViewModel: ObservableObject {
     @Published private(set) var personalGoals: [SavingsGoal] = []
     @Published var eventTagSummaries: [EventTagSummary] = []
     @Published private var allPendingReviews: [TransactionRecord] = []
+    @Published private(set) var reviewOriginals: [String:TransactionRecord] = [:]
     var pendingReviewTransactions: [TransactionRecord] {
         switch scope {
         case .all: return allPendingReviews
@@ -103,8 +104,13 @@ final class AppViewModel: ObservableObject {
 
     init() {
         do { try PendingHoldingMove.recover() } catch { problem = error.localizedDescription }
-        if UserDefaults.standard.bool(forKey:"fc15_localOnly") { scope = .personal }
-        else if let last = UserDefaults.standard.string(forKey:"fc15_active_ledger"), let saved = ViewScope(rawValue:last) { scope = saved }
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey:"fc_start_ledger") == nil {
+            defaults.set(defaults.bool(forKey:"fc15_localOnly") ? ViewScope.personal.rawValue : "",forKey:"fc_start_ledger")
+        }
+        let preference = defaults.string(forKey:"fc_start_ledger") ?? ""
+        let last = defaults.string(forKey:"fc15_active_ledger") ?? ""
+        if let saved = ViewScope(rawValue:preference.isEmpty ? last : preference) { scope = saved }
         NotificationCenter.default.publisher(for: .familyCostDataDidChange)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -322,6 +328,7 @@ final class AppViewModel: ObservableObject {
         personalGoals = (try? readPrivateGoals()) ?? []
         eventTagSummaries = try db.fetchEventTagSummaries(scope:scope)
         allPendingReviews = try db.fetchPendingReviewTransactions()
+        reviewOriginals = try db.reviewOriginals(allPendingReviews)
 
         if let prevMonth = Calendar.current.date(byAdding: .month, value: -1, to: selectedMonth) {
             let prevTxs = try db.fetchTransactions(scope: .family, month: prevMonth)
@@ -435,8 +442,11 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func confirmReview(for tx: TransactionRecord, source: String? = nil, target: String? = nil) {
-        if let updated = change({ try DatabaseManager.shared.confirmTransactionReview(id: tx.id, source: source, target: target) }) {
+    func confirmReview(for tx:TransactionRecord, source:String? = nil, target:String? = nil, remember:Bool = false) {
+        if let updated = change({ try DatabaseManager.shared.confirmTransactionReview(id:tx.id,source:source,target:target,expected:tx) }) {
+            if remember, tx.requiresAccount, let id = updated.accountId {
+                UserDefaults.standard.set(id,forKey:tx.accountPreference)
+            }
             if updated.ledgerId == DatabaseManager.familyLedgerID {
                 Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(updated) }
                 triggerRemoteSync(reason: "确认待审账单")
@@ -824,13 +834,14 @@ final class AppViewModel: ObservableObject {
         if applyBatch(receipt.rows,change:.delete) { entryNotice = nil }
     }
 
-    func deleteTransaction(_ tx: TransactionRecord) {
-        if let deleted = change({ try DatabaseManager.shared.softDeleteTransaction(id: tx.id) }) {
+    func deleteTransaction(_ tx: TransactionRecord, keeping original:TransactionRecord? = nil) {
+        if let deleted = change({ try DatabaseManager.shared.softDeleteTransaction(id:tx.id,keeping:original,expected:original == nil ? nil : tx) }) {
             if deleted.ledgerId == DatabaseManager.familyLedgerID {
                 Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(deleted) }
                 triggerRemoteSync(reason: "删除账单")
             }
-            showUndoToast(message: "已删除「\(tx.merchant)」", ids: [tx.id])
+            let masked = UserDefaults.standard.bool(forKey:"fc15_mask_names")
+            showUndoToast(message:masked ? "已删除 1 笔账单" : "已删除「\(tx.merchant)」",ids:[tx.id])
             reload()
         }
     }

@@ -184,7 +184,7 @@ struct PocketReview: View {
 
     @ViewBuilder private var content: some View {
         if hidden || localOnly {
-            ContentUnavailableView(hidden ? "请先在账单页显示金额" : "仅本机模式下无法补录家庭账本",systemImage:"lock")
+            ContentUnavailableView(hidden ? "请先在账单页显示金额" : "请到「我的」→「记账与外观」开启家庭自动记账",systemImage:"lock")
         } else if model.scope == .personal {
             ContentUnavailableView {
                 Label("家庭账本专用",systemImage:"person.2")
@@ -643,6 +643,7 @@ struct PocketReview: View {
 
 struct PocketNoticeSheet:View {
     let notice:PocketNotice
+    let similar:[PocketNotice]
     let accounts:[Account]
     let preferred:String
     let saved:(String,[TransactionRecord])->Void
@@ -670,6 +671,9 @@ struct PocketNoticeSheet:View {
                         ForEach(accounts) { Text($0.name).tag($0.id) }
                     }
                 } footer: {
+                    if !similar.isEmpty {
+                        Text("按一笔处理 " + String(similar.count + 1) + " 条相似通知。若是多笔交易，请返回列表分开核对。")
+                    }
                     Text("通知来自「\(notice.pocket)」。时间默认使用收到通知的时间。")
                 }
                 if accounts.isEmpty {
@@ -722,16 +726,16 @@ struct PocketNoticeSheet:View {
             DatePicker("交易时间",selection:entry.line.date,in:...Date())
         }
         Section {
-            Button("确认记入家庭账本") { commit() }
+            Button(similar.isEmpty ? "确认记入家庭账本" : "合并通知，记入一笔") { commit() }
                 .disabled(account == nil || members[current.memberID] == nil ||
                     current.line.merchant.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ||
                     (transfer && !others.contains(where:{ $0.id == current.otherID })))
                 .confirmationDialog("已有相近账单，确定是另一笔？",isPresented:Binding(
                     get:{ duplicate != nil },set:{ if !$0 { duplicate = nil } }),
                     titleVisibility:.visible,presenting:duplicate) { approved in
-                        Button("已记过，忽略通知") {
+                        Button(similar.isEmpty ? "已记过，忽略通知" : "已记过，忽略本组通知") {
                             do {
-                                try DatabaseManager.shared.ignorePocketNotice(notice.id)
+                                try DatabaseManager.shared.ignorePocketNotice(notice.id,similar:similar)
                                 NotificationCenter.default.post(name:.pocketInboxChanged,object:nil)
                                 model.triggerRemoteSync(reason:"小荷包通知已忽略")
                                 dismiss()
@@ -775,6 +779,7 @@ struct PocketNoticeSheet:View {
         do {
             var edit = try entry.write(to:account,others:others,members:members)
             edit.noticeID = notice.id
+            edit.similar = similar
             let bills = try model.recordPocket([edit],account:account)
             if entry.rememberPayer { DatabaseManager.shared.rememberReceiptPayer(entry.memberID,label:notice.member) }
             NotificationCenter.default.post(name:.pocketInboxChanged,object:nil)
@@ -945,6 +950,93 @@ private func verifyPocketBatch(_ db:DatabaseManager,account:Account,time:Int64) 
     _ = try db.applyFamilySyncPacket(second.makeSanitizedFamilySyncPacket())
     let final = try db.currentReceipt([rows[0],independentBills[0]])
     precondition(final.filter(\.includedInReceipt).count == 2 && final[1].merchant == modified.merchant)
+    try verifyHouseholdReview(account:account,time:time)
+}
+
+@MainActor
+private func verifyHouseholdReview(account:Account,time:Int64) throws {
+    func makeStore() throws -> DatabaseManager {
+        let db = try DatabaseManager(testFile:FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString + ".sqlite"))
+        try db.saveAccount(account)
+        return db
+    }
+    let left = try makeStore(), right = try makeStore()
+    func push(_ offset:Int64) -> PocketNotice {
+        PocketNotice(id:UUID().uuidString,pocket:account.name,member:"甲",cents:1800,incoming:false,received:time-100+offset)
+    }
+    let first = push(0), next = push(90)
+    precondition(PocketGroup.make([push(91),next,first]).count == 2)
+    try left.enqueuePocketNotice(first)
+    try right.enqueuePocketNotice(next)
+    let stale = try right.makeSanitizedFamilySyncPacket()
+    _ = try left.applyFamilySyncPacket(stale)
+    let groups = PocketGroup.make(try left.pendingPocketNotices())
+    precondition(groups.count == 1 && groups[0].all == [first,next])
+    var write = try PocketBatchPurpose(category:"transport").write(first,account:account,others:[],
+        payer:"payer",members:["payer":"甲"])
+    write.similar = groups[0].others
+    let posted = try left.insertPocket([write],account:account)
+    precondition(posted.count == 1 && posted[0].pocketCheckerID != nil)
+    _ = try right.applyFamilySyncPacket(left.makeSanitizedFamilySyncPacket())
+    _ = try right.applyFamilySyncPacket(stale)
+    let pending = try right.pendingPocketCount()
+    let shared = try right.fetchTransactions(scope:.family)
+    precondition(pending == 0 && shared.map(\.id) == posted.map(\.id))
+
+    let db = try makeStore()
+    func bill(_ fingerprint:String, _ when:Int64) -> TransactionRecord {
+        TransactionRecord(id:UUID().uuidString,ledgerId:DatabaseManager.familyLedgerID,accountId:account.id,
+            targetAccountId:nil,type:.expense,amountCents:1800,categoryId:"transport",merchant:"测试出行",
+            note:"",occurredAt:when,paidByMemberId:"payer",paidByName:"甲",paymentLabel:account.name,
+            fingerprint:fingerprint,isDeleted:false,updatedAt:time)
+    }
+    let midnight:Int64 = 1735660800 // 2025-01-01 00:00 at UTC+8
+    let key = PaymentOrder.key("2024123111111111111100",type:.expense)
+    let receipt = try db.insertScreenshot(bill(key,midnight-10)).record
+    let replay = try db.insertScreenshot(bill(key,midnight+200))
+    precondition(replay.isDuplicate && replay.record.id == receipt.id)
+    var bank = bill("sms-local:localOnly",midnight+20)
+    bank.merchant = "银行快捷支付"
+    let deferred = try db.insertAutomated(bank).record
+    let originals = try db.reviewOriginals(db.fetchPendingReviewTransactions())
+    precondition(deferred.duplicateOf == receipt.id && originals[deferred.id] == receipt)
+    let total = try db.fetchAccountBalanceSummaries().first { $0.id == account.id }?.currentBalanceCents
+    precondition(total == account.initialBalanceCents - 1800)
+    let packet = try db.makeSanitizedFamilySyncPacket()
+    precondition(packet.familyTransactions.first(where:{ $0.id == deferred.id })?.fingerprint == "sms-event:" + deferred.id)
+    _ = try db.softDeleteTransaction(id:deferred.id,keeping:receipt,expected:deferred)
+    let distinct = try db.insertScreenshot(bill(PaymentOrder.key("2024123111111111111101",type:.expense),midnight-5)).record
+    precondition(distinct.includedInReceipt)
+    var absent = bill("capture:absent",midnight+3600)
+    absent.accountId = "missing"
+    let held = try db.insertScreenshot(absent).record
+    let before = try db.fetchTransactions(scope:.family)
+    precondition(held.requiresAccount && held.needsReview && before.count == 2)
+    do {
+        _ = try db.confirmTransactionReview(id:held.id,source:"missing",expected:held)
+        preconditionFailure("Invalid account released a bill")
+    } catch is LedgerError {}
+    _ = try db.confirmTransactionReview(id:held.id,source:account.id,expected:held)
+    let after = try db.fetchTransactions(scope:.family)
+    precondition(after.count == 3 && after.allSatisfy(\.includedInReceipt))
+    var legacy = bill("order:sms_4213_1800_6557",midnight+7200)
+    legacy.accountId = "private"
+    legacy.paymentLabel = "卡 4213"
+    let wire = DatabaseManager.outbound(legacy,shared:[account.id])
+    precondition(wire.fingerprint == "sms-event:" + legacy.id && wire.accountId == nil && wire.paymentLabel == "个人支付")
+    try db.upsertRemoteRecord(legacy)
+    let cleaned = try db.transaction(id:legacy.id)
+    precondition(cleaned?.fingerprint == wire.fingerprint)
+    let csv = """
+    交易时间,交易分类,交易对方,商品说明,收/支,金额(元),收/付款方式,交易状态
+    2025-02-02 10:00:00,购物,甲店,测试,支出,100.00,小荷包,已部分退款
+    2025-02-02 13:00:00,退款,甲店,退款,收入,18.00,小荷包,退款成功
+    2025-02-02 14:00:00,退款,甲店,退款,收入,18.00,小荷包,退款处理中
+    """
+    let bills = BillCSVImporter.parseRows(from:csv).rows
+    precondition(bills.map(\.type) == [.expense,.refund] && bills[0].amountCents - bills[1].amountCents == 8200)
+    print("AUTOMATION_HOUSEHOLD_CHECKS_PASSED")
 }
 #endif
 

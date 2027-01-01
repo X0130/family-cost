@@ -188,7 +188,7 @@ struct ParserSelfVerify {
               r21.merchant == "支付宝 · **瑜",
               r21.channel == .alipay,
               r21.suggestedNote == "通过支付宝付款",
-              r21.externalEventId == "order:sms_9571_1_6566" else {
+              r21.externalEventId?.hasPrefix("sms-local:") == true else {
             fputs("FAIL: Real CMB Alipay **瑜 SMS parse\n", stderr); exit(1)
         }
 
@@ -199,7 +199,7 @@ struct ParserSelfVerify {
               r22.paymentMethod == "招商银行(9571)",
               r22.merchant == "支付宝转账 · **瑜",
               r22.type == .expense,
-              r22.externalEventId == "order:sms_9571_1_6567" else {
+              r22.externalEventId?.hasPrefix("sms-local:") == true, r21.externalEventId != r22.externalEventId else {
             fputs("FAIL: Real CMB Alipay transfer SMS parse\n", stderr); exit(1)
         }
 
@@ -358,6 +358,25 @@ struct ParserSelfVerify {
             precondition(shortcut(raw) == nil)
         }
         precondition(ScreenshotPolicy.shortcutLines(Data(repeating:65,count:32769)).isEmpty)
+        for state in ["退款失败","退款申请处理中","退款已受理","退款预计明天到账","退款未到账","退款成功，预计到账"] {
+            precondition(BankTextParser.parse(content:"【银行】" + state + "，金额18.00元，余额88.00元") == nil)
+            precondition(shortcut("账单详情\n" + state + "\n￥18.00") == nil)
+        }
+        let credited = BankTextParser.parse(content:"【银行】尾号1234退款已到账18.00元，余额88.00元")
+        precondition(credited?.type == .refund && credited?.amountCents == 1800)
+        precondition(shortcut("账单详情\n退款已到账\n￥18.00")?.type == .refund)
+        let partialRefund = BankTextParser.parse(content:"原消费100元，退款已到账18元，余额200元")
+        precondition(partialRefund?.type == .refund && partialRefund?.amountCents == 1800)
+        precondition(BankTextParser.needsRefundReview("退款已到账18元，退款已到账12元"))
+        precondition(BankTextParser.parse(content:"原消费100元，退款已到账，余额100元") == nil)
+        let prior = shortcut("支付成功\n测试门店\n￥18.00\n付款时间\n2024-12-31 23:59:52\n创建时间2024-12-30 14:01:52")
+        precondition(prior?.created == ISO8601DateFormatter().date(from:"2024-12-31T15:59:52Z"))
+        let splitTime = shortcut("支付成功\n门店\n￥18.00\n交易时间：2024年12月31日\n23:59")
+        precondition(splitTime?.created == ISO8601DateFormatter().date(from:"2024-12-31T15:59:00Z"))
+        for invalid in ["2024-02-30 12:00","2099-01-01 12:00","2024-11-11","2024-11-11 18:30\n付款时间2024-11-12 18:30"] {
+            precondition(shortcut("支付成功\n门店\n￥18.00\n付款时间" + invalid) == nil)
+        }
+        print("PAYMENT_DATE_AND_REFUND_CHECKS_PASSED")
         print("SHORTCUT_TEXT_CHECKS_PASSED")
         print("FAMILY_ORDER_CHECKS_PASSED")
         print("SCREENSHOT_RECEIPT_CHECKS_PASSED")
@@ -391,6 +410,14 @@ struct ParserSelfVerify {
         let csv = PocketStatement.csv(exampleCSV)!
         precondition(csv.rows.count == 3 && csv.rows[0].merchant == "甲,乙" && csv.ignored == 2)
         precondition(csv.rows[1].type == .transfer && csv.rows[1].incoming && csv.rows[2].type == .refund)
+        let partialCSV = """
+        交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额（元）,收/付款方式,交易状态,交易订单号,商家订单号,备注
+        2025-02-02 10:00:00,购物,甲店,abc,文具,支出,100.00,小荷包,已部分退款,111222333450,,
+        2025-02-02 13:00:00,退款,甲店,abc,退款,收入,18.00,小荷包,退款成功,111222333451,,
+        2025-02-02 14:00:00,退款,甲店,abc,退款,收入,18.00,小荷包,退款处理中,111222333452,,
+        """
+        let partial = PocketStatement.csv(partialCSV)
+        precondition(partial?.rows.map(\.type) == [.expense,.refund] && partial?.rows.map(\.cents) == [10000,1800])
         let knownOrder = csv.rows[0].order
         precondition(knownOrder.hasPrefix("order:") && !knownOrder.contains("111222333444"))
         var lookup = PocketIndex()

@@ -97,10 +97,8 @@ enum BillCSVImporter {
             let cols = splitCSVLine(rawLine).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             guard cols.count > max(timeCol, amountCol) else { continue }
 
-            if let sCol = statusCol, sCol < cols.count {
-                let status = cols[sCol]
-                if status.contains("关闭") || status.contains("失败") { continue }
-            }
+            let status = statusCol.flatMap { $0 < cols.count ? cols[$0] : nil } ?? ""
+            if ["关闭","失败","处理中","待支付","已取消","退款中"].contains(where:{ status.contains($0) }) { continue }
 
             let timeStr = cols[timeCol]
             let parsedDate = formatter.date(from: timeStr) ?? altFormatter.date(from: timeStr)
@@ -123,7 +121,13 @@ enum BillCSVImporter {
 
             let txType: TransactionType
             let kind = kindCol.flatMap { $0 < cols.count ? cols[$0] : nil } ?? ""
-            if kind.contains("退款") || goods.contains("退款") || dir.contains("退款") {
+            let refund = kind.contains("退款") || goods.contains("退款") || dir.contains("退款") || status.contains("退款")
+            // A partial-refund status annotates the debit. Only the separate credit reverses spending.
+            if dir == "支出" && !kind.hasPrefix("退款") && (status.contains("退款") || goods.contains("部分退款")) {
+                txType = .expense
+            } else if refund {
+                guard !dir.contains("支出"), !BankTextParser.refundPendingOrFailed(status + kind + goods),
+                      ["退款成功","已退款","退款已到账","退款已入账","交易成功","已完成","已收款"].contains(status) else { continue }
                 txType = .refund
             } else if goods.contains("信用卡还款") || kind.contains("还款") || kind.contains("提现") {
                 txType = .transfer

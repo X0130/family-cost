@@ -6,7 +6,7 @@ import Vision
 
 struct RecordScreenshotIntent: AppIntent {
     static var title: LocalizedStringResource = "截屏自动记账"
-    static var description = IntentDescription("识别单笔支付截图，默认记入家庭账本的日常消费账户。仅本机模式使用个人账本。")
+    static var description = IntentDescription("识别单笔支付截图，默认记入家庭账本的日常消费账户。关闭家庭自动记账后使用个人账本。")
     static var openAppWhenRun: Bool = false
     static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
 
@@ -88,12 +88,17 @@ struct RecordBankSMSIntent: AppIntent {
             return .result(value: "已阻断：验证码/敏感信息不入账不留痕")
         }
         guard let parsed = BankTextParser.parse(content: content, sender: sender) else {
-            SMSDebugLogStore.append(raw: content, outcome: "已忽略（非有效扣款或营销/失败提醒）")
+            if BankTextParser.needsRefundReview(content) {
+                throw LedgerError("未入账。退款金额不明确，请核对到账明细后在「记一笔」→「退款」中补记。")
+            }
+            if content.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                reportAutomation("银行短信缺少正文",failed:true)
+                throw LedgerError("请在「我的」→「自动记账」→「短信」检查短信正文的绑定。")
+            }
             return .result(value: "已忽略：非动账短信")
         }
         let summary = try await automatedResult(parsed, source:"银行短信")
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "fc_last_sms")
-        SMSDebugLogStore.append(raw: content, outcome: summary)
         return .result(value: summary)
     }
 }
@@ -112,12 +117,12 @@ struct CollectPocketNoticeIntent: AppIntent {
         let defaults = UserDefaults.standard
         defaults.set(Date().timeIntervalSince1970,forKey:"fc_last_pocket_notice")
         guard !defaults.bool(forKey:"fc15_localOnly") else {
-            reportAutomation("仅本机模式，未接收家庭小荷包通知")
-            return .result(value:"仅本机模式，未接收家庭小荷包通知")
+            reportAutomation("小荷包通知已暂停",failed:true)
+            throw LedgerError("请到「我的」→「记账与外观」打开「家庭自动记账」。")
         }
         guard let notice = PocketNotice.parse(title:noticeTitle,body:noticeBody) else {
-            reportAutomation("小荷包通知未匹配，请检查标题和正文")
-            return .result(value:"未匹配小荷包转入或转出通知，请检查标题和正文")
+            reportAutomation("小荷包通知未匹配",failed:true)
+            throw LedgerError("请在「我的」→「自动记账」→「支付宝」核对通知标题和正文的绑定。")
         }
         do {
             try DatabaseManager.shared.enqueuePocketNotice(notice)
@@ -164,7 +169,6 @@ struct RecordApplePayIntent: AppIntent {
         )
         let summary = try await automatedResult(parsed, source:"Apple Pay")
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "fc_last_pay")
-        SMSDebugLogStore.append(raw: "Apple Pay \(merchant) \(cardName) ¥\(amount)", outcome: summary)
         return .result(value: summary)
     }
 }
@@ -183,14 +187,14 @@ private func automatedResult(_ parsed:ParsedBill, source:String) async throws ->
         return result
     } catch {
         reportAutomation(source + "处理失败", failed:true)
-        throw error
+        throw LedgerError("未能入账，请先查看「账单」→「待核对」。若没有该笔，请在「我的」→「自动记账」→「短信」核对指令配置。")
     }
 }
 
 private func persistSilently(parsed: ParsedBill) async throws -> String {
-    let resolved = try BillResolver.resolve(parsed)
-    let (saved, isDuplicate) = try DatabaseManager.shared.insertTransaction(resolved.record)
-    if !isDuplicate {
+    let resolved = try BillResolver.resolve(parsed,automatic:true)
+    let (saved, isDuplicate) = try DatabaseManager.shared.insertAutomated(resolved.record)
+    if !isDuplicate && !saved.needsReview {
         await RemoteAIClassifier.shared.refineTransactionIfNeeded(saved, channel: parsed.channel.rawValue)
     }
     if !isDuplicate && saved.ledgerId == DatabaseManager.familyLedgerID {
@@ -202,6 +206,7 @@ private func persistSilently(parsed: ParsedBill) async throws -> String {
         NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
     }
     if saved.duplicateOf != nil { return "疑似重复，等待核对" }
+    if saved.requiresAccount { return "请到「账单」→「待核对」选择账户，暂未计入收支" }
     if saved.unresolvedTransfer { return "已存入待核对转账（缺少目标账户）" }
     if isDuplicate {
         return "已去重：\(saved.merchant) \(MoneyFormat.display(saved.amountCents, hidden: MoneyFormat.isHidden))"
@@ -224,6 +229,7 @@ private func recordShortcutScreenshot(parsed:ParsedBill) async throws -> String 
                 throw LedgerError("此订单已记，付款人或类型不同。请在家庭账本的「记一笔」→ 相机 →「截图识别」核对。")
             }
         }
+        reportAutomation("支付截图 · 跳过重复")
         return "已记过这笔，未重复入账"
     }
     let resolved = try BillResolver.resolve(parsed,screenshot:true)

@@ -30,6 +30,7 @@ struct ParsedBill {
     var priorTransfer = ""
     var payerLabel = ""
     var created: Date?
+    var ambiguousPaymentTime = false
 }
 
 // Only the digest is stored in a transaction. A shared order must have the same
@@ -104,6 +105,33 @@ enum PaymentOrder {
         f.isLenient = false
         guard let date = f.date(from:numbers), f.string(from:date) == numbers else { return nil }
         return date
+    }
+
+    // Prefer a labelled payment date. Never borrow a status-bar clock, order
+    // creation time or the date of a promotion. A refund needs its own timestamp.
+    static func applyPaymentTime(_ rows:[String], to bill:inout ParsedBill, now:Date = Date()) {
+        let labels = bill.type == .refund ? ["退款成功时间","退款到账时间","退款时间","到账时间"] :
+            ["支付成功时间","付款时间","支付时间","交易成功时间","交易时间","收款时间","到账时间"]
+        let f = DateFormatter()
+        f.locale = Locale(identifier:"en_US_POSIX")
+        f.timeZone = TimeZone(identifier:"Asia/Shanghai")
+        f.isLenient = false
+        for label in labels where rows.contains(where:{ $0.hasPrefix(label) }) {
+            bill.ambiguousPaymentTime = true
+            guard var value = field(label,rows:rows),
+                  let i = rows.firstIndex(where:{ $0.hasPrefix(label) }) else { return }
+            if !value.contains(":") {
+                let j = rows[i].contains(value) ? i+1 : i+2
+                if j < rows.count { value += rows[j] }
+            }
+            guard value.range(of:#"^20\d{2}[-/.年]\d{2}[-/.月]\d{2}日?\d{2}:\d{2}(:\d{2})?$"#,options:.regularExpression) != nil else { return }
+            let digits = value.filter(\.isNumber)
+            f.dateFormat = digits.count == 12 ? "yyyyMMddHHmm" : "yyyyMMddHHmmss"
+            guard let date = f.date(from:digits), f.string(from:date) == digits, date <= now else { return }
+            bill.created = date
+            bill.ambiguousPaymentTime = false
+            return
+        }
     }
 
     static func isMemberDetail(_ rows:[String]) -> Bool {
@@ -197,7 +225,7 @@ enum ScreenshotPolicy {
         let blocked = ["交易失败","交易取消","支付取消","付款取消","尚未支付","已关闭","未支付","等待付款","未付款","待扣费","支付待确认","待确认付款","待收款",
                        "等待支付","去付款","立即付款","立即支付","待扣款","付款中","支付中","退款失败","还款成功","提现成功","转账","提现到"]
         guard !blocked.contains(where:{ text.contains($0) }), !CaptureParser.needsReview(lines),
-              var bill = PaymentLayoutParser.parse(lines), bill.type != .transfer else { return nil }
+              var bill = PaymentLayoutParser.parse(lines), !bill.ambiguousPaymentTime, bill.type != .transfer else { return nil }
         // Never fall back to a list price when the actual payment contains
         // unparsed discount text or disagrees with the selected amount.
         for (index,row) in rows.enumerated() where row.contains("实付") || row.contains("实际支付") {
@@ -210,7 +238,10 @@ enum ScreenshotPolicy {
         }
         let prices = rows.filter { CaptureParser.find(#"^[+\-−]?[¥￥]?\d+(?:,\d{3})*\.\d{2}元?$"#,in:$0) != nil }
         if prices.count > 1 && !text.contains("实付") && bill.channel != .paperReceipt { return nil }
-        if bill.type == .refund && !["已退款","退款成功","已退回","退款到账","退款完成"].contains(where:{ text.contains($0) }) { return nil }
+        if bill.type == .refund {
+            guard !BankTextParser.isFailedOrPromo(text),
+                  ["已退款","退款成功","已退回","退款到账","退款已到账","退款入账","退款已入账"].contains(where:{text.contains($0)}) else { return nil }
+        }
         if bill.channel != .paperReceipt && bill.channel != .takeawayOrder &&
             !["支付成功","付款成功","交易成功","收款成功","已完成","已支付","已付款","已收款","已存入","实付","实际支付","退款","已退回"].contains(where:{ text.contains($0) }) {
             let method = ["付款方式","支付方式","扣款方式"].contains(where:{ text.contains($0) })
@@ -230,7 +261,7 @@ enum ScreenshotPolicy {
 
 enum PaymentLayoutParser {
     private static let standardAnchors = [
-        "支付成功", "付款成功", "付款方式", "支付方式", "扣款方式",
+        "支付成功", "付款成功", "付款方式", "支付方式", "扣款方式", "退款成功", "退款已到账", "退款已入账",
         "账单详情", "交易单号", "商户单号", "收款方", "订单金额", "实付金额"
     ]
 
@@ -272,14 +303,19 @@ enum PaymentLayoutParser {
             let rows = CaptureParser.rows(lines)
             if PaymentOrder.isMemberDetail(rows) { return PaymentOrder.memberExpense(rows) }
             guard var bill = parseStandardPayment(lines:lines,joined:joined) else { return nil }
+            if bill.type == .refund && BankTextParser.isFailedOrPromo(joined) { return nil }
             if bill.type == .expense, bill.channel == .alipay ||
                 (joined.contains("账单详情") && joined.contains("交易成功") && !joined.contains("微信")) {
                 bill.orderKey = PaymentOrder.alipayKey(rows)
                 bill.priorTransfer = PaymentOrder.alipayKey(rows,priorTransfer:true)
             }
+            PaymentOrder.applyPaymentTime(rows,to:&bill)
             return bill
         }
-        return parseFallbackReceiptOrOrder(lines: lines, joined: joined)
+        guard var bill = parseFallbackReceiptOrOrder(lines:lines,joined:joined) else { return nil }
+        if bill.type == .refund && BankTextParser.isFailedOrPromo(joined) { return nil }
+        PaymentOrder.applyPaymentTime(CaptureParser.rows(lines),to:&bill)
+        return bill
     }
 
     // MARK: - Tier 1: Standard WeChat / Alipay Screens
@@ -680,6 +716,7 @@ enum CaptureParser {
             let name = raw.trimmingCharacters(in:CharacterSet(charactersIn:".…•>"))
             guard !name.isEmpty, !["支付消息","查看详","红包","付款方式","支付方式","奖励","服务消息"].contains(where:{name.contains($0)}) else { continue }
             let block = items[i..<end]
+            if label == "退款成功" && BankTextParser.isFailedOrPromo(block.joined()) { continue }
             let pattern = "^[-+]?¥?" + decimal + "元?$"
             var amount: Int?
             var priceArea = ""
@@ -703,6 +740,7 @@ enum CaptureParser {
                 bill.orderKey = PaymentOrder.alipayKey(items)
                 bill.priorTransfer = PaymentOrder.alipayKey(items,priorTransfer:true)
             }
+            if anchors.count == 1 { PaymentOrder.applyPaymentTime(items,to:&bill) }
             results.append(Payment(bill:bill,clock:stamp))
         }
         return results.isEmpty ? .unreadable : .payments(results,skipped:anchors.count-results.count)
