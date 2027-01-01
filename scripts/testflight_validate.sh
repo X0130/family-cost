@@ -10,6 +10,8 @@ python3 scripts/testflight_checks.py
   cd FamilyCost
   swiftc -D POCKET_TESTS -parse-as-library Sources/Parser/{PaymentLayoutParser,BankTextParser,PocketStatement}.swift Tests/ParserSelfVerify.swift -o "$RUNNER_TEMP/payment"
   "$RUNNER_TEMP/payment"
+  swiftc -target "$(uname -m)-apple-macosx14.0" -parse-as-library Sources/Models/PocketReminder.swift Tests/PocketReminderChecks.swift -o "$RUNNER_TEMP/reminder"
+  "$RUNNER_TEMP/reminder"
   swiftc -parse-as-library Sources/Models/MoneyFormat.swift Sources/Parser/SpokenEntry.swift Tests/EntrySelfVerify.swift -o "$RUNNER_TEMP/entry"
   "$RUNNER_TEMP/entry"
   swiftc -parse-as-library Sources/Models/{MoneyFormat,Portfolio,MarketFeed}.swift Sources/Parser/{HoldingScan,HoldingVision}.swift Tests/{PortfolioSelfVerify,HoldingImportChecks}.swift -o "$RUNNER_TEMP/portfolio"

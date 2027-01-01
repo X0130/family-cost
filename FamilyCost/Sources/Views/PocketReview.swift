@@ -2,7 +2,7 @@ import SwiftUI
 import PhotosUI
 import Vision
 import UniformTypeIdentifiers
-import UserNotifications
+import UIKit
 
 private struct PocketDraft: Identifiable {
     let id = UUID().uuidString
@@ -113,9 +113,6 @@ struct PocketReview: View {
     @State private var discard = false
     @State private var reviewSaved = false
     @State private var useAI = false
-    @State private var reminding = false
-    @State private var pendingReminder = false
-    private let reminderID = "familycost.pocket.review"
     init(accountID:String? = nil) { _chosen = State(initialValue:accountID ?? "") }
 
     private var accounts: [Account] { model.sharedAccounts.map(\.account).filter { $0.isAlipayPocket } }
@@ -135,7 +132,7 @@ struct PocketReview: View {
                 .navigationTitle("小荷包智能对账").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement:.cancellationAction) {
-                        Button(saved.isEmpty ? "取消" : "完成") {
+                        Button(drafts.isEmpty ? "完成" : "取消") {
                             if drafts.isEmpty { dismiss() } else { discard = true }
                         }.disabled(busy)
                         .confirmationDialog("放弃这次对账？",isPresented:$discard,titleVisibility:.visible) {
@@ -159,11 +156,6 @@ struct PocketReview: View {
                 } message: { Text(issue ?? "") }
         }
         .interactiveDismissDisabled(busy || !drafts.isEmpty)
-        .task {
-            let center = UNUserNotificationCenter.current()
-            let requests = await center.pendingNotificationRequests()
-            reminding = requests.contains { $0.identifier == reminderID }
-        }
     }
 
     @ViewBuilder private var content: some View {
@@ -212,8 +204,7 @@ struct PocketReview: View {
             if busy { ProgressView("正在处理…") }
             if !notice.isEmpty { Text(notice).font(.footnote).foregroundStyle(.secondary) }
             if drafts.isEmpty {
-                Toggle("每天 22:00 提醒对账",isOn:Binding(get:{reminding},set:{ setReminder($0) }))
-                    .disabled(pendingReminder)
+                PocketReminderSection()
             } else if account != nil {
                 results
             }
@@ -544,30 +535,41 @@ struct PocketReview: View {
             notice = count > 0 ? "已为 \(count) 笔建议分类，可点开修改。" : "未获得新分类，已保留本机结果。"
         }
     }
+}
 
-    private func setReminder(_ on:Bool) {
-        let center = UNUserNotificationCenter.current()
-        if !on {
-            center.removePendingNotificationRequests(withIdentifiers:[reminderID])
-            reminding = false
-            return
+private struct PocketReminderSection: View {
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.openURL) private var openURL
+    @ObservedObject private var reminder = PocketReminder.shared
+
+    var body: some View {
+        Section {
+            Toggle("每日对账提醒",isOn:Binding(
+                get:{ reminder.enabled },
+                set:{ reminder.change(enabled:$0,time:reminder.time) }
+            ))
+            .disabled(!reminder.ready || (reminder.denied && !reminder.enabled))
+            if reminder.enabled {
+                DatePicker("提醒时间",selection:Binding(
+                    get:{ reminder.time.pickerDate },
+                    set:{ reminder.change(enabled:true,time:PocketReminderTime(pickerDate:$0)) }
+                ),displayedComponents:.hourAndMinute)
+                .datePickerStyle(.compact)
+                .environment(\.timeZone,PocketReminderTime.pickerZone)
+                .disabled(reminder.denied)
+            }
+            if reminder.denied, let settings = URL(string:UIApplication.openNotificationSettingsURLString) {
+                Button("前往通知设置") { openURL(settings) }
+            }
+        } footer: {
+            if reminder.denied {
+                Text("系统通知已关闭，提醒无法送达。")
+            } else if let issue = reminder.issue {
+                Text(issue).accessibilityAddTraits(.updatesFrequently)
+            }
         }
-        pendingReminder = true
-        Task {
-            defer { pendingReminder = false }
-            do {
-                guard try await center.requestAuthorization(options:[.alert,.sound]) else {
-                    issue = "请在系统设置中允许 FamilyCost 发送通知。"
-                    return
-                }
-                let content = UNMutableNotificationContent()
-                content.title = "小荷包对账"
-                content.body = "用截图或账单核对今天的记录。"
-                content.sound = .default
-                let trigger = UNCalendarNotificationTrigger(dateMatching:DateComponents(hour:22,minute:0),repeats:true)
-                try await center.add(UNNotificationRequest(identifier:reminderID,content:content,trigger:trigger))
-                reminding = true
-            } catch { issue = "提醒未能开启，请检查通知权限。" }
+        .task(id:phase) {
+            if phase == .active { await reminder.refresh() }
         }
     }
 }
