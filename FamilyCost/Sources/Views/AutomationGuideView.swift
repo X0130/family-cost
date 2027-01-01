@@ -93,6 +93,7 @@ struct AutomationGuideView: View {
     @AppStorage("fc_last_sms") private var lastSMS = 0.0
     @AppStorage("fc_last_pay") private var lastPay = 0.0
     @AppStorage("fc_last_capture") private var lastCapture = 0.0
+    @AppStorage("fc_last_pocket_notice") private var lastPocket = 0.0
     @AppStorage("shortcut_icloud_link") private var savedShortcutURL: String = "https://www.icloud.com/shortcuts/a3aedddf07dd46398c426a7e22ebbb09"
     @AppStorage("shortcut_sms_icloud_link") private var savedSMSShortcutURL: String = "https://www.icloud.com/shortcuts/3f7d0ea6150b4964b0e98fcd76bb50c4"
 
@@ -237,7 +238,7 @@ struct AutomationGuideView: View {
     }
 
     private var automation: some View {
-        let latest = max(lastSMS,lastPay,lastCapture)
+        let latest = max(lastSMS,lastPay,lastCapture,lastPocket)
         return List {
             Section("最近处理") {
                 if lastFailure {
@@ -245,7 +246,8 @@ struct AutomationGuideView: View {
                         Label(lastResult + "，查看诊断", systemImage:"exclamationmark.circle")
                     }
                 } else if latest > 0 {
-                    let source = latest == lastPay ? "Apple Pay" : latest == lastSMS ? "银行短信" : "支付截图"
+                    let source = latest == lastPocket ? "小荷包通知" :
+                        latest == lastPay ? "Apple Pay" : latest == lastSMS ? "银行短信" : "支付截图"
                     activity(lastResult.isEmpty ? source + " · 已处理" : lastResult, latest)
                 } else {
                     Text("暂无处理记录").foregroundStyle(.secondary)
@@ -583,8 +585,9 @@ private struct OneTapShortcutSetupSheet: View {
             List {
                 if diagnosticsOnly {
                     Section("上次处理时间") {
-                        ForEach(["银行短信","Apple Pay","支付截图"],id: \.self) { name in
-                            let key = name == "银行短信" ? "fc_last_sms" : name == "Apple Pay" ? "fc_last_pay" : "fc_last_capture"
+                        ForEach(["小荷包通知","银行短信","Apple Pay","支付截图"],id: \.self) { name in
+                            let key = name == "小荷包通知" ? "fc_last_pocket_notice" :
+                                name == "银行短信" ? "fc_last_sms" : name == "Apple Pay" ? "fc_last_pay" : "fc_last_capture"
                             let date = UserDefaults.standard.double(forKey:key)
                             LabeledContent(name, value: date > 0 ? Date(timeIntervalSince1970:date).formatted(date:.abbreviated,time:.shortened) : "暂无记录")
                         }
@@ -637,6 +640,13 @@ private struct OneTapShortcutSetupSheet: View {
                         Text("单笔截屏默认记入家庭账本，消费优先使用「日常消费」。仅本机模式记入个人账本。").font(.subheadline)
                         Text("打开系统「设置」中的「辅助功能」，进入「触控」和「轻点背面」。为「轻点两下」选择已添加的截屏快捷指令。")
                             .font(.subheadline)
+                    }
+                    DisclosureGroup("支付宝小荷包通知") {
+                        Group {
+                            Text("在支持通知触发的快捷指令中，选择收到「支付宝」通知，筛选标题包含「资金变动」。如有运行选项，选「立即运行」。")
+                            Text("添加 FamilyCost 的「小荷包通知待核对」。把「通知标题」和「通知正文」分别绑定到这条通知的「标题」和「正文」，无需添加“如果”。")
+                            Text("转入、转出通知会留在本机。前往「账户」里的「小荷包通知待核对」确认后才入账。")
+                        }.font(.subheadline)
                     }
                     DisclosureGroup("银行短信或邮件") {
                         Text("在「快捷指令」中新建「信息」或「电子邮件」自动化。选择实际发件号码或邮箱，并选「立即运行」。").font(.subheadline)

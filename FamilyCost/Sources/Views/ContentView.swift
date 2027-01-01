@@ -167,6 +167,9 @@ struct ContentView: View {
             case "accounts": selectedTab = .accounts
             case "stats": selectedTab = .stats
             case "entry": router.open("expense")
+            case "pocket-notice-check":
+                do { try await verifyPocketNoticeOnSimulator() }
+                catch { preconditionFailure("Pocket notice fixture failed") }
             case "plan-check":
                 // Disposable simulator fixtures only. Run even with the other ledger selected.
                 viewModel.reload()

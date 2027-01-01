@@ -25,6 +25,11 @@ struct PocketWrite {
     let bill: TransactionRecord
     let approved: PocketMatch
     var priorTransfer = ""
+    var noticeID: String? = nil
+}
+
+extension PocketNotice: FetchableRecord, PersistableRecord {
+    static let databaseTableName = "pocket_notices"
 }
 
 extension TransactionRecord {
@@ -380,6 +385,15 @@ final class DatabaseManager {
                 ALTER TABLE recurring_items ADD COLUMN transfer_to_id TEXT;
                 ALTER TABLE local_plans ADD COLUMN transfer_from_id TEXT;
                 ALTER TABLE local_plans ADD COLUMN transfer_to_id TEXT;
+                """)
+        }
+        migrator.registerMigration("v9_pocket_notice_inbox") { db in
+            try db.execute(sql:"""
+                CREATE TABLE pocket_notices(
+                    id TEXT PRIMARY KEY NOT NULL, pocket TEXT NOT NULL, member TEXT NOT NULL,
+                    cents INTEGER NOT NULL CHECK(cents > 0), incoming INTEGER NOT NULL,
+                    received INTEGER NOT NULL
+                );
                 """)
         }
         return migrator
@@ -837,6 +851,25 @@ final class DatabaseManager {
 
     // Recheck inside the same writer transaction as the entire batch. A family sync
     // while the review sheet is open must not silently change the approved result.
+    // Local drafts stay out of ledger totals, family sync and exported bills.
+    func enqueuePocketNotice(_ notice:PocketNotice) throws {
+        try dbPool.write { db in try notice.insert(db) }
+    }
+
+    func pendingPocketNotices() throws -> [PocketNotice] {
+        try dbPool.read { db in
+            try PocketNotice.fetchAll(db,sql:"SELECT * FROM pocket_notices ORDER BY received DESC,rowid DESC")
+        }
+    }
+
+    func ignorePocketNotice(_ id:String) throws {
+        try dbPool.write { db in _ = try PocketNotice.deleteOne(db,key:id) }
+    }
+
+    func pendingPocketCount() throws -> Int {
+        try dbPool.read { db in try PocketNotice.fetchCount(db) }
+    }
+
     func pocketHistory() throws -> [TransactionRecord] {
         try dbPool.read { db in
             try TransactionRecord.fetchAll(db,sql:"""
@@ -863,6 +896,12 @@ final class DatabaseManager {
             for row in rows { index.add(row.pocketKey(account.id)) }
             var saved = [TransactionRecord]()
             for edit in edits {
+                // Claim atomically with the bill. Any validation error also restores the draft.
+                if let id = edit.noticeID {
+                    guard try PocketNotice.deleteOne(db,key:id) else {
+                        throw LedgerError("这条通知已经处理，请刷新待核对列表。")
+                    }
+                }
                 var tx = edit.bill
                 guard tx.ledgerId == Self.familyLedgerID, !tx.isDeleted, tx.duplicateOf == nil,
                       !tx.paidByMemberId.isEmpty, !tx.merchant.isEmpty, tx.occurredAt <= Int64(Date().timeIntervalSince1970),

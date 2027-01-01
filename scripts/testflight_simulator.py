@@ -113,6 +113,22 @@ def verify_plans(phone, db):
     print("PLAN_POSTING_PASSED: account balances, ledger isolation and repeat launches")
 
 
+def verify_notices(phone, db):
+    pid = int(sim("launch", phone, BUNDLE, "-FCPreview", "pocket-notice-check").rsplit(":", 1)[-1])
+    for _ in range(50):
+        time.sleep(0.5)
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+            pending = con.execute("SELECT cents,incoming FROM pocket_notices").fetchall()
+            posted = con.execute("SELECT type,amount_cents FROM transactions WHERE account_id='ci-notice'").fetchall()
+            if pending == [(1, 0)] and posted == [("expense", 1)]:
+                break
+    time.sleep(1)
+    os.kill(pid, 0)
+    require(pending == [(1, 0)] and posted == [("expense", 1)], "Pocket notice action or confirmation failed")
+    sim("terminate", phone, BUNDLE)
+    print("POCKET_NOTICE_PASSED: intent, isolated inbox, rollback, one confirmation, ignore and replay")
+
+
 def verify(phone, build=True):
     sim("boot", phone)
     derived = Path(os.environ["RUNNER_TEMP"]) / "fc-simulator"
@@ -148,6 +164,7 @@ def verify(phone, build=True):
     else:
         sim("terminate", phone, BUNDLE)
     verify_plans(phone, current)
+    verify_notices(phone, current)
 
 
 if __name__ == "__main__":

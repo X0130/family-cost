@@ -99,6 +99,39 @@ struct RecordBankSMSIntent: AppIntent {
     }
 }
 
+/// Receives two Shortcuts variables. No arbitrary notification content goes to sync or AI.
+struct CollectPocketNoticeIntent: AppIntent {
+    static var title: LocalizedStringResource = "小荷包通知待核对"
+    static var description = IntentDescription("从支付宝小荷包资金变动通知提取金额、成员和方向，先留在本机，核对后再记入家庭账本。")
+    static var openAppWhenRun: Bool = false
+    static var authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
+
+    @Parameter(title: "通知标题") var noticeTitle: String
+    @Parameter(title: "通知正文") var noticeBody: String
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        let defaults = UserDefaults.standard
+        defaults.set(Date().timeIntervalSince1970,forKey:"fc_last_pocket_notice")
+        guard !defaults.bool(forKey:"fc15_localOnly") else {
+            reportAutomation("仅本机模式，未接收家庭小荷包通知")
+            return .result(value:"仅本机模式，未接收家庭小荷包通知")
+        }
+        guard let notice = PocketNotice.parse(title:noticeTitle,body:noticeBody) else {
+            reportAutomation("小荷包通知未匹配，请检查标题和正文")
+            return .result(value:"未匹配小荷包转入或转出通知，请检查标题和正文")
+        }
+        do {
+            try DatabaseManager.shared.enqueuePocketNotice(notice)
+            reportAutomation("小荷包通知 · 已放入待核对")
+            await MainActor.run { NotificationCenter.default.post(name:.pocketInboxChanged,object:nil) }
+            return .result(value:"已放入小荷包待核对，尚未入账")
+        } catch {
+            reportAutomation("小荷包通知保存失败",failed:true)
+            throw error
+        }
+    }
+}
+
 /// Zero-touch background intent for iOS Shortcuts "Transaction" (Apple Pay) automation.
 struct RecordApplePayIntent: AppIntent {
     static var title: LocalizedStringResource = "交易自动记账"
