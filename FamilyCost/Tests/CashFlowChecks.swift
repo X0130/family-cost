@@ -96,6 +96,25 @@ enum CashFlowChecks {
         precondition(all.point(at: 401)?.id == .bill("last"))
         precondition(series(.transaction, year).points.count == 7)
         print("Rolling month, per-bill navigation and partial bucket checks passed")
+        let whole = CashFlowWindow(total: 100)
+        let centered = whole.zoom(by: 2, anchor: 0.5, total: 100)
+        precondition(centered.first == 26 && centered.last == 75)
+        precondition(centered.zoom(by: 0.5, anchor: 0.5, total: 100) == whole)
+        precondition(centered.revealing(25, total: 100).first == 25)
+        precondition(centered.revealing(76, total: 100).last == 76)
+        for total in [1, 2, 3, 29, 31, 365, 401] {
+            let original = CashFlowWindow(total: total)
+            let right = original.zoom(by: 1000, anchor: 1, total: total)
+            precondition(right.first == total && right.count == 1)
+            precondition(original.zoom(by: 1000, anchor: 0, total: total).first == 1)
+            precondition(right.zoom(by: 0.001, anchor: 1, total: total) == original)
+            precondition(right.zoom(by: .nan, anchor: 0, total: total) == right)
+            for i in 1...total {
+                let moved = right.revealing(i, total: total)
+                precondition(moved.first == i && moved.last == i)
+            }
+        }
+        print("Cash flow zoom checks passed")
         print("Cash flow series checks passed")
     }
 }

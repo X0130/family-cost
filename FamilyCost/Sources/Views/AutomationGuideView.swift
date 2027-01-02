@@ -485,6 +485,10 @@ struct ShortcutSetup: View {
     @AppStorage("fc15_localOnly") private var localOnly = false
     @AppStorage("fc_automation_error") private var needsRepair = false
     @AppStorage("fc_automation_status") private var status = ""
+    @AppStorage("fc_last_pocket_invocation") private var invokedAt = 0.0
+    @AppStorage("fc_last_pocket_notice") private var receivedAt = 0.0
+    @AppStorage("fc_last_pocket_saved") private var savedAt = 0.0
+    @AppStorage("fc_last_pocket_result") private var pocketResult = ""
     @State private var choice:AccountingShortcut = .pocket
     private var repair:AccountingShortcut {
         if status.hasPrefix("小荷包") { return .pocket }
@@ -508,6 +512,19 @@ struct ShortcutSetup: View {
                         .font(.title2.bold()).foregroundStyle(LedgerPalette.pine)
                         .accessibilityAddTraits(.isHeader)
                     Text(summary).font(.subheadline).foregroundStyle(.secondary).lineSpacing(3)
+                    if choice == .pocket && !blocked {
+                        let stamp = Date(timeIntervalSince1970: max(invokedAt, receivedAt))
+                        Text(max(invokedAt, receivedAt) > 0 ? "本机上次运行小荷包指令 · " + stamp.formatted(.dateTime.month().day().hour().minute().second())
+                             : "本机还没有小荷包指令的运行记录")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        if !pocketResult.isEmpty {
+                            Text(pocketResult).font(.footnote)
+                        }
+                        if savedAt > 0 {
+                            Text("上次加入待核对 · " + Date(timeIntervalSince1970:savedAt).formatted(.dateTime.month().day().hour().minute().second()))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
                     if needsRepair && choice == repair && !blocked {
                         Text(choice == .capture ? "没识别成功？在「记一笔」→ 相机 →「截图识别」中重新选择图片。" :
                             choice == .pocket ? pocketRecovery :

@@ -93,3 +93,29 @@ struct CashFlowSeries {
         return points[Int(bounded) - 1]
     }
 }
+
+// One-based absolute positions, matching Point.position and Chart's x values.
+// Keep the underlying period and its totals unchanged while inspecting a slice.
+struct CashFlowWindow: Equatable {
+    let first: Int
+    let last: Int
+    var count: Int { last - first + 1 }
+
+    init(total: Int, start: Int = 1, length: Int? = nil) {
+        let size = min(max(1, length ?? total), max(0, total))
+        first = min(max(1, start), max(1, total - size + 1))
+        last = first + size - 1
+    }
+
+    func zoom(by factor: Double, anchor: Double, total: Int) -> Self {
+        guard total > 1, count > 0, factor.isFinite, factor > 0, anchor.isFinite else { return self }
+        let size = Int(min(Double(total), max(1, (Double(count) / factor).rounded())))
+        let shift = Int((Double(count - size) * min(1, max(0, anchor))).rounded())
+        return Self(total: total, start: first + shift, length: size)
+    }
+
+    func revealing(_ position: Int, total: Int) -> Self {
+        let start = min(position, max(first, position - count + 1))
+        return Self(total: total, start: start, length: count)
+    }
+}

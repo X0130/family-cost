@@ -43,10 +43,28 @@ extension TransactionRecord {
     }
     fileprivate var reviewPriority: (Int,Int,Int,Int64,String) {
         (separateFrom == nil ? 1 : 0, unresolvedTransfer ? 1 : 0,
-         isBankNotice ? 2 : fingerprint.hasPrefix("wallet:") ? 1 : 0, occurredAt, id)
+         isBankNotice ? 2 : (fingerprint.hasPrefix("wallet:") || isPocketPayment) ? 1 : 0, occurredAt, id)
+    }
+
+    private var isPocketPayment:Bool {
+        type == .expense && PocketSignal(self) != nil
+    }
+
+    // Only an order-backed receipt and a confirmed pocket expense can form
+    // this pair. A nearby payment alone is never proof of a duplicate.
+    fileprivate func matchesPocketReceipt(_ other:TransactionRecord) -> Bool {
+        guard type == .expense, other.type == .expense,
+              (isPocketPayment && other.fingerprint.hasPrefix("order:")) ||
+              (other.isPocketPayment && fingerprint.hasPrefix("order:")),
+              ledgerId == DatabaseManager.familyLedgerID, ledgerId == other.ledgerId,
+              !paidByMemberId.isEmpty, paidByMemberId == other.paidByMemberId,
+              let accountId, !accountId.isEmpty, accountId == other.accountId,
+              amountCents == other.amountCents, occurredAt >= 0, other.occurredAt >= 0 else { return false }
+        return abs(occurredAt - other.occurredAt) <= 90
     }
 
     var captureChannel:String? {
+        if isPocketPayment { return "小荷包通知" }
         if isBankNotice { return "银行通知" }
         if fingerprint.hasPrefix("wallet:") { return "Apple Pay" }
         if fingerprint.hasPrefix("capture:") || fingerprint.hasPrefix("order:") { return "支付凭证" }
@@ -62,6 +80,11 @@ extension TransactionRecord {
             old.fingerprint.hasPrefix("order:") && fingerprint != old.fingerprint { return false }
         let seconds = abs(occurredAt - old.occurredAt)
         let sameMerchant = BillResolver.normalizeMerchantKey(merchant) == BillResolver.normalizeMerchantKey(old.merchant)
+        if isPocketPayment || old.isPocketPayment {
+            if matchesPocketReceipt(old) { return true }
+            // Leave same-source notification matching to PocketSignal.
+            if captureChannel != nil && old.captureChannel != nil { return false }
+        }
         if type != .transfer, let channel = captureChannel, let other = old.captureChannel, channel != other {
             return seconds <= 90 || sameMerchant
         }
@@ -475,6 +498,11 @@ final class DatabaseManager {
             try db.execute(sql:"ALTER TABLE transactions ADD COLUMN pocket_incoming INTEGER")
             try db.execute(sql:"CREATE TABLE expense_alerts(bill TEXT PRIMARY KEY NOT NULL, delivered INTEGER NOT NULL DEFAULT 0)")
         }
+        migrator.registerMigration("v17_pending_pocket_receipt") { db in
+            try db.execute(sql:"ALTER TABLE pocket_notices ADD COLUMN receiptOrder TEXT")
+            try db.execute(sql:"ALTER TABLE pocket_notices ADD COLUMN receiptPrior TEXT")
+            try db.execute(sql:"ALTER TABLE pocket_notices ADD COLUMN receiptPurpose TEXT")
+        }
         return migrator
     }
 
@@ -621,12 +649,18 @@ final class DatabaseManager {
         "fc_payer_" + PocketStatement.digest(currentMemberId + "|" + PaymentOrder.aliases(label).sorted().joined(separator:"|"))
     }
     func receiptPayerMatch(_ label:String, members:[String:String]) -> (id:String?, remembered:Bool) {
-        let named = PaymentOrder.member(label,among:members)
-        if let saved = Self.settings.string(forKey:payerPreference(label)), members[saved] != nil {
-            guard named == nil || named == saved else { return (nil,false) }
-            return (saved,true)
-        }
-        return (named,false)
+        let aliases = PaymentOrder.aliases(label)
+        guard !aliases.isEmpty else { return (nil,false) }
+        let matches = Set(members.keys.filter { !aliases.isDisjoint(with: PaymentOrder.aliases(members[$0] ?? "")) })
+        // A receipt can append a legal name to a nickname already linked on
+        // this phone. Conflicting names or mappings always require review.
+        let remembered = Set((Array(aliases) + [label]).compactMap { candidate -> String? in
+            guard let saved = Self.settings.string(forKey:payerPreference(candidate)), members[saved] != nil else { return nil }
+            return saved
+        })
+        let candidates = matches.union(remembered)
+        guard candidates.count == 1 else { return (nil,false) }
+        return (candidates.first,!remembered.isEmpty)
     }
     func receiptPayer(_ label:String, members:[String:String]) -> String? {
         receiptPayerMatch(label,members:members).id
@@ -983,6 +1017,21 @@ final class DatabaseManager {
         }
     }
 
+    // Claim a screenshot on the same writer as other imports and confirmations.
+    func enqueuePocketReceipt(_ receipt: PocketNotice) throws -> Bool {
+        try dbPool.write { db in
+            guard let key = receipt.receiptOrder, PocketNotice.receiptID(key) == receipt.id,
+                  try Self.familyOrder(db,order:key,priorTransfer:receipt.receiptPrior ?? "") == nil,
+                  try !Self.pocketClosed(db,id:receipt.id) else { return false }
+            if let previous = try PocketNotice.fetchOne(db,key:receipt.id) {
+                guard previous.cents == receipt.cents else { throw LedgerError("同一订单的金额不一致，请核对原截图") }
+                return true
+            }
+            try receipt.insert(db)
+            return true
+        }
+    }
+
     private static func pocketClosed(_ db:Database,id:String) throws -> Bool {
         try String.fetchOne(db,sql:"SELECT id FROM pocket_closed WHERE id=?",arguments:[id]) != nil
     }
@@ -1176,7 +1225,14 @@ final class DatabaseManager {
                     guard similar.isSubset(of:edit.approved.possible) else {
                         throw LedgerError("「" + pending.pocket + "」有相近通知，本次未入账。请单独核对 " + MoneyFormat.yuan(fromCents:pending.cents) + "。")
                     }
-                    tx.fingerprint = similar.isEmpty ? signal.fingerprint : signal.retained
+                    if let order = pending.receiptOrder {
+                        guard edits.count == 1, edit.similar.isEmpty, tx.fingerprint == order,
+                              edit.priorTransfer == pending.receiptPrior else {
+                            throw LedgerError("截图订单需单独核对")
+                        }
+                    } else {
+                        tx.fingerprint = similar.isEmpty ? signal.fingerprint : signal.retained
+                    }
                     try Self.closeRelated(db,first:pending,similar:edit.similar)
                     try Self.closePocket(db,id:id)
                 }
@@ -1198,6 +1254,12 @@ final class DatabaseManager {
                 let match = indices[account.id,default:PocketIndex()].match(key)
                 guard !edit.approved.exact, !match.exact, match.possible.isSubset(of:edit.approved.possible) else {
                     throw LedgerError("「" + account.name + "」有同额相近账单，本次未入账。请单独核对这笔 " + MoneyFormat.yuan(fromCents:tx.amountCents) + "。")
+                }
+                // A local decision to keep both must also survive the other phone's merge.
+                if !edit.approved.possible.isEmpty, let kept = (rows + saved).first(where: {
+                    edit.approved.possible.contains($0.id) && tx.matchesPocketReceipt($0)
+                }) {
+                    tx.separateFrom = kept.id
                 }
                 // Never overwrite a tombstone or a transaction moved to a private book.
                 if try TransactionRecord.fetchOne(db,key:tx.id) != nil { tx.id = UUID().uuidString }
@@ -2586,7 +2648,7 @@ extension DatabaseManager {
         try dbPool.write { db in
             for bill in packet.familyTransactions {
                 if PocketWire.identifier(bill) != nil {
-                    guard bill.updatedAt == 1 || bill.updatedAt == 2 else { continue }
+                    guard bill.updatedAt == 2 || PocketWire.pending(bill) != nil else { continue }
                     // Closed (2) is terminal. A delayed acknowledgement of pending
                     // (1) must never make this notification pending again.
                     try db.execute(sql:"""

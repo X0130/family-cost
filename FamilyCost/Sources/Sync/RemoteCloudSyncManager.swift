@@ -116,6 +116,48 @@ struct RemoteSyncConfig {
     }
 }
 
+// Only these descriptions reach the ledger. Never display a server response,
+// a private endpoint, or a database error containing a bill.
+enum FamilySyncIssue: Error, Equatable {
+    case timeout, connection, access, endpoint, busy, format, incomplete, other
+
+    static func classify(_ error: Error) -> Self {
+        if let known = error as? Self { return known }
+        if error is DecodingError { return .format }
+        let e = error as NSError
+        if e.domain == NSURLErrorDomain {
+            switch e.code {
+            case NSURLErrorTimedOut: return .timeout
+            case NSURLErrorBadURL, NSURLErrorUnsupportedURL: return .endpoint
+            default: return .connection
+            }
+        }
+        if e.domain == "FamilyCost.RemoteSync" {
+            switch e.code {
+            case 401, 403: return .access
+            case 404: return .endpoint
+            case 408: return .timeout
+            case 429, 500...599: return .busy
+            default: return .other
+            }
+        }
+        return .other
+    }
+
+    var title: String {
+        switch self {
+        case .timeout: return "家庭同步超时"
+        case .connection: return "暂时连不上家庭同步服务"
+        case .access: return "家庭同步验证失败"
+        case .endpoint: return "请检查家庭同步地址"
+        case .busy: return "家庭同步服务暂不可用"
+        case .format: return "无法读取家庭同步数据"
+        case .incomplete: return "部分小荷包通知未同步"
+        case .other: return "家庭账单同步未完成"
+        }
+    }
+}
+
 enum ForegroundSyncPace: Equatable {
     case paused, standard, ledger, inbox
 
@@ -154,7 +196,7 @@ actor RemoteCloudSyncManager {
         let e = error as NSError
         let temporary = (e.domain == NSURLErrorDomain && [-1001,-1003,-1004,-1005,-1006,-1009].contains(e.code)) ||
             (e.domain == "FamilyCost.RemoteSync" && [408,429,500,502,503,504].contains(e.code))
-        guard temporary else { return nil }
+        guard temporary || (error as? FamilySyncIssue) == .incomplete else { return nil }
         let delay = [5,15,45,90][min(failures,3)]
         failures = min(failures + 1,3)
         retryAfter = Date().addingTimeInterval(TimeInterval(delay))
@@ -163,7 +205,7 @@ actor RemoteCloudSyncManager {
 
     private(set) var lastStatusText: String = "未配置云同步地址（配置后支持双方 4G/5G 实时同步）"
     private(set) var isConnected: Bool = false
-    private(set) var lastSyncFailed = false
+    private(set) var lastIssue: FamilySyncIssue?
 
     private init() {
         self.defaults = DatabaseManager.settings
@@ -326,17 +368,23 @@ actor RemoteCloudSyncManager {
                 try await syncViaCustomHTTP(config: config, roomHash: roomHash, reason: reason)
             }
         } catch {
+            // Cancelling a view refresh is not evidence of a broken connection.
+            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { return }
+            let issue = FamilySyncIssue.classify(error)
             if let delay = retryDelay(error) {
                 retryTask = Task {
                     do { try await Task.sleep(for:.seconds(delay)) } catch { return }
                     let live = loadConfig()
                     guard !Task.isCancelled,live.syncMode.usesNAS,live.provider == config.provider,
                           live.endpointURL == config.endpointURL,live.familyCode == config.familyCode else { return }
+                    // syncNow cancels any pending timer. Detach this expired
+                    // timer first or URLSession inherits a cancelled task.
+                    retryTask = nil
                     await syncNow(reason:"断线重试")
                 }
-                await publishStatus(connected:false,text:"网络暂不可用，\(delay) 秒后重试 · 本地记录已保留",failed:true)
+                await publishStatus(connected:false,text:"\(issue.title)，\(delay) 秒后重试",issue:issue)
             } else {
-                await publishStatus(connected:false,text:"同步失败：\(error.localizedDescription)",failed:true)
+                await publishStatus(connected:false,text:issue.title,issue:issue)
             }
         }
     }
@@ -361,7 +409,7 @@ actor RemoteCloudSyncManager {
         getReq.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
 
         let (getData, getResp) = try await session.data(for: getReq)
-        try validateHTTP(getResp, data: getData)
+        try validateHTTP(getResp)
 
         var incomingMerged = 0
         let rows = try JSONDecoder().decode([SupabaseRoomRow].self, from: getData)
@@ -370,6 +418,8 @@ actor RemoteCloudSyncManager {
             incomingMerged = try DatabaseManager.shared.applyFamilySyncPacket(remote.payload)
         }
 
+        // A later upload failure must not hide notices already committed locally.
+        await announceIncoming(incomingMerged)
         let mergedLocal = try DatabaseManager.shared.makeSanitizedFamilySyncPacket()
         let upsertRow = SupabaseRoomRow(
             room_hash: roomHash,
@@ -388,8 +438,8 @@ actor RemoteCloudSyncManager {
         postReq.setValue("resolution=merge-duplicates,return=minimal", forHTTPHeaderField: "Prefer")
         postReq.httpBody = try JSONEncoder().encode(upsertRow)
 
-        let (postData, postResp) = try await session.data(for: postReq)
-        try validateHTTP(postResp, data: postData)
+        let (_, postResp) = try await session.data(for: postReq)
+        try validateHTTP(postResp)
 
         try DatabaseManager.shared.markDelivered(mergedLocal)
         await finishSync(incomingMerged: incomingMerged, reason: reason)
@@ -413,13 +463,17 @@ actor RemoteCloudSyncManager {
         req.httpBody = try JSONEncoder().encode(localPacket)
 
         let (data, resp) = try await session.data(for: req)
-        try validateHTTP(resp, data: data)
+        try validateHTTP(resp)
 
         var incomingMerged = 0
         do {
             let remoteMerged = try JSONDecoder().decode(FamilySyncPacket.self, from: data)
             incomingMerged = try DatabaseManager.shared.applyFamilySyncPacket(remoteMerged)
+            await announceIncoming(incomingMerged)
             try DatabaseManager.shared.markDelivered(remoteMerged)
+            guard PocketWire.acknowledged(localPacket.familyTransactions, by: remoteMerged.familyTransactions) else {
+                throw FamilySyncIssue.incomplete
+            }
             let count = remoteMerged.familyTransactions.filter { !$0.isDeleted && $0.duplicateOf == nil && !$0.unresolvedTransfer }.count
             UserDefaults.standard.set(count,forKey:"fc15_remote_count")
             UserDefaults.standard.set(roomHash,forKey:"fc15_remote_room")
@@ -437,6 +491,9 @@ actor RemoteCloudSyncManager {
             ? "已通过移动网络同步（\(timeStr) · 合并 \(incomingMerged) 条更新）"
             : "云端已同步（\(timeStr) · \(reason)）"
         await publishStatus(connected: true, text: msg)
+    }
+
+    private func announceIncoming(_ incomingMerged: Int) async {
         if incomingMerged > 0 {
             await MainActor.run {
                 NotificationCenter.default.post(name: .familyCostDataDidChange, object: nil)
@@ -444,24 +501,21 @@ actor RemoteCloudSyncManager {
         }
     }
 
-    private func publishStatus(connected: Bool, text: String, failed:Bool = false) async {
+    private func publishStatus(connected: Bool, text: String, issue:FamilySyncIssue? = nil) async {
         isConnected = connected
-        lastSyncFailed = failed
+        lastIssue = issue
         lastStatusText = text
         await MainActor.run {
             NotificationCenter.default.post(name: .familyCostSyncStatusDidChange, object: nil)
         }
     }
 
-    private func validateHTTP(_ response: URLResponse, data: Data) throws {
+    private func validateHTTP(_ response: URLResponse) throws {
         guard let http = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
         }
         guard (200...299).contains(http.statusCode) else {
-            let snippet = String(data: data.prefix(120), encoding: .utf8) ?? ""
-            throw NSError(domain: "FamilyCost.RemoteSync", code: http.statusCode, userInfo: [
-                NSLocalizedDescriptionKey: "HTTP \(http.statusCode) \(snippet)"
-            ])
+            throw NSError(domain: "FamilyCost.RemoteSync", code: http.statusCode)
         }
     }
 

@@ -6,6 +6,8 @@ struct CashFlowChart: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var selection: CashFlowSeries.Point.ID?
     @State private var detail: TransactionRecord?
+    @State private var zoom: CashFlowWindow?
+    @GestureState private var pinch: CashFlowWindow? = nil
     private let records: [TransactionRecord]
     @Binding private var summarize: Bool
     private let summaryScale: CashFlowSeries.Scale?
@@ -27,8 +29,37 @@ struct CashFlowChart: View {
         series = CashFlowSeries(entries: entries, range: range, scale: scale)
     }
 
+    private var full: CashFlowWindow { CashFlowWindow(total: series.points.count) }
+
+    private var window: CashFlowWindow {
+        let candidate = pinch ?? zoom ?? full
+        return candidate.last <= series.points.count ? candidate : full
+    }
+
     private var selected: CashFlowSeries.Point? {
-        series.points.first { $0.id == selection } ?? series.points.last { $0.count > 0 }
+        guard !series.points.isEmpty else { return nil }
+        let visible = window
+        let points = series.points[(visible.first - 1)..<visible.last]
+        return points.first { $0.id == selection } ?? points.last { $0.count > 0 } ?? points.last
+    }
+
+    private func commit(_ next: CashFlowWindow) {
+        guard next.count > 0, next.last <= series.points.count else { return }
+        zoom = next == full ? nil : next
+        if let active = series.points.first(where: { $0.id == selection }),
+           (next.first...next.last).contains(active.position) { return }
+        selection = series.points[(next.first - 1)..<next.last].last { $0.count > 0 }?.id
+    }
+
+    private func magnified(_ value: MagnifyGesture.Value) -> CashFlowWindow {
+        (zoom ?? full).zoom(by: Double(value.magnification), anchor: Double(value.startAnchor.x),
+                            total: series.points.count)
+    }
+
+    private var magnify: some Gesture {
+        MagnifyGesture()
+            .updating($pinch) { value, state, _ in state = magnified(value) }
+            .onEnded { value in commit(magnified(value)) }
     }
 
     private func axisLabel(_ point: CashFlowSeries.Point) -> String {
@@ -53,10 +84,11 @@ struct CashFlowChart: View {
     }
 
     private var ticks: [Double] {
-        let count = series.points.count
-        guard count > 1 else { return [1] }
+        let count = window.count
+        let start = Double(window.first)
+        guard count > 1 else { return [start] }
         let steps = min(count - 1, typeSize.isAccessibilitySize ? 1 : (count > 99 ? 2 : 3))
-        return (0...steps).map { 1 + (Double($0 * (count - 1)) / Double(steps)).rounded() }
+        return (0...steps).map { start + (Double($0 * (count - 1)) / Double(steps)).rounded() }
     }
 
     var body: some View {
@@ -79,6 +111,9 @@ struct CashFlowChart: View {
                         legend
                     }
                     plot(point)
+                    if window != full {
+                        zoomControls
+                    }
                 }
                 .padding(.vertical, 6)
                 readout(point)
@@ -109,11 +144,26 @@ struct CashFlowChart: View {
                 }
             }
         }
-        .onChange(of: series.scale) { _, _ in selection = nil }
+        .onChange(of: series.scale) { _, _ in selection = nil; zoom = nil }
+        .onChange(of: series.points.count) { _, _ in zoom = nil }
         .listRowBackground(LedgerPalette.panel)
         .sheet(item: $detail) { bill in
             BillPager(bill, in: records.reversed().filter { $0.type == .income || $0.netCost != 0 })
                 .environment(\.cashFlowBreakdown, true)
+        }
+    }
+
+    private var zoomControls: some View {
+        let lower = series.points[window.first - 1]
+        let upper = series.points[window.last - 1]
+        let caption = lower.id == upper.id ? axisLabel(lower) : axisLabel(lower) + " – " + axisLabel(upper)
+        return HStack {
+            Text(caption).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Button("还原") { commit(full) }
+                .buttonStyle(.borderless)
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityLabel("显示整个时间范围")
         }
     }
 
@@ -146,17 +196,21 @@ struct CashFlowChart: View {
     }
 
     private func move(from point: CashFlowSeries.Point, by step: Int) {
-        selection = series.point(at: Double(point.position + step))?.id
+        guard let target = series.point(at: Double(point.position + step)) else { return }
+        let next = window.revealing(target.position, total: series.points.count)
+        zoom = next == full ? nil : next
+        selection = target.id
     }
 
     private func plot(_ current: CashFlowSeries.Point) -> some View {
-        let count = series.points.count
+        let visible = window
+        let count = visible.count
         let size: CGFloat = count > 80 ? 4 : (count > 18 ? 12 : 28)
         return Chart {
             RuleMark(x: .value("位置", Double(current.position)))
                 .foregroundStyle(Color.secondary.opacity(0.5))
                 .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-            ForEach(series.points) { point in
+            ForEach(series.points[(visible.first - 1)..<visible.last]) { point in
                 let x = Double(point.position)
                 if let cents = point.netCost {
                     let value = Double(cents) / 100
@@ -180,7 +234,7 @@ struct CashFlowChart: View {
             }
         }
         .chartLegend(.hidden)
-        .chartXScale(domain: 0.5...(Double(count) + 0.5))
+        .chartXScale(domain: (Double(visible.first) - 0.5)...(Double(visible.last) + 0.5))
         .chartXAxis {
             AxisMarks(values: ticks) { tick in
                 if let number = tick.as(Double.self), let point = series.point(at: number) {
@@ -198,12 +252,22 @@ struct CashFlowChart: View {
             get: { Double(current.position) },
             set: { x in
                 // Keep the last inspected point available after lifting the finger.
-                if let x, let point = series.point(at: x) { selection = point.id }
+                if pinch == nil, let x, let point = series.point(at: x),
+                   (visible.first...visible.last).contains(point.position) { selection = point.id }
             }
         ))
         .frame(height: typeSize.isAccessibilitySize ? 218 : 166)
+        .simultaneousGesture(magnify)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("收支折线图")
+        .accessibilityAction(named: "放大区间") {
+            let anchor = (Double(current.position - visible.first) + 0.5) / Double(count)
+            let next = visible.zoom(by: 2, anchor: anchor, total: series.points.count)
+            commit(next.revealing(current.position, total: series.points.count))
+        }
+        .accessibilityAction(named: "缩小区间") {
+            commit(visible.zoom(by: 0.5, anchor: 0.5, total: series.points.count))
+        }
         .accessibilityValue(spokenValue(current))
         .accessibilityHint("上下轻扫切换数据点，在下方查看明细")
         .accessibilityAdjustableAction { direction in

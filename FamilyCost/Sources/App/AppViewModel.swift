@@ -94,7 +94,8 @@ final class AppViewModel: ObservableObject {
     @Published var remoteConfig: RemoteSyncConfig = RemoteCloudSyncManager.shared.loadConfig()
     @Published var remoteStatusText: String = "未配置云同步（配置后支持双方 4G/5G 实时同步）"
     @Published var remoteConnected: Bool = false
-    @Published private(set) var familySyncFailed = false
+    @Published private(set) var familySyncIssue: FamilySyncIssue?
+    var familySyncFailed: Bool { familySyncIssue != nil }
     @Published var pendingUploads = 0
     @Published var undoToastMessage: String?
     @Published private(set) var undoIDs: [String] = []
@@ -163,9 +164,9 @@ final class AppViewModel: ObservableObject {
                     let lanConnected = !MultipeerSyncManager.shared.connectedPeerNames.isEmpty
                     let lanText = MultipeerSyncManager.shared.lastEventText
                     let nasConnected = await RemoteCloudSyncManager.shared.isConnected
-                    let failed = await RemoteCloudSyncManager.shared.lastSyncFailed
-                    let unavailable = cfg.needsReviewRetry(nasFailed:failed,lanConnected:lanConnected)
-                    if self?.familySyncFailed != unavailable { self?.familySyncFailed = unavailable }
+                    let issue = await RemoteCloudSyncManager.shared.lastIssue
+                    let visible = cfg.needsReviewRetry(nasFailed:issue != nil,lanConnected:lanConnected) ? issue : nil
+                    if self?.familySyncIssue != visible { self?.familySyncIssue = visible }
                     self?.pendingUploads = (try? DatabaseManager.shared.pendingNASCount()) ?? self?.pendingUploads ?? 0
                     let nasText = await RemoteCloudSyncManager.shared.lastStatusText
 
@@ -218,7 +219,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func refreshFromCloud() async {
-        await RemoteCloudSyncManager.shared.syncNow(reason: "下拉刷新")
+        await Task { await RemoteCloudSyncManager.shared.syncNow(reason: "下拉刷新") }.value
         reload()
     }
 

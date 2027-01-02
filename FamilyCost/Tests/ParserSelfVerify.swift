@@ -313,6 +313,22 @@ struct ParserSelfVerify {
         let familyDetail = ["00:36","账单详情","甲乙（甲乙）","2024-02-12 00:16","−18.00","交易成功",
                             "转账说明 转出到余额","账单分类 账户存取 >","创建时间 2024-02-12 00:16:52",
                             "订单号 " + orderNo,"账单备注 打车 >","收起","账单动态"]
+        let parking = ["智能截图记账","昨天 23:42","-3.00","交易成功","转账说明 转出到余额",
+                       "账单分类 账户存取 >","反馈与投诉","创建时间 2024-02-12","23:42:19",
+                       "订单号 " + orderNo,"账单备注 停车 >","收起","账单动态"]
+        guard let covered = ScreenshotPolicy.automaticBill(capture(parking)) else { fatalError("obscured receipt") }
+        precondition(covered.payerLabel == PaymentOrder.unknownPayer && covered.amountCents == 300)
+        precondition(covered.merchant == "停车" && covered.orderKey == PaymentOrder.key(orderNo,type:.expense))
+        precondition(covered.created == ISO8601DateFormatter().date(from:"2024-02-12T15:42:19Z"))
+        precondition(PaymentOrder.aliases(covered.payerLabel).isEmpty)
+        let namedParking = ["账单详情","示例甲(示例乙)昨天 23:42"] + Array(parking.dropFirst(2))
+        precondition(ScreenshotPolicy.automaticBill(capture(namedParking))?.payerLabel == "示例甲(示例乙)")
+        for (index,change) in [(3,"交易失败"),(7,"创建时间 不清晰"),(9,"订单号 2024****"),(10,"账单备注 转账")] {
+            var bad = parking
+            bad[index] = change
+            precondition(ScreenshotPolicy.automaticBill(capture(bad)) == nil)
+        }
+        print("Obscured parking receipt checks passed")
         let familyLines = capture(familyDetail)
         guard let payerBill = ScreenshotPolicy.automaticBill(familyLines),
               payerBill.amountCents == 1800, payerBill.type == .expense,

@@ -51,11 +51,18 @@ struct PocketDraft: Identifiable {
         needsCheck = multiple || line.uncertain || !members.keys.contains(memberID)
     }
     init(notice:PocketNotice, members:[String:String], me:String) {
-        let line = PocketLine(merchant:"小荷包" + notice.direction,cents:notice.cents,type:notice.suggestedType,
-                              date:notice.date,incoming:notice.incoming,member:notice.member,uncertain:true)
+        let line = PocketLine(merchant:notice.receiptPurpose ?? ("小荷包" + notice.direction),
+                              cents:notice.cents,type:notice.suggestedType,
+                              date:notice.date,incoming:notice.incoming,member:notice.member,
+                              order:notice.receiptOrder ?? "",priorTransfer:notice.receiptPrior ?? "",uncertain:true)
         self.init(line:line,members:members,me:me,multiple:true)
         // Keep the user's category while switching between expense and transfer.
-        category = PocketBatchPurpose.suggested(notice.kind).category
+        if notice.receiptOrder == nil {
+            category = PocketBatchPurpose.suggested(notice.kind).category
+        } else if rememberedMemberID == nil {
+            // An unmatched or obscured screenshot always needs a deliberate choice.
+            memberID = ""
+        }
     }
     func write(to account:Account,others:[Account],members:[String:String]) throws -> PocketWrite {
         guard selected, !match.exact, let name = members[memberID] else { throw LedgerError("请核对付款成员") }
@@ -781,7 +788,9 @@ struct PocketNoticeSheet:View {
                     if !similar.isEmpty {
                         Text("按一笔处理 " + String(similar.count + 1) + " 条相似通知。若是多笔交易，请返回列表分开核对。")
                     }
-                    if missingField == .pocket && !accounts.isEmpty {
+                    if notice.receiptOrder != nil {
+                        Text("账单截图 · " + notice.date.formatted(date:.abbreviated,time:.standard))
+                    } else if missingField == .pocket && !accounts.isEmpty {
                         Text("通知来自「\(notice.pocket)」，请选择家庭小荷包。")
                     } else if account?.name != notice.pocket {
                         Text("通知来自「\(notice.pocket)」")
@@ -793,7 +802,7 @@ struct PocketNoticeSheet:View {
                     editor(Binding(get:{ self.draft ?? draft },set:{ self.draft = $0 }))
                 }
             }
-            .navigationTitle("核对小荷包通知").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(notice.receiptOrder == nil ? "核对小荷包通知" : "核对截图").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
@@ -828,16 +837,18 @@ struct PocketNoticeSheet:View {
             .fontWeight(.semibold)
             .accessibilityLabel(similar.isEmpty ? "确认记入家庭账本" : "合并通知，记入一笔")
             .disabled(!canConfirm)
-            .confirmationDialog("已有相近账单，确定是另一笔？",isPresented:Binding(
+            .confirmationDialog(duplicate?.exact == true ? "该订单已有账单" : "已有相近账单，确定是另一笔？",isPresented:Binding(
                 get:{ duplicate != nil },set:{ if !$0 { duplicate = nil } }),
                 titleVisibility:.visible,presenting:duplicate) { approved in
                     Button(similar.isEmpty ? "已记过，忽略通知" : "已记过，忽略本组通知") {
                         ignore([notice] + similar)
                         dismiss()
                     }
-                    Button("确认是另一笔，仍然入账") { commit(approved:approved) }
+                    if !approved.exact {
+                        Button("确认是另一笔，仍然入账") { commit(approved:approved) }
+                    }
                 } message: { approved in
-                    if let old = rows.first(where:{ approved.possible.contains($0.id) }) {
+                    if let old = rows.first(where:{ $0.id == approved.existingID || approved.possible.contains($0.id) }) {
                         Text((maskNames ? BillCategory.find(old.categoryId).name : old.merchant) + " · " + MoneyFormat.yuan(fromCents:old.amountCents) + "\n"
                              + old.paidByName + " · " + old.occurredDate.formatted(date:.abbreviated,time:.shortened))
                     }
@@ -977,31 +988,44 @@ func verifyPocketNoticeOnSimulator() async throws {
     }
     let opening = try balance()
     let before = try db.pocketHistory().count
-    var intent = CollectPocketNoticeIntent()
+    let intent = CollectPocketNoticeIntent()
     // A second notification for a merchant collection is not a family payment.
     intent.noticeTitle = "你已成功收款0.01元（老顾客消费）"
     intent.noticeBody = "已转入余额 免费点单工具>>"
     _ = try await intent.perform()
     intent.noticeTitle = title
+    UserDefaults.standard.removeObject(forKey: PocketNotice.missedKey)
     intent.noticeBody = "Alex支付了0.01元，支付失败"
+    _ = try await intent.perform()
+    pocketFixtureCheck(UserDefaults.standard.double(forKey: PocketNotice.missedKey) == 0)
+    intent.noticeBody = "Alex支付了0.01元，通知格式有变化"
     _ = try await intent.perform()
     let noPayments = try db.pendingPocketCount()
     pocketFixtureCheck(noPayments == 0)
+    let missed = UserDefaults.standard.double(forKey: PocketNotice.missedKey)
+    pocketFixtureCheck(missed > 0)
+    pocketFixtureCheck(UserDefaults.standard.string(forKey:"fc_last_pocket_result") == "未识别到交易，可用账单截图补录")
     intent.noticeBody = title
     do {
         _ = try await intent.perform()
         preconditionFailure("Missing body accepted")
     } catch is LedgerError {}
+    pocketFixtureCheck(UserDefaults.standard.string(forKey:"fc_last_pocket_result") == "请检查通知标题和正文的绑定")
     intent.noticeBody = body
     _ = try await intent.perform()
     let pending = try db.pendingPocketNotices()
     let after = try db.pocketHistory().count
     let unconfirmed = try balance()
     pocketFixtureCheck(pending.count == 1 && after == before && opening == 100 && unconfirmed == opening)
+    pocketFixtureCheck(UserDefaults.standard.double(forKey:"fc_last_pocket_saved") >= missed)
+    pocketFixtureCheck(PocketNotice.saveResult(syncFailed:true) == "已加入待核对，当时未能同步到家庭")
+    pocketFixtureCheck(UserDefaults.standard.string(forKey:"fc_last_pocket_result") == PocketNotice.saveResult(syncFailed:false))
     let notice = pending[0]
     pocketFixtureCheck(notice.cents == 1 && notice.member == "Alex" && notice.pocket == "日常消费" && !notice.incoming)
     pocketFixtureCheck(notice.kind == .payment && notice.suggestedType == .expense)
     pocketFixtureCheck(!UserDefaults.standard.bool(forKey:"fc_automation_error"))
+    pocketFixtureCheck(UserDefaults.standard.double(forKey: PocketNotice.missedKey) == missed)
+    UserDefaults.standard.removeObject(forKey: PocketNotice.missedKey)
     guard let peer = PocketNotice.parse(title:title,body:"Alex支付了0.01元，点击查看详情>",now:notice.date),
           let move = PocketNotice.parse(title:title,body:"Alex转出了0.01元，点击查看详情>",now:notice.date) else {
         preconditionFailure("Failed to parse payment or transfer")
@@ -1016,6 +1040,13 @@ func verifyPocketNoticeOnSimulator() async throws {
     pocketFixtureCheck(paymentWire.ledgerId != "familycost.pocket.inbox.v1" && oldTransfer.ledgerId == "familycost.pocket.inbox.v1")
     pocketFixtureCheck(closed.ledgerId == oldTransfer.ledgerId && closed.id == paymentWire.id && closed.updatedAt == 2)
     pocketFixtureCheck(PocketWire.pending(paymentWire) == notice && PocketWire.pending(closed) == nil)
+    pocketFixtureCheck(PocketWire.acknowledged([paymentWire], by: [paymentWire]))
+    pocketFixtureCheck(!PocketWire.acknowledged([paymentWire, oldTransfer], by: [paymentWire]))
+    pocketFixtureCheck(PocketWire.acknowledged([paymentWire], by: [closed]))
+    pocketFixtureCheck(!PocketWire.acknowledged([closed], by: [paymentWire]))
+    var invalidPayment = paymentWire
+    invalidPayment.amountCents = 0
+    pocketFixtureCheck(!PocketWire.acknowledged([paymentWire], by: [invalidPayment]))
     pocketFixtureCheck(!PocketBatchPurpose.suggested(.payment).transfer)
     pocketFixtureCheck(PocketBatchPurpose.suggested(.outgoing).transfer && PocketBatchPurpose.suggested(.incoming).transfer)
     do {
@@ -1025,7 +1056,13 @@ func verifyPocketNoticeOnSimulator() async throws {
     pocketFixtureCheck(PocketWire.pending(PocketWire.message(move.id,notice:move)) == move)
     pocketFixtureCheck(PocketNotice.parse(title:title,body:"Alex 转入 1.00元")?.kind == .incoming)
     pocketFixtureCheck(PocketNotice.parse(title:title,body:"小明转入了1,002.50元")?.cents == 100250)
-    for invalid in ["小明转出了0元","小明转出了1.234元","小明转出了3元，交易失败","验证码123转出2元","领取红包2元",
+    for text in ["Alex付款了12.80元，点击查看详情>>", "Alex消费了１２.８０元。\n点击查看详情",
+                 "Alex\u{200B}支付了 ¥12.80元，\n点击查看详情>"] {
+        let entry = PocketNotice.parse(title:"小荷包【日常消费】资金变动",body:text)
+        pocketFixtureCheck(entry?.cents == 1280 && entry?.member == "Alex" && entry?.kind == .payment)
+    }
+    for invalid in ["Alex未付款了2元","Alex消费了1元，已退款","Alex支付了1元\nAlex支付了1元",
+                    "小明转出了0元","小明转出了1.234元","小明转出了3元，交易失败","验证码123转出2元","领取红包2元",
                     "Alex支付了0.00元","Alex支付了1.001元","Alex支付了1元，退款中","Alex支付了1元，已撤销",
                     "请立即支付0.01元","Alex待支付1元","Alex支付失败了1元","Alex支付了1元，另支付了2元"] {
         pocketFixtureCheck(PocketNotice.parse(title:title,body:invalid) == nil)
@@ -1045,6 +1082,11 @@ func verifyPocketNoticeOnSimulator() async throws {
 
     let members = try db.receiptMembers()
     pocketFixtureStage("notification defaults")
+    pocketFixtureCheck(FamilySyncIssue.classify(URLError(.timedOut)) == .timeout)
+    pocketFixtureCheck(FamilySyncIssue.classify(URLError(.notConnectedToInternet)) == .connection)
+    pocketFixtureCheck(FamilySyncIssue.classify(NSError(domain:"FamilyCost.RemoteSync",code:403)) == .access)
+    pocketFixtureCheck(FamilySyncIssue.classify(NSError(domain:"FamilyCost.RemoteSync",code:503)) == .busy)
+    pocketFixtureCheck(FamilySyncIssue.classify(FamilySyncIssue.incomplete) == .incomplete)
     pocketFixtureCheck(ForegroundSyncPace.paused.seconds(after:0) == nil)
     pocketFixtureCheck(ForegroundSyncPace.standard.seconds(after:0) == 15)
     pocketFixtureCheck(ForegroundSyncPace.ledger.seconds(after:0) == 3 && ForegroundSyncPace.inbox.seconds(after:10) == 6)
@@ -1061,6 +1103,9 @@ func verifyPocketNoticeOnSimulator() async throws {
     db.rememberReceiptPayer(me,label:alias)
     let remembered = db.receiptPayerMatch(alias,members:members)
     pocketFixtureCheck(remembered.id == me && remembered.remembered)
+    pocketFixtureCheck(db.receiptPayerMatch(alias + "(示例)",members:members).id == me)
+    pocketFixtureCheck(db.receiptPayerMatch(alias + "(示例)",members:["peer":"示例",me:"我"]).id == nil)
+    pocketFixtureCheck(db.receiptPayerMatch(PaymentOrder.unknownPayer,members:members).id == nil)
     pocketFixtureCheck(!db.receiptPayerMatch(alias,members:[:]).remembered)
     let conflict = db.receiptPayerMatch(alias,members:[me:"甲","other":alias])
     pocketFixtureCheck(conflict.id == nil && !conflict.remembered)
@@ -1129,10 +1174,90 @@ func verifyPocketNoticeOnSimulator() async throws {
     let transfers = try db.pendingPocketNotices()
     pocketFixtureCheck(transfers.count == 1 && transfers.first?.kind == .outgoing)
     try db.ignorePocketNotice(transfers[0].id)
+    pocketFixtureStage("receipt awaiting payer")
+    try await verifyUnmatchedReceipt(db, account: account)
     pocketFixtureStage("second intent")
     intent.noticeBody = body
     _ = try await intent.perform()
     pocketFixtureStage("completed")
+}
+
+@MainActor
+private func verifyUnmatchedReceipt(_ db:DatabaseManager, account:Account) async throws {
+    let number = "2024021200000000000000009876"
+    let raw = ["昨天23:42","-3.00","交易成功","转账说明转出到余额","账单分类账户存取",
+               "创建时间2024-02-1223:42:19","订单号" + number,"账单备注停车"]
+    guard let parsed = PaymentOrder.memberExpense(raw) else { preconditionFailure("receipt") }
+    let before = try db.pocketHistory().count
+    for _ in 0..<2 { _ = try await recordShortcutScreenshot(parsed:parsed) }
+    let queued = try db.pendingPocketNotices()
+    let after = try db.pocketHistory().count
+    pocketFixtureCheck(queued.count == 1 && before == after)
+    guard let first = queued.first else { preconditionFailure() }
+    pocketFixtureCheck(first.receiptOrder == parsed.orderKey && first.receiptPurpose == "停车")
+    let data = try JSONEncoder().encode(db.makeSanitizedFamilySyncPacket())
+    pocketFixtureCheck(!String(decoding:data,as:UTF8.self).contains(number))
+    let peer = try DatabaseManager(testFile:FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString + ".sqlite"))
+    let packet = try JSONDecoder().decode(FamilySyncPacket.self,from:data)
+    _ = try peer.applyFamilySyncPacket(packet)
+    _ = try peer.applyFamilySyncPacket(packet)
+    let shared = try peer.pendingPocketNotices()
+    pocketFixtureCheck(shared == [first])
+    let me = peer.currentMemberId
+    let members = try peer.receiptMembers()
+    var review = PocketDraft(notice:first,members:members,me:me)
+    pocketFixtureCheck(review.memberID.isEmpty && review.line.merchant == "停车" && review.category == "transport")
+    review.memberID = me
+    review.selected = true
+    var edit = try review.write(to:account,others:[],members:members)
+    edit.noticeID = first.id
+    let opening = try peer.fetchAccountBalanceSummaries().first { $0.id == account.id }?.currentBalanceCents
+    let saved = try peer.insertPocket([edit],account:account)
+    pocketFixtureCheck(saved.count == 1 && saved[0].amountCents == 300 && saved[0].occurredAt == first.received)
+    pocketFixtureCheck(saved[0].id == PaymentOrder.sharedID(parsed.orderKey) && saved[0].fingerprint == parsed.orderKey)
+    _ = try peer.applyFamilySyncPacket(packet)
+    let pending = try peer.pendingPocketNotices()
+    let repeated = try peer.enqueuePocketReceipt(first)
+    pocketFixtureCheck(pending.isEmpty && !repeated)
+    try db.ignorePocketNotice(first.id)
+
+    pocketFixtureStage("offline receipt and payment notice")
+    let other = try DatabaseManager(testFile:FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString + ".sqlite"))
+    try other.saveAccount(account)
+    let signal = PocketNotice(id:UUID().uuidString,pocket:account.name,member:"Alex",cents:300,
+                              incoming:false,received:first.received + 4,payment:true)
+    try other.enqueuePocketNotice(signal)
+    let write = try PocketBatchPurpose.suggested(.payment).write(signal,account:account,others:[],payer:me,members:members)
+    let posted = try other.insertPocket([write],account:account)
+    guard let notice = posted.first, let opening else { preconditionFailure("missing fixture") }
+    var different = notice
+    different.accountId = "other-pocket"
+    pocketFixtureCheck(!different.matchesPocketReceipt(saved[0]))
+    different = notice
+    different.paidByMemberId = "someone-else"
+    pocketFixtureCheck(!different.matchesPocketReceipt(saved[0]))
+    different = notice
+    different.occurredAt = first.received + 91
+    pocketFixtureCheck(!different.matchesPocketReceipt(saved[0]))
+    let screenshotPacket = try peer.makeSanitizedFamilySyncPacket()
+    let noticePacket = try other.makeSanitizedFamilySyncPacket()
+    for _ in 0..<2 {
+        _ = try other.applyFamilySyncPacket(screenshotPacket)
+        _ = try peer.applyFamilySyncPacket(noticePacket)
+        for store in [peer,other] {
+            let held = try store.transaction(id:notice.id)
+            let balance = try store.fetchAccountBalanceSummaries().first { $0.id == account.id }?.currentBalanceCents
+            pocketFixtureCheck(held?.duplicateOf == saved[0].id && held?.needsReview == true && balance == opening - 300)
+        }
+    }
+    _ = try peer.confirmTransactionReview(id:notice.id)
+    _ = try other.applyFamilySyncPacket(peer.makeSanitizedFamilySyncPacket())
+    _ = try other.applyFamilySyncPacket(noticePacket)
+    let kept = try other.transaction(id:notice.id)
+    let both = try other.fetchAccountBalanceSummaries().first { $0.id == account.id }?.currentBalanceCents
+    pocketFixtureCheck(kept?.separateFrom == saved[0].id && kept?.needsReview == false && both == opening - 600)
 }
 
 @MainActor

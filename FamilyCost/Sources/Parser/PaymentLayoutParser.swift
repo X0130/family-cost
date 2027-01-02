@@ -61,7 +61,10 @@ enum PaymentOrder {
         return "pocket_" + String(key.dropFirst(6).prefix(32))
     }
 
+    static let unknownPayer = "待选成员"
+
     static func aliases(_ raw:String) -> Set<String> {
+        guard raw != unknownPayer else { return [] }
         let name = raw.precomposedStringWithCompatibilityMapping.lowercased().filter { !$0.isWhitespace }.replacingOccurrences(of:"·",with:".")
         let parts = name.split(whereSeparator:{ $0 == "(" || $0 == ")" }).map(String.init)
         return Set(parts.filter { !$0.contains("*") && !$0.contains("…") && !["我","本人","家人","成员","自己"].contains($0) })
@@ -96,8 +99,12 @@ enum PaymentOrder {
     }
 
     private static func creationTime(_ rows:[String]) -> Date? {
-        guard let value = field("创建时间",rows:rows),
-              value.range(of:#"^20[0-9]{2}[-/.年][0-9]{2}[-/.月][0-9]{2}日?[0-9]{2}:[0-9]{2}:[0-9]{2}$"#,options:.regularExpression) != nil else { return nil }
+        guard var value = field("创建时间",rows:rows) else { return nil }
+        if !value.contains(":"), let i = rows.firstIndex(where:{ $0.hasPrefix("创建时间") }) {
+            let next = rows[i].contains(value) ? i+1 : i+2
+            if next < rows.count { value += rows[next] }
+        }
+        guard value.range(of:#"^20[0-9]{2}[-/.年][0-9]{2}[-/.月][0-9]{2}日?[0-9]{2}:[0-9]{2}:[0-9]{2}$"#,options:.regularExpression) != nil else { return nil }
         let numbers = value.filter(\.isNumber)
         let f = DateFormatter()
         f.locale = Locale(identifier:"en_US_POSIX")
@@ -136,13 +143,20 @@ enum PaymentOrder {
     }
 
     static func isMemberDetail(_ rows:[String]) -> Bool {
-        rows.contains(where:{ $0.contains("账单详情") }) &&
-            rows.contains(where:{ $0.contains("转出到余额") })
+        rows.contains(where:{ $0.contains("转出到余额") }) &&
+            (rows.contains(where:{ $0.contains("账单详情") }) ||
+             (rows.contains(where:{ $0.hasPrefix("账单备注") }) &&
+              rows.contains(where:{ $0.hasPrefix("账单分类") }) &&
+              rows.contains(where:{ $0.hasPrefix("创建时间") })))
     }
 
     // This specific Alipay detail represents a member's annotated withdrawal.
     // Unannotated balance movements and ordinary transfers stay out of expenses.
-    static func memberExpense(_ rows:[String],now:Date = Date()) -> ParsedBill? {
+    static func memberExpense(_ raw:[String],now:Date = Date()) -> ParsedBill? {
+        let rows = raw.filter { $0 != "反馈与投诉" }.map { row in
+            row.hasPrefix("创建时间") || row.hasPrefix("账单分类")
+                ? row.replacingOccurrences(of:"反馈与投诉",with:"") : row
+        }
         guard isMemberDetail(rows), rows.filter({ $0 == "交易成功" }).count == 1,
               !rows.contains(where:{ row in ["已取消","关闭","失败","待支付","待付款","退款","支付消息","处理中"].contains(where:{ row.contains($0) }) }),
               field("转账说明",rows:rows) == "转出到余额", field("账单分类",rows:rows) == "账户存取",
@@ -155,15 +169,20 @@ enum PaymentOrder {
             CaptureParser.find(#"^(?:-[¥]?|¥-)(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,9})\.[0-9]{2}元?$"#,in:rows[i]) != nil
         }
         guard amounts.count == 1, let index = amounts.first,
-              let cents = Int(rows[index].filter(\.isNumber)), cents > 0,
-              let heading = rows[..<index].lastIndex(where:{ $0.contains("账单详情") }) else { return nil }
-        let candidates = rows[(heading+1)..<index].compactMap { text -> String? in
-            let name = text.replacingOccurrences(of:#"20\d{2}[-/.年]\d{2}[-/.月]\d{2}日?\d{2}:\d{2}(:\d{2})?$"#,with:"",options:.regularExpression)
-            guard name.range(of:#"^[\p{L}\p{N}._·-]{1,24}(?:\([\p{L}\p{N}._·-]{1,24}\))?$"#,options:.regularExpression) != nil,
-                  name.contains(where:{ $0.isLetter }) else { return nil }
-            return name
+              let cents = Int(rows[index].filter(\.isNumber)), cents > 0 else { return nil }
+        // A banner can obscure the header. Never treat text from that banner
+        // as a member, or use the screenshot time for a previous day's payment.
+        var member = unknownPayer
+        if let heading = rows[..<index].lastIndex(where:{ $0.contains("账单详情") }) {
+            let candidates = rows[(heading+1)..<index].compactMap { text -> String? in
+                let name = text.replacingOccurrences(of:#"(?:20\d{2}[-/.年]\d{2}[-/.月]\d{2}日?|今天|昨天|前天)\d{2}:\d{2}(:\d{2})?$"#,with:"",options:.regularExpression)
+                guard name.range(of:#"^[\p{L}\p{N}._·-]{1,24}(?:\([\p{L}\p{N}._·-]{1,24}\))?$"#,options:.regularExpression) != nil,
+                      name.contains(where:{ $0.isLetter }) else { return nil }
+                return name
+            }
+            if candidates.count == 1, let known = candidates.first { member = known }
         }
-        guard candidates.count == 1, let member = candidates.first else { return nil }
+        guard member != unknownPayer || !alipayKey(rows).isEmpty else { return nil }
         return ParsedBill(channel:.alipay,type:.expense,amountCents:cents,merchant:note,paymentMethod:"支付宝小荷包",
             suggestedNote:note,confidence:0.98,orderKey:alipayKey(rows),priorTransfer:alipayKey(rows,priorTransfer:true),
             payerLabel:member,created:created)

@@ -35,25 +35,7 @@ struct LedgerHomeView: View {
     @AppStorage("fc15_localOnly") private var localOnly = false
     @State private var showPocket = false
     @State private var pocketCount = 0
-    @State private var retryingFamily = false
-
-    private var familyRetry: some View {
-        Button {
-            guard !retryingFamily else { return }
-            retryingFamily = true
-            Task {
-                await viewModel.refreshFromCloud()
-                refreshPocketCount()
-                retryingFamily = false
-            }
-        } label: {
-            HStack {
-                Label("家庭账单暂未同步",systemImage:"icloud.slash").foregroundStyle(.secondary)
-                Spacer()
-                Text(retryingFamily ? "同步中…" : "重试").fixedSize()
-            }.font(.subheadline).frame(minHeight:44).contentShape(Rectangle())
-        }.disabled(retryingFamily)
-    }
+    @AppStorage(PocketNotice.missedKey) private var missedAt = 0.0
 
     private func refreshPocketCount() {
         do {
@@ -369,7 +351,18 @@ struct LedgerHomeView: View {
             }
 
             if !filtering && !selecting {
-                if !localOnly && viewModel.scope != .personal && viewModel.familySyncFailed { familyRetry }
+                if !localOnly && viewModel.scope != .personal {
+                    if viewModel.familySyncFailed { FamilyReviewRetry(refresh: refreshPocketCount) }
+                    if missedAt > 0 {
+                        Button { showPocket = true } label: {
+                            HStack {
+                                Label("有小荷包通知未加入待核对", systemImage: "exclamationmark.circle")
+                                Spacer(minLength: 4)
+                                Text("查看").foregroundStyle(LedgerPalette.pine)
+                            }.font(.subheadline).frame(minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                }
                 if pendingCount > 0 {
                     reviewEntry.transition(reduceMotion ? .identity : .opacity.combined(with:.move(edge:.top)))
                 }
@@ -742,12 +735,10 @@ struct PendingReviewSheet: View {
                         }.frame(minHeight:44).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
-                if queue.count == 0 && visibleCount == 0 {
-                    if receiptIDs == nil && !localOnly && viewModel.scope != .personal && viewModel.familySyncFailed {
-                        FamilyReviewRetry(refresh:refresh)
-                    } else {
-                        ContentUnavailableView(receiptIDs == nil ? "已全部核对" : "本次截图已核对",systemImage:"checkmark.seal")
-                    }
+                if receiptIDs == nil && !localOnly && viewModel.scope != .personal && viewModel.familySyncFailed {
+                    FamilyReviewRetry(refresh:refresh)
+                } else if queue.count == 0 && visibleCount == 0 {
+                    ContentUnavailableView(receiptIDs == nil ? "已全部核对" : "本次截图已核对",systemImage:"checkmark.seal")
                 }
                 if !queue.clusters.isEmpty {
                     Section("同笔交易的多条记录") {

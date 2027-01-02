@@ -119,34 +119,60 @@ struct CollectPocketNoticeIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
         let defaults = UserDefaults.standard
-        let heading = noticeTitle.trimmingCharacters(in:.whitespacesAndNewlines)
-        let content = noticeBody.trimmingCharacters(in:.whitespacesAndNewlines)
+        let heading = PocketNotice.normalized(noticeTitle)
+        // Record invocation even when a Shortcuts variable was bound incorrectly.
+        // This is distinct from receiving a valid pocket notice or saving it.
+        let invoked = Date().timeIntervalSince1970
+        defaults.set(invoked,forKey:"fc_last_pocket_invocation")
+        func outcome(_ text:String) {
+            // Don't let an older, slower sync replace a newer invocation's result.
+            guard defaults.double(forKey:"fc_last_pocket_invocation") == invoked else { return }
+            defaults.set(text,forKey:"fc_last_pocket_result")
+        }
+        outcome("已收到指令，尚未完成")
+        let content = PocketNotice.normalized(noticeBody)
         guard !heading.isEmpty, !content.isEmpty, heading != content,
               !["标题","通知标题"].contains(heading), !["正文","通知正文"].contains(content),
               !(content.hasPrefix("小荷包") && content.hasSuffix("资金变动")) else {
+            outcome("请检查通知标题和正文的绑定")
             reportAutomation("小荷包通知绑定不完整",failed:true)
             throw LedgerError("请在「我的」→「自动记账」→「支付宝」核对通知标题和正文的绑定。")
         }
         // An automation can also forward the merchant's separate collection alert.
         guard heading.hasPrefix("小荷包"), heading.hasSuffix("资金变动") else {
+            outcome("已忽略其他通知")
             return .result(value:"已忽略非小荷包资金变动通知")
         }
         defaults.set(Date().timeIntervalSince1970,forKey:"fc_last_pocket_notice")
         guard !defaults.bool(forKey:"fc15_localOnly") else {
+            outcome("家庭自动记账已暂停")
             reportAutomation("小荷包通知已暂停",failed:true)
             throw LedgerError("请到「我的」→「记账与外观」打开「家庭自动记账」。")
         }
         guard let notice = PocketNotice.parse(title:heading,body:content) else {
+            if ["失败", "撤销", "取消", "退款中", "待付款", "待确认"].contains(where: { content.contains($0) }) {
+                outcome("交易未完成，已跳过")
+                return .result(value:"未完成的交易不加入待核对")
+            }
+            defaults.set(Date().timeIntervalSince1970, forKey: PocketNotice.missedKey)
+            outcome("未识别到交易，可用账单截图补录")
             reportAutomation("小荷包通知未识别",failed:true)
             return .result(value:"未识别到明确的资金变动，未入账。可用小荷包账单详情截图核对。")
         }
         do {
             try DatabaseManager.shared.enqueuePocketNotice(notice)
+            defaults.set(Date().timeIntervalSince1970,forKey:"fc_last_pocket_saved")
+            outcome(PocketNotice.saveResult(syncFailed:false))
             reportAutomation("小荷包通知 · 已放入待核对")
             await MainActor.run { NotificationCenter.default.post(name:.pocketInboxChanged,object:nil) }
             await RemoteCloudSyncManager.shared.syncNow(reason:"小荷包通知待核对")
+            if await RemoteCloudSyncManager.shared.lastIssue != nil {
+                outcome(PocketNotice.saveResult(syncFailed:true))
+            }
             return .result(value:"已放入小荷包待核对，尚未入账")
         } catch {
+            defaults.set(Date().timeIntervalSince1970, forKey: PocketNotice.missedKey)
+            outcome("本机保存失败，请用截图补录")
             reportAutomation("小荷包通知保存失败",failed:true)
             throw error
         }
@@ -236,7 +262,7 @@ private func persistSilently(parsed: ParsedBill) async throws -> String {
     return "已记账：\(saved.merchant) \(MoneyFormat.display(saved.amountCents, hidden: MoneyFormat.isHidden)) -> \(ledgerName)"
 }
 
-private func recordShortcutScreenshot(parsed:ParsedBill) async throws -> String {
+func recordShortcutScreenshot(parsed:ParsedBill) async throws -> String {
     let db = DatabaseManager.shared
     if !UserDefaults.standard.bool(forKey:"fc15_localOnly"), !parsed.orderKey.isEmpty,
        let existing = try db.familyOrder(order:parsed.orderKey,priorTransfer:parsed.priorTransfer) {
@@ -245,12 +271,32 @@ private func recordShortcutScreenshot(parsed:ParsedBill) async throws -> String 
         }
         if !parsed.payerLabel.isEmpty {
             let id = db.receiptPayer(parsed.payerLabel,members:try db.receiptMembers())
-            if existing.type == .transfer || existing.paidByMemberId != id {
+            if existing.type == .transfer || (id != nil && existing.paidByMemberId != id) {
                 throw LedgerError("此订单已记，付款人或类型不同。请在家庭账本的「记一笔」→ 相机 →「截图识别」核对。")
             }
         }
         reportAutomation("支付截图 · 跳过重复")
         return "已记过这笔，未重复入账"
+    }
+    if !UserDefaults.standard.bool(forKey:"fc15_localOnly"), !parsed.payerLabel.isEmpty {
+        let members = try db.receiptMembers()
+        let resolvedPayer = db.receiptPayer(parsed.payerLabel,members:members)
+        let account = BillResolver.screenshotAccount(type:parsed.type,method:parsed.paymentMethod,
+            family:true,member:true,accounts:try db.fetchActiveAccounts())
+        if let receipt = PocketNotice.receipt(parsed,pocket:account?.name ?? "日常消费") {
+            let waiting = try db.pendingPocketNotices().contains(where:{ $0.id == receipt.id })
+            if resolvedPayer == nil || waiting {
+                guard try db.enqueuePocketReceipt(receipt) else {
+                    reportAutomation("支付截图 · 跳过重复")
+                    return "这笔订单已处理，未重复入账"
+                }
+                UserDefaults.standard.set(Date().timeIntervalSince1970,forKey:"fc_last_capture")
+                reportAutomation("支付截图 · 待选付款人")
+                await MainActor.run { NotificationCenter.default.post(name:.pocketInboxChanged,object:nil) }
+                await RemoteCloudSyncManager.shared.syncNow(reason:"截图待核对")
+                return "已放入家庭待核对，请确认付款人后入账"
+            }
+        }
     }
     let resolved = try BillResolver.resolve(parsed,screenshot:true)
     let (saved, isDuplicate) = try db.insertScreenshot(resolved.record,priorTransfer:parsed.priorTransfer)

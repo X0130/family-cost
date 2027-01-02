@@ -63,24 +63,41 @@ struct FamilyReviewRetry:View {
     @State private var retrying = false
     let refresh:()->Void
 
-    var body:some View {
-        ContentUnavailableView {
-            Label("暂未同步",systemImage:"icloud.slash")
-        } description: {
-            Text("家人的新通知可能还没收到。请检查网络后重试。")
-        } actions: {
-            Button {
-                guard !retrying else { return }
-                retrying = true
-                Task {
-                    await model.refreshFromCloud()
-                    refresh()
-                    retrying = false
-                }
-            } label: {
-                Text(retrying ? "正在同步…" : "重新同步").frame(minHeight:44)
-            }.disabled(retrying)
+    @AppStorage("fc_last_nas_success") private var lastSuccess = 0.0
+
+    private var explanation: String {
+        if model.pendingUploads > 0 { return "本机有 \(model.pendingUploads) 项待上传" }
+        if lastSuccess > 0 {
+            let last = Date(timeIntervalSince1970: lastSuccess)
+            return "上次同步 " + last.formatted(.dateTime.month().day().hour().minute())
         }
+        return "家人的新账单和通知可能还没收到"
+    }
+
+    var body: some View {
+        Button {
+            guard !retrying else { return }
+            retrying = true
+            Task {
+                await model.refreshFromCloud()
+                refresh()
+                retrying = false
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "icloud.slash").foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.familySyncIssue?.title ?? "家庭账单同步未完成").foregroundStyle(.primary)
+                    Text(explanation).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Text(retrying ? "同步中…" : "重试").foregroundStyle(LedgerPalette.pine).fixedSize()
+            }
+            .font(.subheadline).frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(retrying)
+        .accessibilityHint("重新同步家庭账单和小荷包待核对通知")
     }
 }
 
@@ -94,6 +111,7 @@ struct PocketInboxList:View {
     let refresh:()->Void
     let onEditorClosed:([String])->Void
     @State private var selected = Set<String>()
+    @AppStorage(PocketNotice.missedKey) private var missedAt = 0.0
     @State private var inspecting:PocketGroup?
     @State private var split = Set<String>()
     @State private var ignoring:PocketNotice?
@@ -130,15 +148,28 @@ struct PocketInboxList:View {
     var body:some View {
         let rows = PocketGroup.make(visible)
         let count = rows.reduce(0) { $0 + (isSplit($1) ? $1.all.count : 1) }
-        let singles = rows.filter { !$0.combined }.map(\.first)
+        let singles = rows.filter { !$0.combined && $0.first.receiptOrder == nil }.map(\.first)
         let ids = Set(singles.map(\.id))
         let chosen = singles.filter { selected.contains($0.id) }
         List {
+            if model.familySyncFailed { FamilyReviewRetry(refresh: refresh) }
+            if missedAt > 0 {
+                let last = Date(timeIntervalSince1970: missedAt)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("有小荷包通知未加入待核对").font(.subheadline.weight(.medium))
+                    Text("最近一次 \(last.formatted(.dateTime.month().day().hour().minute()))。请先核对家庭账单，缺少时可用截图或账单补录。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Button("核对账单") { settingsOpen = true }
+                        Spacer()
+                        Button("知道了") { missedAt = 0 }
+                    }.buttonStyle(.borderless).frame(minHeight: 44)
+                }
+            }
             if rows.isEmpty {
                 if model.showsPocketUndo {
                     EmptyView()
-                } else if notices.isEmpty && model.familySyncFailed {
-                    FamilyReviewRetry(refresh:refresh)
+                } else if notices.isEmpty && (model.familySyncFailed || missedAt > 0) {
                     if accounts.isEmpty { Button("设置家庭小荷包") { settingsOpen = true } }
                 } else if notices.isEmpty {
                     ContentUnavailableView {
@@ -250,7 +281,10 @@ struct PocketInboxList:View {
     private func row(_ note:PocketNotice,separate:Bool) -> some View {
         let picked = selected.contains(note.id)
         return HStack(spacing:4) {
-            if separate {
+            if note.receiptOrder != nil {
+                Image(systemName:"doc.text.viewfinder").foregroundStyle(LedgerPalette.pine)
+                    .frame(minWidth:44).accessibilityLabel("截图待核对")
+            } else if separate {
                 Image(systemName:"arrow.triangle.branch").foregroundStyle(.secondary)
                     .frame(minWidth:44).accessibilityLabel("单独核对")
             } else {
@@ -266,18 +300,19 @@ struct PocketInboxList:View {
                     .accessibilityAddTraits(picked ? .isSelected : [])
             }
             Button {
-                if !selected.isEmpty && !separate { select(note) }
+                if !selected.isEmpty && !separate && note.receiptOrder == nil { select(note) }
                 else if accounts.isEmpty { settingsOpen = true } else { inspecting = PocketGroup(first:note) }
             } label: {
                 VStack(alignment:.leading,spacing:5) {
+                    let heading = note.receiptOrder == nil ? note.member + " · " + note.direction : "截图 · 核对付款人"
                     ViewThatFits(in:.horizontal) {
                         HStack {
-                            Text(note.member + " · " + note.direction).fixedSize()
+                            Text(heading).fixedSize()
                             Spacer(minLength:10)
                             Text(MoneyFormat.yuan(fromCents:note.cents)).monospacedDigit().fixedSize()
                         }
                         VStack(alignment:.leading) {
-                            Text(note.member + " · " + note.direction)
+                            Text(heading)
                             Text(MoneyFormat.yuan(fromCents:note.cents)).monospacedDigit()
                         }
                     }.font(.body.weight(.medium))
@@ -285,7 +320,7 @@ struct PocketInboxList:View {
                         .font(.footnote).foregroundStyle(.secondary)
 
                 }.frame(maxWidth:.infinity,minHeight:48,alignment:.leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityHint(selected.isEmpty || separate ? "单独核对这笔通知" : (picked ? "取消选择" : "加入所选通知"))
+            }.buttonStyle(.plain).accessibilityHint(selected.isEmpty || separate || note.receiptOrder != nil ? "单独核对这笔通知" : (picked ? "取消选择" : "加入所选通知"))
                 .accessibilityAddTraits(picked ? .isSelected : [])
         }
         .swipeActions(allowsFullSwipe:false) {
