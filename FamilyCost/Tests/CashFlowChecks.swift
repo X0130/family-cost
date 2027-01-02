@@ -50,6 +50,52 @@ enum CashFlowChecks {
         precondition(empty.points.isEmpty && empty.point(at: 1) == nil)
         let single = series(.transaction, calendar.dateInterval(of: .day, for: day.end)!)
         precondition(single.points.count == 1 && single.point(at: 0.5)?.income == 200)
+        let recent = CashFlowSeries.recentMonth(through: date(3, 1, 12), calendar: calendar)
+        precondition(recent.start == date(2, 2) && recent.end == date(3, 2))
+        let recentBills = series(.transaction, recent)
+        precondition(recentBills.points.map(\.id) == bills.points.map(\.id) + [.bill("march")])
+        let recentDays = series(.day, recent)
+        precondition(recentDays.points.count == 29 && recentDays.points[27].id == .bucket(day.start))
+        precondition(recentDays.points.last?.income == 200 && recentDays.points.last?.count == 1)
+        let partial = series(.month, recent)
+        precondition(partial.points.count == 2 && partial.points[0].netCost == -399)
+        precondition(partial.points[0].count == 5 && partial.points[1].count == 1)
+        for summary in [recentDays, partial] {
+            precondition(summary.points.map(\.count).reduce(0, +) == recentBills.points.count)
+            precondition(summary.points.compactMap(\.netCost).reduce(0, +) == -399)
+            precondition(summary.points.compactMap(\.income).reduce(0, +) == 10301)
+        }
+        let monthEnd = CashFlowSeries.recentMonth(through: date(3, 31), calendar: calendar)
+        precondition(monthEnd.start == date(3, 1) && monthEnd.end == date(4, 1))
+        let february = CashFlowSeries.recentMonth(through: date(3, 31), offset: -1, calendar: calendar)
+        let january = CashFlowSeries.recentMonth(through: date(3, 31), offset: -2, calendar: calendar)
+        precondition(february.start == date(2, 1) && february.end == monthEnd.start)
+        precondition(january.start == date(1, 1) && january.end == february.start)
+        let returned = CashFlowSeries.recentMonth(through: date(3, 31), offset: 0, calendar: calendar)
+        precondition(returned == monthEnd)
+        let mixed = Array(entries.prefix(3))
+        for scale in [CashFlowSeries.Scale.transaction, .day, .month] {
+            let chart = CashFlowSeries(entries: mixed, range: recent, scale: scale, calendar: calendar)
+            precondition(mixed.count == 3 && chart.transactionCount == 2)
+            precondition(chart.points.compactMap(\.netCost).reduce(0, +) == 3600)
+        }
+        let newYear = CashFlowSeries.recentMonth(through: year.end.addingTimeInterval(3600), calendar: calendar)
+        precondition(newYear.start == date(12, 2) && newYear.end == year.end.addingTimeInterval(86400))
+        precondition(series(.transaction, newYear).points.map(\.id) == [.bill("nextYear")])
+
+        let dense = (0..<400).map { index in
+            CashFlowSeries.Entry(id: String(index), date: recent.start, income: nil, netCost: 100)
+        }
+        let edges: [CashFlowSeries.Entry] = [
+            .init(id: "before", date: recent.start.addingTimeInterval(-1), income: nil, netCost: 1),
+            .init(id: "last", date: recent.end.addingTimeInterval(-1), income: 100, netCost: 0),
+            .init(id: "after", date: recent.end, income: 100, netCost: 0)
+        ]
+        let all = CashFlowSeries(entries: dense + edges, range: recent, scale: .transaction, calendar: calendar)
+        precondition(Set(all.points.map(\.id)).count == 401 && all.points.count == 401)
+        precondition(all.point(at: 401)?.id == .bill("last"))
+        precondition(series(.transaction, year).points.count == 7)
+        print("Rolling month, per-bill navigation and partial bucket checks passed")
         print("Cash flow series checks passed")
     }
 }

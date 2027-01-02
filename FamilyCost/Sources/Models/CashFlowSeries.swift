@@ -1,9 +1,22 @@
 import Foundation
 
-/// Day charts use ordinal positions so payments with the same timestamp stay selectable.
+/// Ordinal positions keep even simultaneous payments individually selectable.
 struct CashFlowSeries {
-    enum Scale {
-        case transaction, day, month
+    enum Scale: String {
+        case transaction = "逐笔"
+        case day = "按日"
+        case month = "按月"
+    }
+
+    // Compute both boundaries from the original anchor. March 31 must survive a trip
+    // through February, with no overlap or skipped days between adjacent windows.
+    static func recentMonth(through date: Date, offset: Int = 0, calendar: Calendar = .current) -> DateInterval {
+        let anchor = calendar.startOfDay(for: date)
+        func boundary(_ delta: Int) -> Date {
+            let day = calendar.date(byAdding: .month, value: delta, to: anchor) ?? anchor
+            return calendar.dateInterval(of: .day, for: day)?.end ?? day
+        }
+        return DateInterval(start: boundary(offset - 1), end: boundary(offset))
     }
 
     struct Entry {
@@ -27,6 +40,7 @@ struct CashFlowSeries {
     }
 
     let scale: Scale
+    let transactionCount: Int
     let points: [Point]
 
     init(entries: [Entry], range: DateInterval, scale: Scale, now: Date = Date(),
@@ -35,6 +49,7 @@ struct CashFlowSeries {
         let included = entries.filter {
             $0.date >= range.start && $0.date < range.end && ($0.income != nil || $0.netCost != 0)
         }
+        transactionCount = included.count
         guard !included.isEmpty else { points = []; return }
 
         if scale == .transaction {
@@ -53,7 +68,8 @@ struct CashFlowSeries {
         let last = max(now, included.map(\.date).max() ?? range.start)
         var buckets: [Point] = []
         var indices: [Date: Int] = [:]
-        var start = range.start
+        // A custom range may start in the middle of its first calendar bucket.
+        var start = calendar.dateInterval(of: component, for: range.start)?.start ?? range.start
         while start < range.end && start <= last {
             indices[start] = buckets.count
             buckets.append(Point(id: .bucket(start), position: buckets.count + 1,

@@ -7,10 +7,18 @@ struct CashFlowChart: View {
     @State private var selection: CashFlowSeries.Point.ID?
     @State private var detail: TransactionRecord?
     private let records: [TransactionRecord]
+    @Binding private var summarize: Bool
+    private let summaryScale: CashFlowSeries.Scale?
+    private let range: DateInterval
     private let series: CashFlowSeries
 
-    init(records: [TransactionRecord], range: DateInterval, scale: CashFlowSeries.Scale) {
+    init(records: [TransactionRecord], range: DateInterval, summaryScale: CashFlowSeries.Scale?,
+         summarize: Binding<Bool>) {
         self.records = records
+        self.range = range
+        self.summaryScale = summaryScale
+        self._summarize = summarize
+        let scale: CashFlowSeries.Scale = summarize.wrappedValue ? (summaryScale ?? .transaction) : .transaction
         let entries = records.map { row in
             CashFlowSeries.Entry(id: row.id, date: row.occurredDate,
                                  income: row.type == .income ? row.amountCents : nil,
@@ -23,18 +31,31 @@ struct CashFlowChart: View {
         series.points.first { $0.id == selection } ?? series.points.last { $0.count > 0 }
     }
 
-    private var unit: String {
-        switch series.scale {
-        case .transaction: return "笔"
-        case .day: return "日"
-        case .month: return "月"
+    private func axisLabel(_ point: CashFlowSeries.Point) -> String {
+        switch point.id {
+        case .bill:
+            return "第\(point.position)笔"
+        case .bucket(let start):
+            let calendar = Calendar.current
+            let month = calendar.component(.month, from: start)
+            if series.scale == .month {
+                if calendar.isDate(range.start, equalTo: range.end.addingTimeInterval(-1), toGranularity: .year) {
+                    return "\(month)月"
+                }
+                return start.formatted(.dateTime.year(.twoDigits).month(.defaultDigits))
+            }
+            let day = calendar.component(.day, from: start)
+            if calendar.isDate(range.start, equalTo: range.end.addingTimeInterval(-1), toGranularity: .month) {
+                return "\(day)日"
+            }
+            return "\(month)/\(day)"
         }
     }
 
     private var ticks: [Double] {
         let count = series.points.count
         guard count > 1 else { return [1] }
-        let steps = min(count - 1, typeSize.isAccessibilitySize ? 2 : (series.scale == .transaction ? 3 : 4))
+        let steps = min(count - 1, typeSize.isAccessibilitySize ? 1 : (count > 99 ? 2 : 3))
         return (0...steps).map { 1 + (Double($0 * (count - 1)) / Double(steps)).rounded() }
     }
 
@@ -55,12 +76,7 @@ struct CashFlowChart: View {
                             }
                         }
                     } else {
-                        HStack {
-                            legend
-                            Spacer(minLength: 0)
-                            Text(series.scale == .transaction ? "逐笔" : "按" + unit)
-                                .font(.subheadline).foregroundStyle(.secondary)
-                        }
+                        legend
                     }
                     plot(point)
                 }
@@ -70,8 +86,30 @@ struct CashFlowChart: View {
                 Text("这段时间暂无收支").font(.subheadline).foregroundStyle(.secondary)
             }
         } header: {
-            Text("收支折线图")
+            HStack {
+                Text("收支折线图 · \(series.transactionCount) 笔")
+                Spacer(minLength: 8)
+                if let summaryScale, selected != nil {
+                    Menu {
+                        Picker("图表显示", selection: $summarize) {
+                            Text("逐笔").tag(false)
+                            Text(summaryScale.rawValue + "汇总").tag(true)
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(series.scale.rawValue)
+                            Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                        }
+                        .foregroundStyle(LedgerPalette.pine)
+                        .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("图表显示")
+                    .accessibilityValue(series.scale.rawValue)
+                }
+            }
         }
+        .onChange(of: series.scale) { _, _ in selection = nil }
         .listRowBackground(LedgerPalette.panel)
         .sheet(item: $detail) { bill in
             BillPager(bill, in: records.reversed().filter { $0.type == .income || $0.netCost != 0 })
@@ -113,7 +151,7 @@ struct CashFlowChart: View {
 
     private func plot(_ current: CashFlowSeries.Point) -> some View {
         let count = series.points.count
-        let size: CGFloat = count > 18 ? 12 : 28
+        let size: CGFloat = count > 80 ? 4 : (count > 18 ? 12 : 28)
         return Chart {
             RuleMark(x: .value("位置", Double(current.position)))
                 .foregroundStyle(Color.secondary.opacity(0.5))
@@ -145,10 +183,8 @@ struct CashFlowChart: View {
         .chartXScale(domain: 0.5...(Double(count) + 0.5))
         .chartXAxis {
             AxisMarks(values: ticks) { tick in
-                if let number = tick.as(Double.self) {
-                    AxisValueLabel {
-                        Text(series.scale == .transaction ? "第\(Int(number))笔" : "\(Int(number))" + unit)
-                    }
+                if let number = tick.as(Double.self), let point = series.point(at: number) {
+                    AxisValueLabel { Text(axisLabel(point)) }
                 }
             }
         }
@@ -176,7 +212,7 @@ struct CashFlowChart: View {
     }
 
     private func spokenValue(_ point: CashFlowSeries.Point) -> String {
-        var parts = [series.scale == .transaction ? "第\(point.position)笔" : "\(point.position)" + unit]
+        var parts = [axisLabel(point)]
         if let cost = point.netCost { parts.append("净支出" + MoneyFormat.ledgerAmount(cost)) }
         if let income = point.income { parts.append("收入" + MoneyFormat.ledgerAmount(income)) }
         return parts.joined(separator: "，")
@@ -188,7 +224,7 @@ struct CashFlowChart: View {
             if let bill = records.first(where: { $0.id == id }) {
                 Button { detail = bill } label: {
                     HStack(spacing: 8) {
-                        billLabel(bill, position: point.position)
+                        billLabel(bill)
                         Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
                     }.contentShape(Rectangle())
                 }
@@ -197,9 +233,10 @@ struct CashFlowChart: View {
             }
         case .bucket(let start):
             let byDay = series.scale == .day
-            let title = byDay ? start.formatted(.dateTime.month().day()) : start.formatted(.dateTime.year().month())
-            if point.count > 0, let range = Calendar.current.dateInterval(of: byDay ? .day : .month, for: start) {
-                NavigationLink(value: BillBreakdown.cashFlow(range, title)) {
+            let title = byDay ? start.formatted(.dateTime.year().month().day()) : start.formatted(.dateTime.year().month())
+            if point.count > 0, let bucket = Calendar.current.dateInterval(of: byDay ? .day : .month, for: start),
+               let included = bucket.intersection(with: range) {
+                NavigationLink(value: BillBreakdown.cashFlow(included, title)) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("\(title) · \(point.count) 笔").font(.subheadline.weight(.medium))
                         ViewThatFits(in: .horizontal) {
@@ -219,7 +256,19 @@ struct CashFlowChart: View {
         Text("收入 " + MoneyFormat.ledgerAmount(point.income ?? 0)).foregroundStyle(LedgerPalette.pine)
     }
 
-    private func billLabel(_ bill: TransactionRecord, position: Int) -> some View {
+    private func billTime(_ date: Date) -> String {
+        let last = range.end.addingTimeInterval(-1)
+        let calendar = Calendar.current
+        if calendar.isDate(range.start, inSameDayAs: last) {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        if calendar.isDate(range.start, equalTo: last, toGranularity: .year) {
+            return date.formatted(.dateTime.month(.defaultDigits).day().hour().minute())
+        }
+        return date.formatted(date: .numeric, time: .shortened)
+    }
+
+    private func billLabel(_ bill: TransactionRecord) -> some View {
         let category = BillCategory.find(bill.costCategory).name
         let title = maskNames || bill.merchant.isEmpty ? category : bill.merchant
         let kind = bill.type == .transfer ? "手续费" : bill.type == .refund ? "退款" : bill.type == .income ? "收入" : "支出"
@@ -230,7 +279,7 @@ struct CashFlowChart: View {
         return layout {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.body.weight(.medium)).lineLimit(2)
-                Text("第\(position)笔 · \(bill.occurredDate.formatted(date: .omitted, time: .shortened)) · \(kind)")
+                Text("\(billTime(bill.occurredDate)) · \(kind)")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

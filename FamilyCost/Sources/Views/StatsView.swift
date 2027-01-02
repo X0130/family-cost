@@ -2,16 +2,8 @@ import SwiftUI
 import Charts
 
 private enum ReportPeriod: String, CaseIterable {
-    case day = "日", month = "月", year = "年", week = "周", quarter = "季", custom = "自定"
-
-    var flowScale: CashFlowSeries.Scale? {
-        switch self {
-        case .day: return .transaction
-        case .month: return .day
-        case .year: return .month
-        case .week, .quarter, .custom: return nil
-        }
-    }
+    case day = "日", recentMonth = "近一月", month = "自然月", year = "年"
+    case week = "周", quarter = "季", custom = "自定"
 }
 
 private struct SpendingGroup: Identifiable {
@@ -29,7 +21,9 @@ enum BillBreakdown: Hashable {
 struct StatsView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @AppStorage("fc_hide_amounts") private var hideAmounts = false
-    @State private var period: ReportPeriod = .day
+    @State private var period: ReportPeriod = .recentMonth
+    @State private var recentOffset = 0
+    @State private var summarizeFlows = false
     @State private var dayAnchor = Date()
     @State private var today = Calendar.current.startOfDay(for: Date())
     @Environment(\.scenePhase) private var scenePhase
@@ -61,6 +55,7 @@ struct StatsView: View {
             let step = d.width < 0 ? 1 : -1
             let cal = Calendar.current
             switch period {
+            case .recentMonth: shiftRecentMonth(step)
             case .day: shiftDay(step)
             case .month: viewModel.shiftMonth(by:step)
             case .year: viewModel.shiftMonth(by:12*step)
@@ -82,6 +77,8 @@ struct StatsView: View {
         let cal = Calendar.current
         let anchor = viewModel.selectedMonth
         switch period {
+        case .recentMonth:
+            return CashFlowSeries.recentMonth(through: today, offset: recentOffset, calendar: cal)
         case .day:
             return cal.dateInterval(of: .day, for: dayAnchor) ?? DateInterval(start: cal.startOfDay(for: dayAnchor), duration: 86400)
         case .week:
@@ -96,6 +93,18 @@ struct StatsView: View {
             return DateInterval(start: start, end: cal.date(byAdding: .month, value: 3, to: start) ?? start)
         case .month, .year:
             return cal.dateInterval(of: period == .year ? .year : .month, for: anchor) ?? DateInterval(start: anchor, duration: 86400)
+        }
+    }
+
+    private var summaryScale: CashFlowSeries.Scale? {
+        switch period {
+        case .day: return nil
+        case .recentMonth, .month, .week: return .day
+        case .quarter, .year: return .month
+        case .custom:
+            let count = Calendar.current.dateComponents([.day], from: interval.start, to: interval.end).day ?? 1
+            if count < 2 { return nil }
+            return count <= 62 ? .day : .month
         }
     }
 
@@ -129,8 +138,9 @@ struct StatsView: View {
                     }
                 } else {
                     overview.simultaneousGesture(periodSwipe)
-                    if !hideAmounts, let scale = period.flowScale, !displayed.isEmpty {
-                        CashFlowChart(records: displayed, range: interval, scale: scale)
+                    if !hideAmounts, !displayed.isEmpty {
+                        CashFlowChart(records: displayed, range: interval, summaryScale: summaryScale,
+                                      summarize: $summarizeFlows)
                             .id("cashFlow-" + rangeID)
                     }
                     if period == .month && !hideAmounts {
@@ -197,12 +207,27 @@ struct StatsView: View {
         }
     }
 
+    private func shiftRecentMonth(_ delta: Int) {
+        recentOffset = min(0, recentOffset + delta)
+    }
+
+    private func selectCustom(_ range: DateInterval) {
+        customStart = range.start
+        customEnd = Calendar.current.startOfDay(for: range.end.addingTimeInterval(-1))
+        period = .custom
+    }
+
     private func changePeriod(_ next: ReportPeriod) {
         let calendar = Calendar.current
         let month = viewModel.selectedMonth
-        if period == .day && (next == .month || next == .year) {
-            if !calendar.isDate(month, equalTo: dayAnchor, toGranularity: .month) {
-                viewModel.selectedMonth = dayAnchor
+        if next == .recentMonth { recentOffset = 0 }
+        if period == .recentMonth && next == .day {
+            dayAnchor = calendar.startOfDay(for: interval.end.addingTimeInterval(-1))
+        }
+        if (period == .day || period == .recentMonth) && (next == .month || next == .year) {
+            let anchor = period == .recentMonth ? calendar.startOfDay(for: interval.end.addingTimeInterval(-1)) : dayAnchor
+            if !calendar.isDate(month, equalTo: anchor, toGranularity: .month) {
+                viewModel.selectedMonth = anchor
                 viewModel.reload()
             }
         } else if next == .day && (period == .month || period == .year) {
@@ -216,15 +241,15 @@ struct StatsView: View {
     }
 
     private var periodPicker: some View {
-        let main: [ReportPeriod] = [.day, .month, .year]
-        let options = main.contains(period) ? main : main + [period]
+        let main: [ReportPeriod] = [.day, .recentMonth, .month, .year]
+        let options = main.contains(period) ? main : [.day, .recentMonth, period, .year]
         return HStack(spacing: 8) {
             Picker("时间范围", selection: Binding(get: { period }, set: changePeriod)) {
                 ForEach(options, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
             Menu {
-                ForEach(ReportPeriod.allCases.filter { !main.contains($0) }, id: \.self) { option in
+                ForEach(ReportPeriod.allCases.filter { !options.contains($0) }, id: \.self) { option in
                     Button(option.rawValue) { changePeriod(option) }
                 }
             } label: {
@@ -232,7 +257,7 @@ struct StatsView: View {
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("更多时间范围")
-            .accessibilityHint("周、季或自定日期")
+            .accessibilityHint(ReportPeriod.allCases.filter { !options.contains($0) }.map(\.rawValue).joined(separator: "、"))
         }
     }
 
@@ -273,7 +298,7 @@ struct StatsView: View {
                 }
                 if viewModel.scope != .personal {
                     FamilyShares(rows: displayed)
-                    if period != .month { NavigationLink("收支明细", value:BillBreakdown.all) }
+                    if period != .month { NavigationLink("全部账单", value:BillBreakdown.all) }
                 }
                 if viewModel.scope == .all { members }
                 if period == .month && hideAmounts {
@@ -293,6 +318,27 @@ struct StatsView: View {
 
     @ViewBuilder private var periodControls: some View {
         switch period {
+        case .recentMonth:
+            HStack(spacing: 0) {
+                Button { shiftRecentMonth(-1) } label: {
+                    Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                }.accessibilityLabel("前一个月")
+                Button { selectCustom(interval) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "calendar")
+                        Text(dateRange).monospacedDigit().minimumScaleFactor(0.8)
+                        Image(systemName: "chevron.down").font(.caption)
+                    }
+                    .font(.subheadline)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel(dateRange)
+                .accessibilityHint("自定起止日期")
+                Button { shiftRecentMonth(1) } label: {
+                    Image(systemName: "chevron.right").frame(width: 44, height: 44)
+                }.disabled(recentOffset == 0).accessibilityLabel("后一个月")
+            }.buttonStyle(.plain)
         case .day:
             HStack(spacing: 0) {
                 Button { shiftDay(-1) } label: {
@@ -381,7 +427,7 @@ struct StatsView: View {
         case .familyMember(let id, let name):
             BillList(title: name, records: displayed.filter { $0.isFamilyBill && $0.netCost != 0 && $0.paidByMemberId == id })
         case .all:
-            BillList(title: "收支明细", records: displayed)
+            BillList(title: "全部账单", records: displayed)
         case .category(let id):
             BillList(title: BillCategory.find(id).name,
                      records: displayed.filter { $0.netCost != 0 && $0.costCategory == id })
@@ -447,7 +493,7 @@ struct StatsView: View {
             if rows.isEmpty {
                 Text("这段时间还没有账单").font(.subheadline).foregroundStyle(.secondary)
             } else {
-                DisclosureGroup("收支明细 · \(rows.count) 笔") {
+                DisclosureGroup("全部账单 · \(rows.count) 笔") {
                     NavigationLink(value:BillBreakdown.gross) { LabeledContent("消费及手续费", value:money(gross)) }
                     NavigationLink(value:BillBreakdown.refunds) { LabeledContent("退款", value:money(gross - net)) }
                     if let rise = biggestIncrease {
