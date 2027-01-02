@@ -124,6 +124,7 @@ final class DatabaseManager {
 
     #if DEBUG || (targetEnvironment(simulator) && FAMILY_TESTFLIGHT)
     init(testFile: URL) throws {
+        sendsAlerts = false
         let testPool = try DatabasePool(path: testFile.path)
         try migrator.migrate(testPool)
         pool = testPool
@@ -131,6 +132,7 @@ final class DatabaseManager {
     }
     #endif
 
+    private var sendsAlerts = true
     private init() {
         let url = Self.resolveDatabaseURL()
         var config = Configuration()
@@ -467,6 +469,11 @@ final class DatabaseManager {
         }
         migrator.registerMigration("v15_pocket_payment") { db in
             try db.execute(sql:"ALTER TABLE pocket_notices ADD COLUMN payment INTEGER")
+        }
+        // Local only. The same family bill can arrive over NAS and LAN repeatedly.
+        migrator.registerMigration("v16_expense_delivery") { db in
+            try db.execute(sql:"ALTER TABLE transactions ADD COLUMN pocket_incoming INTEGER")
+            try db.execute(sql:"CREATE TABLE expense_alerts(bill TEXT PRIMARY KEY NOT NULL, delivered INTEGER NOT NULL DEFAULT 0)")
         }
         return migrator
     }
@@ -853,7 +860,9 @@ final class DatabaseManager {
                 }
             }
             try Self.validateAmounts(tx,in:db)
-            return try Self.insert(tx,in:db,manual:false,priorTransfer:priorTransfer)
+            let result = try Self.insert(tx,in:db,manual:false,priorTransfer:priorTransfer)
+            if !result.isDuplicate { try queueExpenses([result.record],in:db) }
+            return result
         }
     }
 
@@ -1059,6 +1068,57 @@ final class DatabaseManager {
         }
     }
 
+    func recheckPocket(_ original:TransactionRecord,payer:String,pocket:String,counter:String?,category:String) throws -> TransactionRecord {
+        guard let name = try receiptMembers()[payer] else { throw LedgerError("请选择家庭成员") }
+        return try dbPool.write { db in
+            guard var row = try TransactionRecord.fetchOne(db,key:original.id), row == original,
+                  row.canRecheckPocket else { throw LedgerError("账单已变化，请重新打开核对") }
+            func shared(_ id:String) throws -> Account {
+                guard let account = try Account.fetchOne(db,key:id),
+                      account.scope == .shared, account.ledgerId == Self.familyLedgerID,
+                      !account.isDeleted, !WalletPrefs.archived.contains(id) else { throw LedgerError("请重选有效的家庭账户") }
+                return account
+            }
+            let wallet = try shared(pocket)
+            guard wallet.isAlipayPocket, pocket != counter else { throw LedgerError("请检查转入和转出账户") }
+            let other = try counter.map(shared)
+            let cards = try Account.fetchAll(db).filter { $0.scope == .shared && $0.isAlipayPocket }
+            guard let incoming = row.pocketDirection(cards) else {
+                throw LedgerError("这笔旧转账无法确定原始方向，请在账单详情中编辑")
+            }
+            row.pocketIncoming = incoming
+            let source = incoming ? (other ?? wallet) : wallet
+            let kind:TransactionType = other == nil ? (incoming ? .income : .expense) : .transfer
+            if kind != row.type || source.id != row.accountId || payer != row.paidByMemberId {
+                try Self.checkLedgerChange(row,in:db)
+                guard row.feeCents == 0 else { throw LedgerError("请先核对原单手续费") }
+            }
+            guard kind == .transfer || (BillCategory.find(category).id == category && BillCategory.find(category).type == kind)
+            else { throw LedgerError("请重新选择分类") }
+            if (kind != row.type || row.merchant.hasPrefix("小荷包 · ")) && row.merchant.hasPrefix("小荷包") {
+                row.merchant = kind == .transfer ? (incoming ? "小荷包转入" : "小荷包转出") : "小荷包 · " + BillCategory.find(category).name
+            }
+            row.type = kind
+            row.accountId = source.id
+            row.targetAccountId = other == nil ? nil : (incoming ? wallet.id : other?.id)
+            row.paymentLabel = source.name
+            row.categoryId = kind == .transfer ? "transfer" : category
+            row.paidByMemberId = payer
+            row.paidByName = name
+            row.pocketCheckerID = currentMemberId
+            row.pocketCheckedBy = currentMemberName
+            row.pocketCheckedAt = Int64(Date().timeIntervalSince1970 * 1000)
+            row.updatedAt = max(original.updatedAt + 1,Int64(Date().timeIntervalSince1970))
+            row.detailsRevision = row.updatedAt
+            row.categoryRevision = row.updatedAt
+            try Self.validateAmounts(row,in:db)
+            try row.update(db)
+            if original.categoryId != row.categoryId { try Self.updateLinkedRefunds(for:row,in:db) }
+            if original.type != .expense { try queueExpenses([row],in:db) }
+            return row
+        }
+    }
+
     func insertPocket(_ edits:[PocketWrite], account:Account, additional:[Account] = []) throws -> [TransactionRecord] {
         let checker = currentMemberId, checkerName = currentMemberName
         let time = Int64(Date().timeIntervalSince1970 * 1000)
@@ -1109,6 +1169,7 @@ final class DatabaseManager {
                     }
                     // The original receipt time is shared by every checker, even across months.
                     guard pending.received <= time / 1000 else { throw LedgerError("通知时间晚于本机时间，请检查系统时间或稍后重试。") }
+                    tx.pocketIncoming = pending.incoming
                     tx.occurredAt = pending.received
                     let signal = PocketSignal(pending)
                     let similar = signal.candidates(in:rows + saved)
@@ -1147,6 +1208,7 @@ final class DatabaseManager {
                 saved.append(row)
                 for id in pockets.keys { indices[id,default:PocketIndex()].add(row.pocketKey(id)) }
             }
+            try queueExpenses(saved,in:db)
             return saved
         }
     }
@@ -1455,6 +1517,7 @@ final class DatabaseManager {
             tx.needsReview = tx.unresolvedTransfer || tx.duplicateOf != nil
             tx.updatedAt = now
             try tx.update(db)
+            if original.needsReview { try queueExpenses([tx],in:db) }
             if remember && tx.type == .expense {
                 let key = BillResolver.normalizeMerchantKey(tx.merchant)
                 try upsertMerchantRule(db: db, key: key, categoryId: tx.categoryId, ledgerId: tx.ledgerId, now: now)
@@ -1658,6 +1721,7 @@ final class DatabaseManager {
             tx.needsReview = false
             tx.updatedAt = max(now, tx.updatedAt + 1)
             try tx.update(db)
+            try queueExpenses([tx],in:db)
             return tx
         }
     }
@@ -1893,6 +1957,7 @@ final class DatabaseManager {
                     updated.needsReview = updated.unresolvedTransfer
                 }
             }
+            if let direction = local.pocketIncoming { updated.pocketIncoming = direction }
             if updated.pocketCheckerID == nil && !updated.isDeleted {
                 updated.pocketCheckerID = local.pocketCheckerID
                 updated.pocketCheckedBy = local.pocketCheckedBy
@@ -2140,6 +2205,40 @@ final class DatabaseManager {
         }
     }
 
+    // Persist in the same transaction as the bill. A replay cannot replace
+    // the delivered state. Nothing in this table is included in family sync.
+    private func queueExpenses(_ rows:[TransactionRecord],in db:Database) throws {
+        guard FamilyExpenseAlerts.enabled || !sendsAlerts else { return }
+        for row in rows where FamilyExpenseAlerts.qualifies(row) {
+            try db.execute(sql:"INSERT OR IGNORE INTO expense_alerts(bill) VALUES (?)",arguments:[row.id])
+        }
+    }
+
+    func pendingExpenseAlerts() throws -> [String] {
+        try dbPool.read { db in
+            try String.fetchAll(db,sql:"SELECT bill FROM expense_alerts WHERE delivered=0 ORDER BY rowid")
+        }
+    }
+
+    func acknowledgeExpense(_ id:String) throws {
+        try dbPool.write { db in
+            try db.execute(sql:"UPDATE expense_alerts SET delivered=1 WHERE bill=?",arguments:[id])
+        }
+    }
+
+    func dismissPendingExpenses() throws {
+        try dbPool.write { db in
+            try db.execute(sql:"UPDATE expense_alerts SET delivered=1 WHERE delivered=0")
+        }
+    }
+
+    func notifyFamilyExpenses(_ rows:[TransactionRecord]) {
+        guard sendsAlerts, FamilyExpenseAlerts.enabled, rows.contains(where:FamilyExpenseAlerts.qualifies) else { return }
+        // Also covers a pending SMS being resolved through the regular bill editor.
+        try? dbPool.write { db in try queueExpenses(rows,in:db) }
+        FamilyExpenseAlerts.resume()
+    }
+
     func applyFamilySyncPacket(_ packet: FamilySyncPacket) throws -> Int {
         var merged = 0
         var notify = false
@@ -2149,6 +2248,9 @@ final class DatabaseManager {
         let threshold = (configured > 0 ? min(configured,100000) : 1000) * 100
         let now = Int64(Date().timeIntervalSince1970)
         let enabled = AutoNotifyPreference.isEnabled
+        let perExpense = FamilyExpenseAlerts.enabled || !sendsAlerts
+        let since = sendsAlerts ? FamilyExpenseAlerts.since : 1
+        var expenses = [TransactionRecord]()
         try dbPool.write { db in
             if !UserDefaults.standard.bool(forKey:"fc15_localOnly") {
                 merged += try Self.applyInbox(packet.familyTransactions,db:db)
@@ -2164,10 +2266,12 @@ final class DatabaseManager {
             var checkNotices = false
             var captures = Set<String>()
             for tx in packet.familyTransactions where tx.ledgerId == Self.familyLedgerID {
-                let qualifies = enabled && !notify && !tx.isDeleted && !tx.needsReview &&
+                let expense = perExpense && FamilyExpenseAlerts.qualifies(tx)
+                let qualifies = !expense && enabled && !notify && !tx.isDeleted && !tx.needsReview &&
                     tx.type == .expense && tx.amountCents >= threshold && tx.paidByMemberId != owner &&
                     tx.occurredAt >= now - 86400 && tx.occurredAt <= now && tx.duplicateOf == nil
-                let fresh = qualifies ? try TransactionRecord.fetchOne(db, key: tx.id) == nil : false
+                let previous = (expense || qualifies) ? try TransactionRecord.fetchOne(db,key:tx.id) : nil
+                let fresh = qualifies && previous == nil
                 let hasComment = !tx.isDeleted && !tx.partnerComment.isEmpty && tx.ackRevision >= now - 86400 && tx.paidByMemberId == owner && tx.partnerAckBy != currentMemberName
                 let oldAck = hasComment ? try TransactionRecord.fetchOne(db,key:tx.id)?.ackRevision : nil
                 if try mergeTransaction(tx, db: db) {
@@ -2176,12 +2280,21 @@ final class DatabaseManager {
                     if hasComment && (oldAck ?? 0) < tx.ackRevision { message = true }
                     merged += 1
                     if fresh { notify = true }
+                    if expense && (previous?.needsReview == true ||
+                        (previous?.type == .transfer && previous?.isDeleted == false) ||
+                        (previous == nil && since > 0 &&
+                        FamilyExpenseAlerts.recent(tx,since:since,now:now))) { expenses.append(tx) }
                 }
             }
 
             if checkNotices { merged += try Self.reviewIndependentNotices(db) }
             merged += try Self.reviewSyncedCaptures(db,ids:captures)
             if merged > 0 { merged += try Self.normalizeCaptureLinks(db) }
+
+            // Only rows still counted after duplicate reconciliation are eligible.
+            expenses = try expenses.compactMap { try TransactionRecord.fetchOne(db,key:$0.id) }
+                .filter(FamilyExpenseAlerts.qualifies)
+            try queueExpenses(expenses,in:db)
 
             let remoteBudgetTs = packet.familyBudgetUpdatedAt ?? Int64(Date().timeIntervalSince1970)
             if var family = try Ledger.fetchOne(db, key: Self.familyLedgerID),
@@ -2214,6 +2327,7 @@ final class DatabaseManager {
         }
         let incoming = packet.familyTransactions.filter { $0.ledgerId == Self.familyLedgerID && !$0.isDeleted }.map(\.categoryId)
         CategoryCatalog.include(incoming + (packet.recurringItems ?? []).filter { !$0.isDeleted && !$0.personal }.map(\.categoryId))
+        if sendsAlerts && !expenses.isEmpty { FamilyExpenseAlerts.resume() }
         if notify { AutoNotifyPreference.postFamilyAlert() }
         if message { AutoNotifyPreference.postComment() }
         if let url = packet.sharedShortcutURL?.trimmingCharacters(in: .whitespacesAndNewlines),

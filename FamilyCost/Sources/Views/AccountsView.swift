@@ -91,12 +91,7 @@ struct AccountsView: View {
                 Section {
                     NavigationLink { MonthlyPlans() } label: {
                         LabeledContent {
-                            if viewModel.visiblePlans.isEmpty {
-                                Text("转账、车贷、房租").font(.subheadline)
-                            } else {
-                                let count = viewModel.visiblePlans.filter { $0.due(in: Date()) != nil }.count
-                                Text("本月 \(count) 笔").font(.subheadline)
-                            }
+                            PlanPreview().font(.subheadline)
                         } label: {
                             Label("定期计划", systemImage: "calendar.badge.clock")
                         }
@@ -1074,5 +1069,58 @@ private struct EditAccountSheet: View {
                 keywordsText = keywords.joined(separator: ",")
             }
         }
+    }
+}
+
+private struct PlanPreview:View {
+    @EnvironmentObject private var model:AppViewModel
+    @AppStorage("fc15_mask_names") private var mask = false
+    @State private var now = Date()
+    @State private var states:[String:PlanPaymentState] = [:]
+    @State private var failed = false
+
+    private var summary:String {
+        let plans = model.visiblePlans
+        guard !plans.isEmpty else { return "转账、车贷、房租" }
+        guard !failed else { return "点开重新加载" }
+        let due = plans.filter { $0.due(in:now) != nil }
+        guard !due.isEmpty else { return "本月暂无安排" }
+        guard due.allSatisfy({ states[$0.id] != nil }) else { return "查看安排" }
+        let pending = due.filter { states[$0.id]?.booked != true && states[$0.id] != .removed }
+        let repair = pending.filter { item in
+            if item.isTransfer { return model.planPair(item) == nil }
+            return item.automaticFrom != nil && !item.paymentAccountID.isEmpty &&
+                !model.planAccounts(personal:item.personal).contains { $0.id == item.paymentAccountID && item.accepts($0) }
+        }
+        if !repair.isEmpty { return "\(repair.count) 笔需重选账户" }
+        let review = pending.filter { item in
+            states[item.id] != .pending ||
+            model.deferredMonths[item.id]?.contains(ScheduleMath.monthIndex(now)) == true ||
+            (item.due(in:now) ?? now) < Calendar.current.startOfDay(for:now)
+        }
+        if !review.isEmpty { return "\(review.count) 笔待核对" }
+        guard let next = pending.min(by:{ ($0.due(in:now) ?? now) < ($1.due(in:now) ?? now) }),
+              let day = next.due(in:now) else {
+            return due.contains { states[$0.id] == .removed } ? "本月已处理" : "本月已全部入账"
+        }
+        let date = Calendar.current.isDateInToday(day) ? "今天" : "\(Calendar.current.component(.day,from:day)) 日"
+        return date + " · " + (mask ? "待入账" : next.name)
+    }
+
+    var body:some View {
+        Text(summary).lineLimit(2).multilineTextAlignment(.trailing)
+            .onReceive(NotificationCenter.default.publisher(for:.NSCalendarDayChanged)) { _ in now = Date() }
+            .onReceive(NotificationCenter.default.publisher(for:UIApplication.didBecomeActiveNotification)) { _ in now = Date() }
+            .task(id:"\(now)-\(model.dataRevision)-\(model.scope.rawValue)") {
+                let plans = model.visiblePlans, month = now
+                do {
+                    let result = try await Task.detached(priority:.utility) {
+                        try DatabaseManager.shared.paymentStates(plans,in:month)
+                    }.value
+                    guard !Task.isCancelled else { return }
+                    states = result
+                    failed = false
+                } catch { if !Task.isCancelled { failed = true } }
+            }
     }
 }

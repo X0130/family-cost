@@ -47,7 +47,6 @@ struct BalanceSummary: View {
                 .foregroundStyle(hidden || assets == debt ? Color.primary : assets > debt ? LedgerPalette.pine : LedgerPalette.outflow)
                 .font(.system(.largeTitle,design:.rounded,weight:.bold).monospacedDigit())
                 .lineLimit(1).minimumScaleFactor(0.55)
-                .contentTransition(.numericText()).animation(.snappy,value:totals.net)
             if !hidden && debt > 0 {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 18) { Text("资产 " + amount(assets)); Text("负债 " + amount(debt)) }

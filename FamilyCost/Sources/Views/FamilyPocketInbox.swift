@@ -106,6 +106,13 @@ struct PocketInboxList:View {
         let excluded = Set(model.stagedIgnores.map(\.id))
         return notices.filter { !excluded.contains($0.id) && filter.includes($0) }
     }
+    private func selectionTitle(_ rows:[PocketNotice]) -> String {
+        let cents = rows.reduce(0) { $0 + $1.cents }
+        return "核对 \(rows.count) 笔 · " + MoneyFormat.yuan(fromCents:cents)
+    }
+    private func select(_ note:PocketNotice) {
+        if !selected.insert(note.id).inserted { selected.remove(note.id) }
+    }
     private func isSplit(_ group:PocketGroup) -> Bool {
         group.combined && group.all.contains { split.contains($0.id) }
     }
@@ -177,7 +184,7 @@ struct PocketInboxList:View {
                         if accounts.isEmpty { settingsOpen = true }
                         else { batch = PocketSelection(rows:chosen) }
                     } label: {
-                        Text(accounts.isEmpty ? "设置家庭小荷包" : "核对所选 \(chosen.count) 笔")
+                        Text(accounts.isEmpty ? "设置家庭小荷包" : selectionTitle(chosen))
                             .font(.headline).frame(maxWidth:.infinity,minHeight:36)
                     }.buttonStyle(.borderedProminent).controlSize(.large)
                         .frame(maxWidth:580).padding().background(.bar)
@@ -193,7 +200,7 @@ struct PocketInboxList:View {
             }
         }
         .sheet(item:$batch,onDismiss:editorClosed) { snapshot in
-            PocketBatchReview(notes:snapshot.rows,accounts:accounts) { bills in
+            PocketBatchReview(original:snapshot.rows,accounts:accounts) { bills in
                 postedIDs = bills.map(\.id)
             }
         }
@@ -248,7 +255,7 @@ struct PocketInboxList:View {
                     .frame(minWidth:44).accessibilityLabel("单独核对")
             } else {
                 Button {
-                    if picked { selected.remove(note.id) } else { selected.insert(note.id) }
+                    select(note)
                 } label: {
                     Image(systemName:picked ? "checkmark.circle.fill" : "circle")
                         .font(.system(size:mark))
@@ -259,7 +266,8 @@ struct PocketInboxList:View {
                     .accessibilityAddTraits(picked ? .isSelected : [])
             }
             Button {
-                if accounts.isEmpty { settingsOpen = true } else { inspecting = PocketGroup(first:note) }
+                if !selected.isEmpty && !separate { select(note) }
+                else if accounts.isEmpty { settingsOpen = true } else { inspecting = PocketGroup(first:note) }
             } label: {
                 VStack(alignment:.leading,spacing:5) {
                     ViewThatFits(in:.horizontal) {
@@ -277,7 +285,8 @@ struct PocketInboxList:View {
                         .font(.footnote).foregroundStyle(.secondary)
 
                 }.frame(maxWidth:.infinity,minHeight:48,alignment:.leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityHint("单独核对这笔通知")
+            }.buttonStyle(.plain).accessibilityHint(selected.isEmpty || separate ? "单独核对这笔通知" : (picked ? "取消选择" : "加入所选通知"))
+                .accessibilityAddTraits(picked ? .isSelected : [])
         }
         .swipeActions(allowsFullSwipe:false) {
             Button("忽略",role:.destructive) { ignoring = note }
@@ -314,7 +323,10 @@ struct PocketBatchPurpose {
 private struct PocketBatchReview:View {
     @EnvironmentObject private var model:AppViewModel
     @Environment(\.dismiss) private var dismiss
-    let notes:[PocketNotice]
+    @Environment(\.pocketSessionVisible) private var sessionVisible
+    let original:[PocketNotice]
+    @State private var removed = Set<String>()
+    private var notes:[PocketNotice] { original.filter { !removed.contains($0.id) } }
     let accounts:[Account]
     let saved:([TransactionRecord])->Void
     @State private var outgoing = PocketBatchPurpose.suggested(.outgoing)
@@ -361,17 +373,23 @@ private struct PocketBatchReview:View {
     var body:some View {
         NavigationStack {
             Form {
+                if !removed.isEmpty {
+                    Section {
+                        Label("\(removed.count) 笔已处理或有变化，已从本次核对中移除",systemImage:"person.2")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
                 purpose($payments,kind:.payment)
                 purpose($outgoing,kind:.outgoing)
                 purpose($incoming,kind:.incoming)
-                Section("家庭小荷包") {
+                if !notes.isEmpty { Section("家庭小荷包") {
                     ForEach(pockets,id:\.self) { name in
                         Picker(name,selection:Binding(get:{ destinations[name] ?? "" },set:{ destinations[name] = $0 })) {
                             Text("请选择").tag("")
                             ForEach(accounts) { Text($0.name).tag($0.id) }
                         }
                     }
-                }
+                } }
                 if !visibleNames.isEmpty {
                     Section("对应成员") {
                         ForEach(visibleNames,id:\.self) { name in
@@ -396,9 +414,12 @@ private struct PocketBatchReview:View {
             .safeAreaInset(edge:.bottom) {
                 VStack(spacing:6) {
                     Text("核对人 · " + model.memberName).font(.footnote).foregroundStyle(.secondary)
-                    Button { commit() } label: {
-                        Text("确认 \(notes.count) 笔并入账").font(.headline).frame(maxWidth:.infinity,minHeight:36)
-                    }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!ready)
+                    Button {
+                        if notes.isEmpty { dismiss() } else { commit() }
+                    } label: {
+                        Text(notes.isEmpty ? "返回列表" : (removed.isEmpty ? "确认 \(notes.count) 笔并入账" : "确认剩余 \(notes.count) 笔并入账"))
+                            .font(.headline).frame(maxWidth:.infinity,minHeight:36)
+                    }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!notes.isEmpty && !ready)
                 }.frame(maxWidth:580).padding().background(.bar)
             }
             .task { if members.isEmpty { load() } }
@@ -452,11 +473,21 @@ private struct PocketBatchReview:View {
         } catch { issue = error.localizedDescription }
     }
 
+    // Keep the form values, but never silently commit a smaller selection.
+    private func selectionChanged() throws -> Bool {
+        let live = try DatabaseManager.shared.pendingPocketNotices()
+        let dropped = PocketBatchChanges.removed(from:notes,live:live)
+        guard !dropped.isEmpty else { return false }
+        removed.formUnion(dropped)
+        return true
+    }
+
     private func commit() {
         guard ready else { return }
         submitting = true
         defer { submitting = false }
         do {
+            guard try !selectionChanged() else { return }
             let targets = accounts.filter { destinations.values.contains($0.id) }
             guard let first = targets.first else { throw LedgerError("请选择小荷包") }
             let edits = try notes.map { note -> PocketWrite in
@@ -465,14 +496,24 @@ private struct PocketBatchReview:View {
                 let type = choice(for:note)
                 return try type.write(note,account:account,others:counters,payer:payer,members:members)
             }
-            let bills = try model.recordPocket(edits,account:first,additional:Array(targets.dropFirst()))
+            let bills = try model.recordPocket(edits,account:first,additional:Array(targets.dropFirst()),sessionVisible:sessionVisible)
             if remember {
-                for (name,id) in payers where id != remembered[name] {
+                for (name,id) in payers where names.contains(name) && id != remembered[name] {
                     DatabaseManager.shared.rememberReceiptPayer(id,label:name)
                 }
             }
             saved(bills)
             dismiss()
-        } catch { issue = error.localizedDescription }
+        } catch {
+            if (try? selectionChanged()) != true { issue = error.localizedDescription }
+        }
+    }
+}
+
+enum PocketBatchChanges {
+    static func removed(from selection:[PocketNotice],live:[PocketNotice]) -> Set<String> {
+        let singles = PocketGroup.make(live).filter { !$0.combined }.map(\.first)
+        let available = Dictionary(uniqueKeysWithValues:singles.map { ($0.id,$0) })
+        return Set(selection.filter { available[$0.id] != $0 }.map(\.id))
     }
 }

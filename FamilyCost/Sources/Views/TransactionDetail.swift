@@ -22,6 +22,7 @@ struct TransactionDetail: View {
     @State private var current: TransactionRecord
     @State private var comment = ""
     @State private var action: Action?
+    @State private var recheck:TransactionRecord?
     @State private var deleting = false
 
     private func move(family: Bool) {
@@ -229,6 +230,9 @@ struct TransactionDetail: View {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.tint(.primary) }
                 ToolbarItem(placement:.primaryAction) {
                     Menu {
+                        if current.canRecheckPocket && !hidden {
+                            Button("重新核对",systemImage:"checkmark.circle") { recheck = current }
+                        }
                         Button { action = .edit } label: { Label("编辑账单", systemImage:"pencil") }
                         Button { historyOpen = true } label: { Label("修改记录", systemImage:"clock.arrow.circlepath") }
                         Divider()
@@ -244,6 +248,7 @@ struct TransactionDetail: View {
                 }
             }
             .ledgerAlert(model)
+            .sheet(item:$recheck) { PocketRecheck(original:$0) }
             .sheet(item: $action) { item in
                 if item == .amount {
                     BillNumberEditor(original:current,submit: { next in

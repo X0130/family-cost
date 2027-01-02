@@ -454,6 +454,7 @@ final class AppViewModel: ObservableObject {
         guard let updated = attempt({
             try DatabaseManager.shared.saveEdit(original: original, draft: draft, remember: remember)
         }) else { return false }
+        if original.needsReview { DatabaseManager.shared.notifyFamilyExpenses([updated]) }
         if updated.ledgerId == DatabaseManager.familyLedgerID || original.ledgerId == DatabaseManager.familyLedgerID {
             Task { await CloudKitSyncManager.shared.enqueueTransactionUpload(updated) }
             triggerRemoteSync(reason: "编辑账单")
@@ -475,6 +476,7 @@ final class AppViewModel: ObservableObject {
 
     func confirmReview(for tx:TransactionRecord, source:String? = nil, target:String? = nil, remember:Bool = false) {
         if let updated = change({ try DatabaseManager.shared.confirmTransactionReview(id:tx.id,source:source,target:target,expected:tx) }) {
+            DatabaseManager.shared.notifyFamilyExpenses([updated])
             if remember, tx.requiresAccount, let id = updated.accountId {
                 UserDefaults.standard.set(id,forKey:tx.accountPreference)
             }
@@ -812,13 +814,22 @@ final class AppViewModel: ObservableObject {
 
     // MARK: - Official WeChat / Alipay CSV Reconciler
 
-    func recordPocket(_ edits:[PocketWrite], account:Account, additional:[Account] = []) throws -> [TransactionRecord] {
+    func recheckPocket(_ original:TransactionRecord,payer:String,pocket:String,counter:String?,category:String) throws {
         guard scope != .personal, !UserDefaults.standard.bool(forKey:"fc15_localOnly"),
-              !UserDefaults.standard.bool(forKey:"fc_hide_amounts"),
+              !UserDefaults.standard.bool(forKey:"fc_hide_amounts") else { throw LedgerError("请在家庭账本中显示金额后重试") }
+        let saved = try DatabaseManager.shared.recheckPocket(original,payer:payer,pocket:pocket,counter:counter,category:category)
+        if original.type != .expense { DatabaseManager.shared.notifyFamilyExpenses([saved]) }
+        syncChanges([saved])
+    }
+
+    func recordPocket(_ edits:[PocketWrite], account:Account, additional:[Account] = [], sessionVisible:Bool = false) throws -> [TransactionRecord] {
+        guard scope != .personal, !UserDefaults.standard.bool(forKey:"fc15_localOnly"),
+              (sessionVisible || !UserDefaults.standard.bool(forKey:"fc_hide_amounts")),
               sharedAccounts.contains(where:{ $0.account == account }) else {
             throw LedgerError("请在家庭账本中重新核对小荷包")
         }
         let saved = try DatabaseManager.shared.insertPocket(edits,account:account,additional:additional)
+        DatabaseManager.shared.notifyFamilyExpenses(saved)
         NotificationCenter.default.post(name:.pocketInboxChanged,object:nil)
         syncChanges(saved)
         return saved
@@ -888,6 +899,7 @@ final class AppViewModel: ObservableObject {
         guard let saved = attempt({
             try DatabaseManager.shared.keepOriginal(original,copies:copies,source:source)
         }) else { return }
+        if original.needsReview { DatabaseManager.shared.notifyFamilyExpenses(saved) }
         showUndoToast(message:"已保留原单，可恢复 \(copies.count) 条待核对记录",ids:copies.map(\.id))
         syncChanges(saved)
     }
@@ -896,6 +908,7 @@ final class AppViewModel: ObservableObject {
         guard let rows = attempt({
             try DatabaseManager.shared.completeOriginal(original,discarding:copy,source:source)
         }) else { return }
+        DatabaseManager.shared.notifyFamilyExpenses(rows)
         showUndoToast(message:"原单已入账，可恢复另一笔待核对记录",ids:[copy.id])
         syncChanges(rows)
     }

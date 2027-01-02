@@ -35,6 +35,25 @@ struct LedgerHomeView: View {
     @AppStorage("fc15_localOnly") private var localOnly = false
     @State private var showPocket = false
     @State private var pocketCount = 0
+    @State private var retryingFamily = false
+
+    private var familyRetry: some View {
+        Button {
+            guard !retryingFamily else { return }
+            retryingFamily = true
+            Task {
+                await viewModel.refreshFromCloud()
+                refreshPocketCount()
+                retryingFamily = false
+            }
+        } label: {
+            HStack {
+                Label("家庭账单暂未同步",systemImage:"icloud.slash").foregroundStyle(.secondary)
+                Spacer()
+                Text(retryingFamily ? "同步中…" : "重试").fixedSize()
+            }.font(.subheadline).frame(minHeight:44).contentShape(Rectangle())
+        }.disabled(retryingFamily)
+    }
 
     private func refreshPocketCount() {
         do {
@@ -56,7 +75,9 @@ struct LedgerHomeView: View {
             HStack(spacing:10) {
                 Label("待核对",systemImage:"tray")
                 Spacer(minLength:4)
-                Text("\(pendingCount) 项").fontWeight(.semibold).foregroundStyle(LedgerPalette.pine)
+                Text("\(pendingCount) 项")
+                    .contentTransition(reduceMotion ? .identity : .numericText(value:Double(pendingCount)))
+                    .fontWeight(.semibold).foregroundStyle(LedgerPalette.pine)
                 Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
             }.frame(minHeight:44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityHint("查看全部月份的待核对事项")
@@ -347,7 +368,12 @@ struct LedgerHomeView: View {
                 }
             }
 
-            if !filtering && !selecting && pendingCount > 0 { reviewEntry }
+            if !filtering && !selecting {
+                if !localOnly && viewModel.scope != .personal && viewModel.familySyncFailed { familyRetry }
+                if pendingCount > 0 {
+                    reviewEntry.transition(reduceMotion ? .identity : .opacity.combined(with:.move(edge:.top)))
+                }
+            }
 
             if range != .month && loadedHistoryKey != historyKey {
                 ProgressView("正在查找账单…").frame(maxWidth: .infinity)
@@ -387,6 +413,7 @@ struct LedgerHomeView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .animation(reduceMotion ? nil : .snappy(duration:0.26),value:pendingCount)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.23), value: rows.first?.id)
         .listSectionSpacing(12)
         .modifier(LedgerWidth())

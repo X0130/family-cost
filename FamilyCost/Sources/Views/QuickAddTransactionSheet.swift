@@ -821,7 +821,8 @@ struct QuickAddTransactionSheet: View {
         }
         .contentMargins(.top,4,for:.scrollContent)
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle(linkingRefund && type == .refund ? "关联退款" : "记一笔")
+        .navigationTitle(linkingRefund && type == .refund ? "关联退款" :
+            (viewModel.scope == .all ? (isFamily ? "家庭记账" : "个人记账") : "记一笔"))
         .navigationBarTitleDisplayMode(.inline)
         .ledgerAlert(viewModel)
     }

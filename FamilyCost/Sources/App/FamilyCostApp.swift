@@ -18,7 +18,10 @@ enum PlanRefresh {
         let c = Calendar.current
         let skip = UserDefaults.standard.object(forKey:PocketNotifications.skipKey) as? Date
         let restoreDaily = skip.flatMap { c.isDate($0,inSameDayAs:now) ? c.dateInterval(of:.day,for:now)?.end : nil }
-        guard let next = [nextPlan,restoreDaily].compactMap({ $0 }).min() else {
+        let config = RemoteCloudSyncManager.shared.loadConfig()
+        let expenseCheck:Date? = FamilyExpenseAlerts.enabled && config.isConfigured && config.syncMode.usesNAS
+            ? now.addingTimeInterval(15 * 60) : nil
+        guard let next = [nextPlan,restoreDaily,expenseCheck].compactMap({ $0 }).min() else {
             scheduler.cancel(taskRequestWithIdentifier:identifier)
             return
         }
@@ -110,6 +113,7 @@ struct FamilyCostApp: App {
                     viewModel.reload()
                     let mode = RemoteCloudSyncManager.shared.loadConfig().syncMode
                     RemoteCloudSyncManager.shared.applyTransportLifecycle(for: mode)
+                    FamilyExpenseAlerts.resume()
                     await CloudKitSyncManager.shared.start()
                     await RemoteCloudSyncManager.shared.syncNow(reason: "启动同步")
                     viewModel.reload()
@@ -118,7 +122,9 @@ struct FamilyCostApp: App {
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .background {
                         lockManager.lockIfEnabled()
+                        PlanRefresh.schedule(viewModel.recurringItems)
                     } else if newPhase == .active {
+                        FamilyExpenseAlerts.resume()
                         Task.detached(priority:.utility) {
                             do { try DatabaseManager.shared.checkpoint() }
                             catch { UserDefaults.standard.set(error.localizedDescription,forKey:"fc_backup_error") }
@@ -152,9 +158,10 @@ struct FamilyCostApp: App {
         viewModel.reload()
         PlanRefresh.schedule(viewModel.recurringItems)
         await PocketReminder.shared.refresh()
-        if viewModel.recurringItems.contains(where:{ !$0.personal && $0.automaticFrom != nil }),
+        FamilyExpenseAlerts.resume()
+        if FamilyExpenseAlerts.enabled || viewModel.recurringItems.contains(where:{ !$0.personal && $0.automaticFrom != nil }),
            !UserDefaults.standard.bool(forKey:"fc15_localOnly") {
-            await RemoteCloudSyncManager.shared.syncNow(reason:"定期计划核对")
+            await RemoteCloudSyncManager.shared.syncNow(reason:"后台家庭账单核对")
         }
         guard !Task.isCancelled else { return }
         viewModel.reload()

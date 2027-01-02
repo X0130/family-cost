@@ -100,8 +100,11 @@ struct PeekMoney: View {
     let cents: Int
     let hidden: Bool
     @GestureState private var reveal = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
         Text(MoneyFormat.ledgerAmount(cents, hidden:hidden && !reveal))
+            .contentTransition(reduced || hidden ? .identity : .numericText(value:Double(cents)))
+            .animation(reduced || hidden ? nil : .snappy(duration:0.3),value:cents)
             .simultaneousGesture(LongPressGesture(minimumDuration:0.35).sequenced(before:DragGesture(minimumDistance:0))
                 .updating($reveal) { stage,state,_ in if case .second(true,_) = stage { state = true } })
             .accessibilityHint(hidden ? "按住查看，松开隐藏" : "")

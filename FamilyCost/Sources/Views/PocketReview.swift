@@ -1,6 +1,7 @@
 import SwiftUI
 #if targetEnvironment(simulator) && FAMILY_TESTFLIGHT
 import AppIntents
+import UserNotifications
 #endif
 import PhotosUI
 import Vision
@@ -123,6 +124,14 @@ private struct PocketReviewCompletion {
     }
 }
 
+private struct PocketVisibilityKey:EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    var pocketSessionVisible:Bool {
+        get { self[PocketVisibilityKey.self] }
+        set { self[PocketVisibilityKey.self] = newValue }
+    }
+}
+
 struct PocketReview: View {
     @EnvironmentObject private var model: AppViewModel
     @Environment(\.dismiss) private var dismiss
@@ -175,7 +184,8 @@ struct PocketReview: View {
     private var others: [Account] { model.sharedAccounts.map(\.account).filter { $0.id != account?.id } }
     private var selection: [PocketDraft] { drafts.filter(\.selected) }
     private var effect: Int { selection.reduce(0) { $0 + $1.effect } }
-    private var canReview: Bool { !hidden && !localOnly && model.scope != .personal }
+    @State private var showingForSession = false
+    private var canReview: Bool { (!hidden || showingForSession) && !localOnly && model.scope != .personal }
     private var me: String { DatabaseManager.shared.currentMemberId }
 
     var body: some View {
@@ -219,6 +229,7 @@ struct PocketReview: View {
                     Button("好") { issue = nil }
                 } message: { Text(issue ?? "") }
         }
+        .environment(\.pocketSessionVisible,showingForSession)
         .interactiveDismissDisabled(busy || !canLeave)
         .onAppear { model.reviewingPocket = true }
         .onDisappear {
@@ -228,8 +239,16 @@ struct PocketReview: View {
     }
 
     @ViewBuilder private var content: some View {
-        if hidden || localOnly {
-            ContentUnavailableView(hidden ? "请先在账单页显示金额" : "请到「我的」→「记账与外观」开启家庭自动记账",systemImage:"lock")
+        if localOnly {
+            ContentUnavailableView("请到「我的」→「记账与外观」开启家庭自动记账",systemImage:"lock")
+        } else if hidden && !showingForSession && model.scope != .personal {
+            ContentUnavailableView {
+                Label("金额已隐藏",systemImage:"eye.slash")
+            } description: {
+                Text("仅在这次小荷包对账中显示金额，退出后自动隐藏。")
+            } actions: {
+                Button("仅本次显示") { showingForSession = true }.buttonStyle(.borderedProminent)
+            }
         } else if model.scope == .personal {
             ContentUnavailableView {
                 Label("家庭账本专用",systemImage:"person.2")
@@ -652,7 +671,7 @@ struct PocketReview: View {
             let counter = others, names = members
             let batch = try selection.map { try $0.write(to:account,others:counter,members:names) }
             let included = selection
-            saved = try model.recordPocket(batch,account:account)
+            saved = try model.recordPocket(batch,account:account,sessionVisible:showingForSession)
             if !saved.isEmpty && failed == 0 && drafts.allSatisfy({ $0.selected || $0.match.exact }) {
                 PocketCheck.recordBatch(account.id)
             }
@@ -695,6 +714,7 @@ struct PocketReview: View {
 }
 
 struct PocketNoticeSheet:View {
+    @Environment(\.pocketSessionVisible) private var sessionVisible
     let notice:PocketNotice
     let similar:[PocketNotice]
     let accounts:[Account]
@@ -840,7 +860,7 @@ struct PocketNoticeSheet:View {
             var edit = try entry.write(to:account,others:others,members:members)
             edit.noticeID = notice.id
             edit.similar = similar
-            let bills = try model.recordPocket([edit],account:account)
+            let bills = try model.recordPocket([edit],account:account,sessionVisible:sessionVisible)
             if entry.rememberPayer { DatabaseManager.shared.rememberReceiptPayer(entry.memberID,label:notice.member) }
             saved(bills)
             dismiss()
@@ -1128,6 +1148,97 @@ private func verifyPocketBatch(_ db:DatabaseManager,account:Account,time:Int64) 
 }
 
 @MainActor
+private func verifyExpenseReview(left:DatabaseManager,right:DatabaseManager,account:Account,
+                                 original:TransactionRecord,first:PocketNotice,next:PocketNotice) async throws {
+    pocketFixtureStage("family-expense-alerts")
+    let stamp = (original.pocketCheckedAt ?? 0) / 1000
+    pocketFixtureCheck(FamilyExpenseAlerts.recent(original,since:stamp,now:stamp))
+    pocketFixtureCheck(!FamilyExpenseAlerts.recent(original,since:stamp+1,now:stamp+1))
+    pocketFixtureCheck(FamilyExpenseAlerts.permission(.notDetermined) == .request)
+    pocketFixtureCheck(FamilyExpenseAlerts.permission(.denied) == .settings)
+    pocketFixtureCheck(FamilyExpenseAlerts.permission(.authorized) == .allowed)
+    let local = try left.pendingExpenseAlerts()
+    let remote = try right.pendingExpenseAlerts()
+    pocketFixtureCheck(local == [original.id] && remote == local)
+    do {
+        try await FamilyExpenseAlerts.sendPending(left,known:[]) { _,_ in throw LedgerError("模拟失败") }
+        preconditionFailure("Failed delivery acknowledged")
+    } catch is LedgerError {}
+    let retry = try left.pendingExpenseAlerts()
+    pocketFixtureCheck(retry == local)
+    var sent = [String]()
+    try await FamilyExpenseAlerts.sendPending(left,known:[]) { id,_ in sent.append(id) }
+    try await FamilyExpenseAlerts.sendPending(left,known:[]) { id,_ in sent.append(id) }
+    try await FamilyExpenseAlerts.sendPending(right,known:[FamilyExpenseAlerts.prefix + original.id]) { id,_ in sent.append(id) }
+    _ = try right.applyFamilySyncPacket(left.makeSanitizedFamilySyncPacket())
+    let replay = try right.pendingExpenseAlerts()
+    pocketFixtureCheck(replay.isEmpty && sent == local)
+    var row = original
+    for kind in [TransactionType.income,.refund,.transfer] {
+        row.type = kind
+        pocketFixtureCheck(!FamilyExpenseAlerts.qualifies(row))
+    }
+    let transfers = ReceiptSummary.lines([row,row],hidden:false)
+    pocketFixtureCheck(transfers.count == 1 && transfers[0].hasPrefix("转账 ") && !transfers[0].contains("支出"))
+    let mixed = ReceiptSummary.lines([row,original],hidden:true)
+    pocketFixtureCheck(mixed.count == 2 && !mixed.joined().contains("18.00"))
+    row = original
+    row.ledgerId = DatabaseManager.personalLedgerID
+    pocketFixtureCheck(!FamilyExpenseAlerts.qualifies(row))
+    row = original
+    row.id = UUID().uuidString
+    pocketFixtureCheck(!FamilyExpenseAlerts.qualifies(row))
+    row.fingerprint = "sms-event:" + row.id
+    pocketFixtureCheck(FamilyExpenseAlerts.qualifies(row))
+    row.needsReview = true
+    pocketFixtureCheck(!FamilyExpenseAlerts.qualifies(row))
+    row = original
+    row.duplicateOf = "other"
+    pocketFixtureCheck(!FamilyExpenseAlerts.qualifies(row))
+    row = original
+    row.isDeleted = true
+    pocketFixtureCheck(!FamilyExpenseAlerts.qualifies(row))
+    pocketFixtureCheck(PocketBatchChanges.removed(from:[first,next],live:[next]) == [first.id])
+    pocketFixtureCheck(PocketBatchChanges.removed(from:[first],live:[first,next]) == [first.id])
+
+    pocketFixtureStage("pocket-recheck")
+    var other = account
+    other.id = "ci-counter"
+    other.name = "共享账户"
+    try left.saveAccount(other)
+    let moved = try left.recheckPocket(original,payer:left.currentMemberId,pocket:account.id,counter:other.id,category:"transport")
+    pocketFixtureCheck(moved.id == original.id && moved.type == .transfer && moved.targetAccountId == other.id)
+    var renamed = moved
+    renamed.merchant = "小荷包转入"
+    pocketFixtureCheck(renamed.pocketDirection([account]) == false)
+    do {
+        _ = try left.recheckPocket(original,payer:left.currentMemberId,pocket:account.id,counter:nil,category:"transport")
+        preconditionFailure("Stale pocket correction")
+    } catch is LedgerError {}
+    let corrected = try left.recheckPocket(moved,payer:left.currentMemberId,pocket:account.id,counter:nil,category:BillCategory.livingExpense.id)
+    _ = try right.applyFamilySyncPacket(left.makeSanitizedFamilySyncPacket())
+    let fresh = try right.fetchTransactions(scope:.family)
+    let pending = try right.pendingPocketCount()
+    let repeated = try right.pendingExpenseAlerts()
+    pocketFixtureCheck(fresh.count == 1 && fresh[0].id == original.id && fresh[0].type == .expense &&
+        fresh[0].categoryId == corrected.categoryId && fresh[0].targetAccountId == nil &&
+        fresh[0].occurredAt == original.occurredAt && pending == 0 && repeated.isEmpty)
+
+    let deposit = PocketNotice(id:UUID().uuidString,pocket:account.name,member:"甲",cents:500,incoming:true,received:first.received)
+    try left.enqueuePocketNotice(deposit)
+    let incoming = try PocketBatchPurpose(transfer:true,otherID:other.id,category:"other_income")
+        .write(deposit,account:account,others:[other],payer:"payer",members:["payer":"甲"])
+    let deposits = try left.insertPocket([incoming],account:account)
+    guard let changed = try left.updateTransactionDetails(id:deposits[0].id,merchant:"转出差旅费",note:"") else {
+        preconditionFailure("Incoming transfer edit failed")
+    }
+    let income = try left.recheckPocket(changed,payer:left.currentMemberId,pocket:account.id,counter:nil,category:"other_income")
+    pocketFixtureCheck(income.type == .income && income.accountId == account.id && income.pocketIncoming == true)
+    let after = try left.pendingExpenseAlerts()
+    pocketFixtureCheck(after.isEmpty)
+}
+
+@MainActor
 private func verifyHouseholdReview(account:Account,time:Int64) async throws {
     func makeStore() throws -> DatabaseManager {
         let db = try DatabaseManager(testFile:FileManager.default.temporaryDirectory
@@ -1158,6 +1269,8 @@ private func verifyHouseholdReview(account:Account,time:Int64) async throws {
     let pending = try right.pendingPocketCount()
     let shared = try right.fetchTransactions(scope:.family)
     pocketFixtureCheck(pending == 0 && shared.map(\.id) == posted.map(\.id))
+
+    try await verifyExpenseReview(left:left,right:right,account:account,original:posted[0],first:first,next:next)
 
     let db = try makeStore()
     func bill(_ fingerprint:String, _ when:Int64) -> TransactionRecord {

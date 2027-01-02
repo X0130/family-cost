@@ -207,7 +207,12 @@ struct StatsView: View {
                     if period != .month { NavigationLink("收支明细", value:BillBreakdown.all) }
                 }
                 if viewModel.scope == .all { members }
-                if period == .month {
+                if period == .month && hideAmounts {
+                    Section {
+                        Label("金额已隐藏，回到统计页点眼睛查看月度分析",systemImage:"eye.slash")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                } else if period == .month {
                     MonthlyComparison(scope:viewModel.scope,month:viewModel.selectedMonth)
                     MonthlyReview(rows: displayed, previous: previous, currentMonth: Calendar.current.isDate(viewModel.selectedMonth, equalTo: Date(), toGranularity: .month))
                         .id(rangeID + String(displayed.hashValue))

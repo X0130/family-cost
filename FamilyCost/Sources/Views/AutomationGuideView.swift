@@ -220,6 +220,7 @@ struct AutomationGuideView: View {
                 Toggle("隐藏金额", isOn: $hideAmounts)
             }
 
+            FamilyExpenseSettings()
             Section {
                 Toggle("自动记账通知", isOn: $autoNotifyEnabled)
                     .onChange(of: autoNotifyEnabled) { _, newValue in

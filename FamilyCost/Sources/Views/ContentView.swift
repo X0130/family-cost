@@ -12,6 +12,16 @@ struct ImportedBills: View {
     @AppStorage("fc_hide_amounts") private var hidden = false
     @AppStorage("fc15_mask_names") private var maskNames = false
     private let original:[TransactionRecord]
+    @State private var readFailed = false
+    @State private var rechecking:TransactionRecord?
+    private func refreshReceipt() {
+        do {
+            rows = try DatabaseManager.shared.currentReceipt(original)
+            readFailed = false
+        } catch {
+            readFailed = true
+        }
+    }
     @State private var rows:[TransactionRecord]
     init(rows:[TransactionRecord]) {
         original = rows
@@ -23,6 +33,9 @@ struct ImportedBills: View {
         NavigationStack {
             List {
                 Section {
+                    if readFailed {
+                        Button("暂未更新，点此重试",systemImage:"arrow.clockwise",action:refreshReceipt)
+                    }
                     ForEach(rows) { bill in
                         let title = maskNames ? BillCategory.find(bill.categoryId).name : bill.merchant
                         HStack {
@@ -43,22 +56,37 @@ struct ImportedBills: View {
                             Spacer()
                             Text(bill.amountLabel(hidden:hidden)).monospacedDigit()
                                 .strikethrough(bill.isDeleted)
-                            Button(bill.isDeleted ? "恢复" : "撤销") { toggle(bill) }
-                                .buttonStyle(.borderless).frame(minWidth:44,minHeight:44)
-                                .accessibilityLabel((bill.isDeleted ? "恢复" : "撤销") + title)
+                            if bill.canRecheckPocket && !bill.isDeleted {
+                                Menu {
+                                    Button("重新核对") { rechecking = bill }.disabled(hidden)
+                                    Button("删除账单",role:.destructive) { toggle(bill) }
+                                } label: {
+                                    Image(systemName:"ellipsis.circle").frame(minWidth:44,minHeight:44)
+                                }.disabled(readFailed).accessibilityLabel("操作" + title)
+                            } else {
+                                Button(bill.isDeleted ? "恢复" : "撤销") { toggle(bill) }
+                                    .buttonStyle(.borderless).frame(minWidth:44,minHeight:44)
+                                    .disabled(readFailed)
+                                    .accessibilityLabel((bill.isDeleted ? "恢复" : "撤销") + title)
+                            }
                         }
                     }
                 } header: {
-                    let expense = kept.filter { $0.type == .expense }.reduce(0) { $0 + $1.amountCents }
-                    Text("已记入 \(kept.count) 笔 · 支出 " + MoneyFormat.display(expense,hidden:hidden))
+                    Text("已记入 \(kept.count) 笔")
+                    ForEach(ReceiptSummary.lines(kept,hidden:hidden),id:\.self) { line in Text(line) }
+                } footer: {
+                    if rows.contains(where:{ $0.canRecheckPocket }) {
+                        Text("删除不会退回待核对。要更正成员或用途，请选「重新核对」。")
+                    }
                 }
             }
             .navigationTitle("本次记录").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { dismiss() } } }
             .ledgerAlert(model)
         }
+        .sheet(item:$rechecking,onDismiss:refreshReceipt) { PocketRecheck(original:$0) }
         .onChange(of:model.dataRevision,initial:true) { _,_ in
-            rows = (try? DatabaseManager.shared.currentReceipt(original)) ?? []
+            refreshReceipt()
         }
     }
     private func toggle(_ row:TransactionRecord) {
@@ -247,7 +275,17 @@ struct ContentView: View {
             if lock.isLocked { presenting = nil } else { deliverRequest() }
         }
         .sheet(item: $presenting) { request in
-            if request.mode == "pocket" { PocketReview() }
+            if request.mode == "familyExpense" {
+                if !UserDefaults.standard.bool(forKey:"fc15_localOnly"),
+                   let row = try? DatabaseManager.shared.transaction(id:request.text), row.isFamilyBill {
+                    TransactionDetail(tx:row)
+                } else {
+                    NavigationStack {
+                        ContentUnavailableView("这笔家庭支出已不可用",systemImage:"receipt")
+                            .toolbar { Button("关闭") { presenting = nil } }
+                    }
+                }
+            } else if request.mode == "pocket" { PocketReview() }
             else if request.mode == "ask" { AskLedger(initial: request.text) }
             else {
                 QuickAddTransactionSheet(
@@ -265,11 +303,18 @@ struct ContentView: View {
         .sensoryFeedback(.warning, trigger: viewModel.undoIDs) { _, next in !next.isEmpty }
         .sensoryFeedback(.selection, trigger: selectedTab)
         .sensoryFeedback(.impact(weight: .medium), trigger: addTapTick)
+        .sensoryFeedback(.success, trigger: viewModel.entryNotice?.id) { _,next in
+            next != nil && viewModel.entryNotice?.first.canRecheckPocket == true
+        }
         .sensoryFeedback(.success, trigger: saveSuccessTick)
     }
 
     private func deliverRequest() {
         guard !lock.isLocked, let next = router.request else { return }
+        if next.mode == "familyExpense", !UserDefaults.standard.bool(forKey:"fc15_localOnly") {
+            selectedTab = .bills
+            if viewModel.scope == .personal { viewModel.scope = .family }
+        }
         if next.mode == "expense", let book = next.book {
             if book == "family" && UserDefaults.standard.bool(forKey:"fc15_localOnly") {
                 router.request = nil
@@ -354,10 +399,10 @@ struct SavedEntryBanner: View {
     @State private var reviewing = false
     @State private var assigning = false
     @State private var confirmAll = false
+    @State private var confirmDelete = false
     private var total:String {
-        let cost = receipt.rows.filter(\.includedInReceipt).reduce(0) { $0 + ($1.type == .expense ? $1.amountCents : 0) }
-        let label = receipt.rows.allSatisfy { $0.type == .expense } ? "" : "支出 "
-        return label + MoneyFormat.display(cost,hidden:hidden)
+        let lines = ReceiptSummary.lines(receipt.rows,hidden:hidden)
+        return lines.count == 1 ? lines[0] : lines.isEmpty ? "尚未入账" : "多种收支 · 查看明细"
     }
     var body:some View {
         let first = receipt.first
@@ -387,8 +432,19 @@ struct SavedEntryBanner: View {
                 }.frame(minHeight:44)
             }
             if count == 1 && pending == 0 {
-                Button("编辑") { editing = first }.frame(minHeight:44)
-                Button("撤销") { model.undoEntry(receipt) }.frame(minHeight:44)
+                if first.canRecheckPocket {
+                    Button("重新核对") { editing = first }.frame(minHeight:44).disabled(hidden)
+                    Button { model.editingNotice = receipt.id; confirmDelete = true } label: {
+                        Image(systemName:"trash").frame(width:44,height:44)
+                    }.accessibilityLabel("删除账单")
+                    .confirmationDialog("删除这笔账单？通知不会退回待核对。",isPresented:$confirmDelete,titleVisibility:.visible) {
+                        Button("删除账单",role:.destructive) { model.undoEntry(receipt) }
+                    }
+                    .onChange(of:confirmDelete) { _,open in if !open { model.editingNotice = nil } }
+                } else {
+                    Button("编辑") { editing = first }.frame(minHeight:44)
+                    Button("撤销") { model.undoEntry(receipt) }.frame(minHeight:44)
+                }
             } else {
                 if receipt.rows.contains(where:{ $0.requiresAccount }) {
                     Button("立即核对") {
@@ -399,9 +455,11 @@ struct SavedEntryBanner: View {
                 } else {
                     Button("查看本次") { model.editingNotice = receipt.id; reviewing = true }.frame(minHeight:44)
                 }
-                Button("撤销 \(count) 笔") { model.editingNotice = receipt.id; confirmAll = true }.frame(minHeight:44)
-                    .confirmationDialog("撤销本次新增的 \(count) 笔账单？", isPresented:$confirmAll,titleVisibility:.visible) {
-                        Button("撤销 \(count) 笔",role:.destructive) { model.undoEntry(receipt) }
+                let pocket = receipt.rows.contains { $0.canRecheckPocket }
+                let action = (pocket ? "删除 " : "撤销 ") + "\(count) 笔"
+                Button(action) { model.editingNotice = receipt.id; confirmAll = true }.frame(minHeight:44)
+                    .confirmationDialog(pocket ? "删除这 \(count) 笔账单？通知不会退回待核对。" : "撤销本次新增的 \(count) 笔账单？", isPresented:$confirmAll,titleVisibility:.visible) {
+                        Button(action,role:.destructive) { model.undoEntry(receipt) }
                     }
                     .onChange(of:confirmAll) { _, flag in
                         if !flag && model.editingNotice == receipt.id { model.editingNotice = nil }
@@ -420,7 +478,9 @@ struct SavedEntryBanner: View {
             if model.editingNotice == receipt.id { model.editingNotice = nil }
             if model.entryNotice?.id == receipt.id { model.entryNotice = nil }
         }) { ImportedBills(rows:receipt.rows) }
-        .sheet(item:$editing) { row in EditTransactionSheet(tx:row) }
+        .sheet(item:$editing) { row in
+            if row.canRecheckPocket { PocketRecheck(original:row) } else { EditTransactionSheet(tx:row) }
+        }
         .onChange(of:editing?.id) { _, id in
             model.editingNotice = id == nil ? nil : receipt.id
             if id == nil && model.entryNotice?.id == receipt.id { model.entryNotice = nil }
@@ -555,5 +615,15 @@ extension View {
         alert("操作未完成", isPresented: Binding(get: { model.problem != nil }, set: { if !$0 { model.problem = nil } })) {
             Button("知道了") { model.problem = nil }
         } message: { Text(model.problem ?? "") }
+    }
+}
+
+enum ReceiptSummary {
+    static func lines(_ rows:[TransactionRecord],hidden:Bool) -> [String] {
+        TransactionType.allCases.compactMap { type in
+            let group = rows.filter { $0.includedInReceipt && $0.type == type }
+            guard !group.isEmpty else { return nil }
+            return type.displayName + " " + MoneyFormat.display(group.reduce(0) { $0 + $1.amountCents },hidden:hidden)
+        }
     }
 }

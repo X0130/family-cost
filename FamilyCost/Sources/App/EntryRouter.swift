@@ -20,13 +20,24 @@ import UserNotifications
 
 final class ShortcutDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey:Any]? = nil) -> Bool {
+        FamilyExpenseAlerts.startIfNeeded()
         UNUserNotificationCenter.current().delegate = self
         return true
     }
 
+    nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter, willPresent notification:UNNotification,
+                                           withCompletionHandler completionHandler:@escaping (UNNotificationPresentationOptions) -> Void) {
+        let expense = notification.request.identifier.hasPrefix(FamilyExpenseAlerts.prefix)
+        completionHandler(expense && FamilyExpenseAlerts.enabled ? [.banner,.list,.sound] : [])
+    }
+
     nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter, didReceive response:UNNotificationResponse,
                                             withCompletionHandler completionHandler:@escaping () -> Void) {
-        if PocketNotifications.isPocket(response.notification.request.identifier),
+        let identifier = response.notification.request.identifier
+        if identifier.hasPrefix(FamilyExpenseAlerts.prefix), response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            let id = String(identifier.dropFirst(FamilyExpenseAlerts.prefix.count))
+            Task { @MainActor in EntryRouter.shared.request = EntryRouter.Request(mode:"familyExpense",text:id) }
+        } else if PocketNotifications.isPocket(response.notification.request.identifier),
            response.actionIdentifier == UNNotificationDefaultActionIdentifier {
             Task { @MainActor in
                 EntryRouter.shared.request = EntryRouter.Request(mode:"pocket",text:"",book:nil)
