@@ -1234,13 +1234,13 @@ private func verifyUnmatchedReceipt(_ db:DatabaseManager, account:Account) async
     guard let notice = posted.first, let opening else { preconditionFailure("missing fixture") }
     var different = notice
     different.accountId = "other-pocket"
-    pocketFixtureCheck(!different.matchesPocketReceipt(saved[0]))
+    pocketFixtureCheck(!different.possibleCopy(of:saved[0]))
     different = notice
     different.paidByMemberId = "someone-else"
-    pocketFixtureCheck(!different.matchesPocketReceipt(saved[0]))
+    pocketFixtureCheck(!different.possibleCopy(of:saved[0]))
     different = notice
     different.occurredAt = first.received + 91
-    pocketFixtureCheck(!different.matchesPocketReceipt(saved[0]))
+    pocketFixtureCheck(!different.possibleCopy(of:saved[0]))
     let screenshotPacket = try peer.makeSanitizedFamilySyncPacket()
     let noticePacket = try other.makeSanitizedFamilySyncPacket()
     for _ in 0..<2 {
