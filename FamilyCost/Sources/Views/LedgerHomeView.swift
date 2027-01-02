@@ -618,6 +618,7 @@ extension BillCategory {
 }
 
 struct TransactionRow: View {
+    @Environment(\.cashFlowBreakdown) private var cashFlowBreakdown
     @AppStorage("fc_color_amounts") private var colorAmounts = true
     @Environment(\.dynamicTypeSize) private var typeSize
     @EnvironmentObject private var model: AppViewModel
@@ -626,6 +627,7 @@ struct TransactionRow: View {
     @AppStorage("fc_hide_amounts") private var hidden = false
 
     var body: some View {
+        let showsFee = cashFlowBreakdown && tx.type == .transfer && tx.feeCents > 0
         let category = BillCategory.find(tx.categoryId)
         let title = maskNames || tx.merchant.isEmpty ? category.name : tx.merchant
         let subtitle = !maskNames && !hidden && !tx.note.isEmpty && tx.note != title ? tx.note : category.name
@@ -655,11 +657,14 @@ struct TransactionRow: View {
             }
             if !stacked { Spacer(minLength:0) }
             VStack(alignment: stacked ? .leading : .trailing, spacing: 4) {
-                Text(tx.amountLabel(hidden: hidden))
+                Text(showsFee ? "手续费 " + MoneyFormat.ledgerAmount(tx.feeCents, hidden: hidden) : tx.amountLabel(hidden: hidden))
                     .font(.body.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(!hidden && colorAmounts ? LedgerPalette.transaction(tx.type) : Color.primary)
+                    .foregroundStyle(!hidden && colorAmounts ? LedgerPalette.transaction(showsFee ? .expense : tx.type) : Color.primary)
                     .lineLimit(1).minimumScaleFactor(0.65)
-                if let checker = tx.pocketCheckerLabel, !hidden && !maskNames {
+                if showsFee {
+                    Text("转账 " + MoneyFormat.ledgerAmount(tx.amountCents, hidden: hidden))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                } else if let checker = tx.pocketCheckerLabel, !hidden && !maskNames {
                     Text(checker + " 确认").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 } else {
                     Text(tx.occurredDate, style: .time).font(.caption.monospacedDigit()).foregroundStyle(.secondary)

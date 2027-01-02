@@ -2,7 +2,16 @@ import SwiftUI
 import Charts
 
 private enum ReportPeriod: String, CaseIterable {
-    case week = "周", month = "月", quarter = "季", year = "年", custom = "自定"
+    case day = "日", month = "月", year = "年", week = "周", quarter = "季", custom = "自定"
+
+    var flowScale: CashFlowSeries.Scale? {
+        switch self {
+        case .day: return .transaction
+        case .month: return .day
+        case .year: return .month
+        case .week, .quarter, .custom: return nil
+        }
+    }
 }
 
 private struct SpendingGroup: Identifiable {
@@ -13,13 +22,17 @@ private struct SpendingGroup: Identifiable {
 // Navigate by filter, not by a captured array. The last row can be deleted and restored in place.
 enum BillBreakdown: Hashable {
     case net, income, gross, refunds, balance, family, merchant(String), budget(String), day(Date)
+    case cashFlow(DateInterval, String)
     case all, category(String), member(String), familyMember(String, String), large(Int)
 }
 
 struct StatsView: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @AppStorage("fc_hide_amounts") private var hideAmounts = false
-    @State private var period: ReportPeriod = .month
+    @State private var period: ReportPeriod = .day
+    @State private var dayAnchor = Date()
+    @State private var today = Calendar.current.startOfDay(for: Date())
+    @Environment(\.scenePhase) private var scenePhase
     @State private var customStart = Calendar.current.dateInterval(of: .month, for: Date())?.start ?? Date()
     @State private var customEnd = Date()
     @State private var weekAnchor = Date()
@@ -48,6 +61,7 @@ struct StatsView: View {
             let step = d.width < 0 ? 1 : -1
             let cal = Calendar.current
             switch period {
+            case .day: shiftDay(step)
             case .month: viewModel.shiftMonth(by:step)
             case .year: viewModel.shiftMonth(by:12*step)
             case .quarter: viewModel.shiftMonth(by:3*step)
@@ -68,6 +82,8 @@ struct StatsView: View {
         let cal = Calendar.current
         let anchor = viewModel.selectedMonth
         switch period {
+        case .day:
+            return cal.dateInterval(of: .day, for: dayAnchor) ?? DateInterval(start: cal.startOfDay(for: dayAnchor), duration: 86400)
         case .week:
             return cal.dateInterval(of: .weekOfYear, for: weekAnchor) ?? DateInterval(start: weekAnchor, duration: 86400)
         case .custom:
@@ -98,10 +114,7 @@ struct StatsView: View {
         NavigationStack {
             List {
                 Section {
-                    Picker("时间范围", selection: $period) {
-                        ForEach(ReportPeriod.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
+                    periodPicker
                     periodControls
                 }
                 .listRowBackground(Color.clear)
@@ -116,6 +129,10 @@ struct StatsView: View {
                     }
                 } else {
                     overview.simultaneousGesture(periodSwipe)
+                    if !hideAmounts, let scale = period.flowScale, !displayed.isEmpty {
+                        CashFlowChart(records: displayed, range: interval, scale: scale)
+                            .id("cashFlow-" + rangeID)
+                    }
                     if period == .month && !hideAmounts {
                         SpendingDashboard(rows:displayed,date:viewModel.selectedMonth,scope:viewModel.scope,familyLimit:viewModel.familyBudgetCents,openCategory:{ chartDetail = $0 }).id(rangeID)
                     } else if !displayed.isEmpty { categories }
@@ -156,15 +173,67 @@ struct StatsView: View {
             .navigationDestination(item: $metric) { reportDetail($0) }
             .toolbar {
                 ToolbarItem(placement:.topBarLeading) { HomeScopeMenu() }
-                ToolbarItem(placement:.principal) {
-                    if period == .month { LedgerMonthPicker(compact:true,arrows:false) }
-                    else { Text("统计").font(.headline) }
-                }
                 ToolbarItem(placement:.topBarTrailing) { ProfileButton() }
             }
             .refreshable { await viewModel.refreshFromCloud() }
         }
         .task(id: queryID) { await refreshReport() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in updateToday() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { updateToday() }
+        }
+    }
+
+    private func updateToday() {
+        let calendar = Calendar.current
+        let newDay = calendar.startOfDay(for: Date())
+        if calendar.isDate(dayAnchor, inSameDayAs: today) { dayAnchor = newDay }
+        today = newDay
+    }
+
+    private func shiftDay(_ delta: Int) {
+        if let date = Calendar.current.date(byAdding: .day, value: delta, to: dayAnchor) {
+            dayAnchor = date
+        }
+    }
+
+    private func changePeriod(_ next: ReportPeriod) {
+        let calendar = Calendar.current
+        let month = viewModel.selectedMonth
+        if period == .day && (next == .month || next == .year) {
+            if !calendar.isDate(month, equalTo: dayAnchor, toGranularity: .month) {
+                viewModel.selectedMonth = dayAnchor
+                viewModel.reload()
+            }
+        } else if next == .day && (period == .month || period == .year) {
+            let range = interval
+            if dayAnchor < range.start || dayAnchor >= range.end {
+                dayAnchor = calendar.isDate(today, equalTo: month, toGranularity: period == .month ? .month : .year)
+                    ? today : range.start
+            }
+        }
+        period = next
+    }
+
+    private var periodPicker: some View {
+        let main: [ReportPeriod] = [.day, .month, .year]
+        let options = main.contains(period) ? main : main + [period]
+        return HStack(spacing: 8) {
+            Picker("时间范围", selection: Binding(get: { period }, set: changePeriod)) {
+                ForEach(options, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            Menu {
+                ForEach(ReportPeriod.allCases.filter { !main.contains($0) }, id: \.self) { option in
+                    Button(option.rawValue) { changePeriod(option) }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("更多时间范围")
+            .accessibilityHint("周、季或自定日期")
+        }
     }
 
     private var showReports: Bool {
@@ -224,13 +293,31 @@ struct StatsView: View {
 
     @ViewBuilder private var periodControls: some View {
         switch period {
+        case .day:
+            HStack(spacing: 0) {
+                Button { shiftDay(-1) } label: {
+                    Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                }.accessibilityLabel("前一天")
+                Spacer(minLength: 0)
+                DatePicker("选择日期", selection: $dayAnchor, displayedComponents: .date)
+                    .labelsHidden().datePickerStyle(.compact)
+                if !Calendar.current.isDateInToday(dayAnchor) {
+                    Button("今天") { dayAnchor = Date() }
+                        .frame(minWidth: 44, minHeight: 44)
+                        .foregroundStyle(LedgerPalette.pine)
+                }
+                Spacer(minLength: 0)
+                Button { shiftDay(1) } label: {
+                    Image(systemName: "chevron.right").frame(width: 44, height: 44)
+                }.accessibilityLabel("后一天")
+            }.buttonStyle(.plain)
         case .custom:
             DatePicker("从", selection: $customStart, in: ...customEnd, displayedComponents: .date)
             DatePicker("至", selection: $customEnd, in: customStart..., displayedComponents: .date)
         case .week:
             DatePicker("所在周", selection: $weekAnchor, displayedComponents: .date)
         case .month:
-            EmptyView()
+            LedgerMonthPicker().frame(maxWidth: .infinity)
         case .quarter, .year:
             let step = period == .year ? 12 : 3
             HStack {
@@ -238,7 +325,7 @@ struct StatsView: View {
                     Image(systemName: "chevron.left").frame(width: 44, height: 44)
                 }.accessibilityLabel("上一期")
                 Spacer()
-                Text(dateRange).font(.subheadline)
+                Text(period == .year ? interval.start.formatted(.dateTime.year()) : dateRange).font(.subheadline)
                 Spacer()
                 Button { viewModel.shiftMonth(by: step) } label: {
                     Image(systemName: "chevron.right").frame(width: 44, height: 44)
@@ -280,6 +367,11 @@ struct StatsView: View {
             BillList(title:day.formatted(.dateTime.month().day()),records:displayed.filter {
                 Calendar.current.isDate($0.occurredDate,inSameDayAs:day) && $0.netCost != 0
             })
+        case .cashFlow(let range, let title):
+            BillList(title: title, records: displayed.filter {
+                $0.occurredDate >= range.start && $0.occurredDate < range.end && ($0.type == .income || $0.netCost != 0)
+            })
+            .environment(\.cashFlowBreakdown, true)
         case .budget(let id):
             BillList(title:BillCategory.find(id).name,records:displayed.filter {
                 $0.netCost != 0 && ($0.costCategory == id || BillCategory.find($0.costCategory).groupID == id)
@@ -440,7 +532,7 @@ struct StatsView: View {
         let monthly = period == .month
         let key = rangeID
         failedRange = nil
-        if renderedRange != rangeID || !monthly {
+        if renderedRange != key {
             renderedRange = ""
             selected = nil
             records = []

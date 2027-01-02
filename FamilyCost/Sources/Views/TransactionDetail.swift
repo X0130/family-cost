@@ -14,8 +14,14 @@ extension View {
     }
 }
 
+extension EnvironmentValues {
+    // Only chart drill-downs emphasize the fee; the editable transfer stays intact.
+    @Entry var cashFlowBreakdown: Bool = false
+}
+
 struct TransactionDetail: View {
     @EnvironmentObject private var model: AppViewModel
+    @Environment(\.cashFlowBreakdown) private var cashFlowBreakdown
     @Environment(\.dismiss) private var dismiss
     @AppStorage("fc_hide_amounts") private var hidden = false
     @GestureState private var previewAmount = false
@@ -73,19 +79,29 @@ struct TransactionDetail: View {
         .contentShape(Rectangle())
     }
 
+    private var showsFee: Bool {
+        cashFlowBreakdown && current.type == .transfer && current.feeCents > 0
+    }
+
     private var summary: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(current.merchant.isEmpty ? current.type.displayName : current.merchant)
                 .font(.headline).foregroundStyle(.secondary)
+            if showsFee {
+                Text("手续费支出 " + MoneyFormat.ledgerAmount(current.feeCents, hidden: hidden))
+                    .font(.title2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(hidden ? Color.primary : LedgerPalette.outflow)
+            }
             Button { action = .amount } label: {
                 HStack(spacing: 10) {
+                    if showsFee { Text("转账金额").font(.subheadline).foregroundStyle(.secondary) }
                     Text(current.amountLabel(hidden: hidden && !previewAmount))
                         .simultaneousGesture(LongPressGesture(minimumDuration: 0.35)
                             .sequenced(before: DragGesture(minimumDistance: 0))
                             .updating($previewAmount) { phase, value, _ in
                                 if case .second(true, _) = phase { value = true }
                             })
-                        .font(.system(.largeTitle, design: .rounded, weight: .semibold).monospacedDigit())
+                        .font(.system(showsFee ? .body : .largeTitle, design: .rounded, weight: .semibold).monospacedDigit())
                         .lineLimit(1).minimumScaleFactor(0.5)
                     Image(systemName: "pencil").font(.body).foregroundStyle(.secondary).accessibilityHidden(true)
                 }
@@ -168,7 +184,7 @@ struct TransactionDetail: View {
                     } else {
                         LabeledContent("支付方式", value: current.paymentLabel)
                     }
-                    if current.feeCents > 0 {
+                    if current.feeCents > 0 && !showsFee {
                         LabeledContent("手续费", value: MoneyFormat.display(current.feeCents, hidden: hidden)).monospacedDigit()
                     }
                     if !current.eventTag.isEmpty { LabeledContent("专项", value: current.eventTag) }

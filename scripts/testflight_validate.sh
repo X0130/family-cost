@@ -14,6 +14,8 @@ python3 scripts/testflight_checks.py
   "$RUNNER_TEMP/reminder"
   swiftc -parse-as-library Sources/Models/MoneyFormat.swift Sources/Parser/SpokenEntry.swift Tests/EntrySelfVerify.swift -o "$RUNNER_TEMP/entry"
   "$RUNNER_TEMP/entry"
+  swiftc -parse-as-library Sources/Models/CashFlowSeries.swift Tests/CashFlowChecks.swift -o "$RUNNER_TEMP/cashflow"
+  "$RUNNER_TEMP/cashflow"
   swiftc -parse-as-library Sources/Models/{MoneyFormat,Portfolio,MarketFeed}.swift Sources/Parser/{HoldingScan,HoldingVision}.swift Tests/{PortfolioSelfVerify,HoldingImportChecks}.swift -o "$RUNNER_TEMP/portfolio"
   "$RUNNER_TEMP/portfolio"
 )

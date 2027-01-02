@@ -725,7 +725,6 @@ struct PocketNoticeSheet:View {
     @EnvironmentObject private var model:AppViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var pocketID = ""
-    @State private var editingPayer = false
     @State private var members:[String:String] = [:]
     @State private var draft:PocketDraft?
     @State private var rows:[TransactionRecord] = []
@@ -744,9 +743,36 @@ struct PocketNoticeSheet:View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent(payerLabel + " · " + notice.direction,
-                                   value:MoneyFormat.yuan(fromCents:notice.cents))
-                        .font(.headline)
+                    LabeledContent {
+                        Text(MoneyFormat.yuan(fromCents:notice.cents)).monospacedDigit()
+                    } label: {
+                        HStack(spacing:6) {
+                            if draft?.rememberedMemberID != nil {
+                                Menu {
+                                    ForEach(members.keys.sorted(),id:\.self) { id in
+                                        Button {
+                                            draft?.memberID = id
+                                            draft?.rememberPayer = false
+                                        } label: {
+                                            if draft?.memberID == id {
+                                                Label(members[id] ?? "",systemImage:"checkmark")
+                                            } else { Text(members[id] ?? "") }
+                                        }
+                                    }
+                                } label: {
+                                    HStack(spacing:4) {
+                                        Text(payerLabel)
+                                        Image(systemName:"chevron.up.chevron.down").font(.caption)
+                                    }.frame(minHeight:44)
+                                }
+                                .accessibilityLabel("更改成员")
+                                .accessibilityValue(payerLabel)
+                            } else {
+                                Text(payerLabel)
+                            }
+                            Text("· " + notice.direction)
+                        }
+                    }.font(.headline)
                     Picker("家庭小荷包",selection:$pocketID) {
                         Text("请选择").tag("")
                         ForEach(accounts) { Text($0.name).tag($0.id) }
@@ -755,10 +781,14 @@ struct PocketNoticeSheet:View {
                     if !similar.isEmpty {
                         Text("按一笔处理 " + String(similar.count + 1) + " 条相似通知。若是多笔交易，请返回列表分开核对。")
                     }
-                    if account?.name != notice.pocket { Text("通知来自「\(notice.pocket)」") }
+                    if missingField == .pocket && !accounts.isEmpty {
+                        Text("通知来自「\(notice.pocket)」，请选择家庭小荷包。")
+                    } else if account?.name != notice.pocket {
+                        Text("通知来自「\(notice.pocket)」")
+                    }
                 }
                 if accounts.isEmpty {
-                    Text("请先到右上角的对账设置中新建家庭小荷包。").foregroundStyle(.secondary)
+                    Text("请返回对账列表，在右上角的设置中新建家庭小荷包。").foregroundStyle(.secondary)
                 } else if let draft {
                     editor(Binding(get:{ self.draft ?? draft },set:{ self.draft = $0 }))
                 }
@@ -766,10 +796,8 @@ struct PocketNoticeSheet:View {
             .navigationTitle("核对小荷包通知").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
-                if draft?.rememberedMemberID != nil && !editingPayer {
-                    ToolbarItem(placement:.topBarTrailing) {
-                        Button("更改成员") { editingPayer = true }
-                    }
+                ToolbarItem(placement:.confirmationAction) {
+                    confirmButton
                 }
             }
             .onChange(of:pocketID) { _, _ in draft?.otherID = "" }
@@ -778,6 +806,42 @@ struct PocketNoticeSheet:View {
                 Button("好") { issue = nil }
             } message: { Text(issue ?? "") }
         }
+    }
+
+    private enum MissingField { case pocket, otherAccount, member, description }
+
+    private var missingField:MissingField? {
+        guard let draft else { return nil }
+        guard account != nil else { return .pocket }
+        if draft.line.type == .transfer && !others.contains(where:{ $0.id == draft.otherID }) {
+            return .otherAccount
+        }
+        guard members[draft.memberID] != nil else { return .member }
+        if draft.line.merchant.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { return .description }
+        return nil
+    }
+
+    private var canConfirm:Bool { draft != nil && missingField == nil }
+
+    private var confirmButton:some View {
+        Button(similar.isEmpty ? "确认记入" : "合并记入") { commit() }
+            .fontWeight(.semibold)
+            .accessibilityLabel(similar.isEmpty ? "确认记入家庭账本" : "合并通知，记入一笔")
+            .disabled(!canConfirm)
+            .confirmationDialog("已有相近账单，确定是另一笔？",isPresented:Binding(
+                get:{ duplicate != nil },set:{ if !$0 { duplicate = nil } }),
+                titleVisibility:.visible,presenting:duplicate) { approved in
+                    Button(similar.isEmpty ? "已记过，忽略通知" : "已记过，忽略本组通知") {
+                        ignore([notice] + similar)
+                        dismiss()
+                    }
+                    Button("确认是另一笔，仍然入账") { commit(approved:approved) }
+                } message: { approved in
+                    if let old = rows.first(where:{ approved.possible.contains($0.id) }) {
+                        Text((maskNames ? BillCategory.find(old.categoryId).name : old.merchant) + " · " + MoneyFormat.yuan(fromCents:old.amountCents) + "\n"
+                             + old.paidByName + " · " + old.occurredDate.formatted(date:.abbreviated,time:.shortened))
+                    }
+                }
     }
 
     @ViewBuilder private func editor(_ entry:Binding<PocketDraft>) -> some View {
@@ -794,43 +858,36 @@ struct PocketNoticeSheet:View {
                     Text("请选择").tag("")
                     ForEach(others) { Text($0.name).tag($0.id) }
                 }
-                if others.isEmpty { Text("转账需要另一个家庭账户。").font(.footnote).foregroundStyle(.secondary) }
+                if missingField == .otherAccount {
+                    Text(others.isEmpty ? "转账需要另一个家庭账户。" :
+                        (notice.incoming ? "请选择转出账户。" : "请选择转入账户。"))
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
             } else {
                 CategoryButton(kind:current.line.type,value:current.category) { entry.wrappedValue.category = $0 }
             }
-            if current.rememberedMemberID == nil || editingPayer {
-                Picker(editingPayer ? notice.member : "成员",selection:entry.memberID) {
+            if current.rememberedMemberID == nil {
+                Picker("成员",selection:entry.memberID) {
                     Text("请选择").tag("")
                     ForEach(members.keys.sorted(),id:\.self) { id in Text(members[id] ?? "").tag(id) }
                 }
-                if current.memberID != current.rememberedMemberID && !PaymentOrder.aliases(notice.member).isEmpty {
-                    Toggle("在本机记住这个称呼",isOn:entry.rememberPayer)
-                }
+            }
+            if missingField == .member {
+                Text(members.isEmpty ? "未找到家庭成员，请返回列表刷新后重试。" : "请选择成员。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if current.memberID != current.rememberedMemberID && !PaymentOrder.aliases(notice.member).isEmpty {
+                Toggle("在本机记住这个称呼",isOn:entry.rememberPayer)
             }
             LabeledContent("说明") {
                 TextField("用途",text:entry.line.merchant).multilineTextAlignment(.trailing)
             }
+            if missingField == .description {
+                Text("请填写说明。").font(.footnote).foregroundStyle(.secondary)
+            }
+        } footer: {
+            Text("只调整账面余额，不会发起支付。")
         }
-        Section {
-            Button(similar.isEmpty ? "确认记入家庭账本" : "合并通知，记入一笔") { commit() }
-                .disabled(account == nil || members[current.memberID] == nil ||
-                    current.line.merchant.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ||
-                    (transfer && !others.contains(where:{ $0.id == current.otherID })))
-                .confirmationDialog("已有相近账单，确定是另一笔？",isPresented:Binding(
-                    get:{ duplicate != nil },set:{ if !$0 { duplicate = nil } }),
-                    titleVisibility:.visible,presenting:duplicate) { approved in
-                        Button(similar.isEmpty ? "已记过，忽略通知" : "已记过，忽略本组通知") {
-                            ignore([notice] + similar)
-                            dismiss()
-                        }
-                        Button("确认是另一笔，仍然入账") { commit(approved:approved) }
-                    } message: { approved in
-                        if let old = rows.first(where:{ approved.possible.contains($0.id) }) {
-                            Text((maskNames ? BillCategory.find(old.categoryId).name : old.merchant) + " · " + MoneyFormat.yuan(fromCents:old.amountCents) + "\n"
-                                 + old.paidByName + " · " + old.occurredDate.formatted(date:.abbreviated,time:.shortened))
-                        }
-                    }
-        } footer: { Text("只调整账面余额，不会发起支付。") }
     }
 
     private func load() async {
@@ -849,7 +906,7 @@ struct PocketNoticeSheet:View {
     }
 
     private func commit(approved:PocketMatch? = nil) {
-        guard let account, var entry = draft else { return }
+        guard canConfirm, let account, var entry = draft else { return }
         var index = PocketIndex()
         for row in rows { index.add(row.pocketKey(account.id)) }
         entry.match = index.match(entry.key)

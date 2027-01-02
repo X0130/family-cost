@@ -1,0 +1,244 @@
+import SwiftUI
+import Charts
+
+struct CashFlowChart: View {
+    @AppStorage("fc15_mask_names") private var maskNames = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var selection: CashFlowSeries.Point.ID?
+    @State private var detail: TransactionRecord?
+    private let records: [TransactionRecord]
+    private let series: CashFlowSeries
+
+    init(records: [TransactionRecord], range: DateInterval, scale: CashFlowSeries.Scale) {
+        self.records = records
+        let entries = records.map { row in
+            CashFlowSeries.Entry(id: row.id, date: row.occurredDate,
+                                 income: row.type == .income ? row.amountCents : nil,
+                                 netCost: row.netCost)
+        }
+        series = CashFlowSeries(entries: entries, range: range, scale: scale)
+    }
+
+    private var selected: CashFlowSeries.Point? {
+        series.points.first { $0.id == selection } ?? series.points.last { $0.count > 0 }
+    }
+
+    private var unit: String {
+        switch series.scale {
+        case .transaction: return "笔"
+        case .day: return "日"
+        case .month: return "月"
+        }
+    }
+
+    private var ticks: [Double] {
+        let count = series.points.count
+        guard count > 1 else { return [1] }
+        let steps = min(count - 1, typeSize.isAccessibilitySize ? 2 : (series.scale == .transaction ? 3 : 4))
+        return (0...steps).map { 1 + (Double($0 * (count - 1)) / Double(steps)).rounded() }
+    }
+
+    var body: some View {
+        Section {
+            if let point = selected {
+                VStack(alignment: .leading, spacing: 14) {
+                    if series.scale == .transaction && series.points.count > 1 {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                legend.fixedSize()
+                                Spacer(minLength: 0)
+                                billControls(point).fixedSize()
+                            }
+                            VStack(alignment: .leading, spacing: 0) {
+                                legend
+                                billControls(point).frame(maxWidth: .infinity)
+                            }
+                        }
+                    } else {
+                        HStack {
+                            legend
+                            Spacer(minLength: 0)
+                            Text(series.scale == .transaction ? "逐笔" : "按" + unit)
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    plot(point)
+                }
+                .padding(.vertical, 6)
+                readout(point)
+            } else {
+                Text("这段时间暂无收支").font(.subheadline).foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("收支折线图")
+        }
+        .listRowBackground(LedgerPalette.panel)
+        .sheet(item: $detail) { bill in
+            BillPager(bill, in: records.reversed().filter { $0.type == .income || $0.netCost != 0 })
+                .environment(\.cashFlowBreakdown, true)
+        }
+    }
+
+    private var legend: some View {
+        HStack(spacing: 14) {
+            HStack(spacing: 5) {
+                Circle().fill(LedgerPalette.outflow).frame(width: 8, height: 8)
+                Text("净支出")
+            }
+            HStack(spacing: 5) {
+                Rectangle().fill(LedgerPalette.pine).frame(width: 8, height: 8)
+                Text("收入")
+            }
+        }
+        .font(.subheadline)
+    }
+
+    private func billControls(_ point: CashFlowSeries.Point) -> some View {
+        HStack(spacing: 0) {
+            Button { move(from: point, by: -1) } label: {
+                Image(systemName: "chevron.left").frame(width: 44, height: 44).contentShape(Rectangle())
+            }.disabled(point.position == 1).accessibilityLabel("上一笔")
+            Text("\(point.position) / \(series.points.count)")
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .accessibilityLabel("共\(series.points.count)笔，第\(point.position)笔")
+            Button { move(from: point, by: 1) } label: {
+                Image(systemName: "chevron.right").frame(width: 44, height: 44).contentShape(Rectangle())
+            }.disabled(point.position == series.points.count).accessibilityLabel("下一笔")
+        }.buttonStyle(.plain)
+    }
+
+    private func move(from point: CashFlowSeries.Point, by step: Int) {
+        selection = series.point(at: Double(point.position + step))?.id
+    }
+
+    private func plot(_ current: CashFlowSeries.Point) -> some View {
+        let count = series.points.count
+        let size: CGFloat = count > 18 ? 12 : 28
+        return Chart {
+            RuleMark(x: .value("位置", Double(current.position)))
+                .foregroundStyle(Color.secondary.opacity(0.5))
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            ForEach(series.points) { point in
+                let x = Double(point.position)
+                if let cents = point.netCost {
+                    let value = Double(cents) / 100
+                    LineMark(x: .value("位置", x), y: .value("元", value), series: .value("收支", "净支出"))
+                        .foregroundStyle(LedgerPalette.outflow)
+                        .lineStyle(StrokeStyle(lineWidth: 2, lineJoin: .round))
+                    PointMark(x: .value("位置", x), y: .value("元", value))
+                        .foregroundStyle(LedgerPalette.outflow)
+                        .symbolSize(point.id == current.id ? 76 : size)
+                }
+                if let cents = point.income {
+                    let value = Double(cents) / 100
+                    LineMark(x: .value("位置", x), y: .value("元", value), series: .value("收支", "收入"))
+                        .foregroundStyle(LedgerPalette.pine)
+                        .lineStyle(StrokeStyle(lineWidth: 2, dash: [5, 3]))
+                    PointMark(x: .value("位置", x), y: .value("元", value))
+                        .foregroundStyle(LedgerPalette.pine)
+                        .symbol(.square)
+                        .symbolSize(point.id == current.id ? 52 : size * 0.7)
+                }
+            }
+        }
+        .chartLegend(.hidden)
+        .chartXScale(domain: 0.5...(Double(count) + 0.5))
+        .chartXAxis {
+            AxisMarks(values: ticks) { tick in
+                if let number = tick.as(Double.self) {
+                    AxisValueLabel {
+                        Text(series.scale == .transaction ? "第\(Int(number))笔" : "\(Int(number))" + unit)
+                    }
+                }
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) {
+                AxisGridLine()
+                AxisValueLabel()
+            }
+        }
+        .chartXSelection(value: Binding<Double?>(
+            get: { Double(current.position) },
+            set: { x in
+                // Keep the last inspected point available after lifting the finger.
+                if let x, let point = series.point(at: x) { selection = point.id }
+            }
+        ))
+        .frame(height: typeSize.isAccessibilitySize ? 218 : 166)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("收支折线图")
+        .accessibilityValue(spokenValue(current))
+        .accessibilityHint("上下轻扫切换数据点，在下方查看明细")
+        .accessibilityAdjustableAction { direction in
+            move(from: current, by: direction == .increment ? 1 : -1)
+        }
+    }
+
+    private func spokenValue(_ point: CashFlowSeries.Point) -> String {
+        var parts = [series.scale == .transaction ? "第\(point.position)笔" : "\(point.position)" + unit]
+        if let cost = point.netCost { parts.append("净支出" + MoneyFormat.ledgerAmount(cost)) }
+        if let income = point.income { parts.append("收入" + MoneyFormat.ledgerAmount(income)) }
+        return parts.joined(separator: "，")
+    }
+
+    @ViewBuilder private func readout(_ point: CashFlowSeries.Point) -> some View {
+        switch point.id {
+        case .bill(let id):
+            if let bill = records.first(where: { $0.id == id }) {
+                Button { detail = bill } label: {
+                    HStack(spacing: 8) {
+                        billLabel(bill, position: point.position)
+                        Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+                    }.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("查看这笔账单")
+            }
+        case .bucket(let start):
+            let byDay = series.scale == .day
+            let title = byDay ? start.formatted(.dateTime.month().day()) : start.formatted(.dateTime.year().month())
+            if point.count > 0, let range = Calendar.current.dateInterval(of: byDay ? .day : .month, for: start) {
+                NavigationLink(value: BillBreakdown.cashFlow(range, title)) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(title) · \(point.count) 笔").font(.subheadline.weight(.medium))
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 14) { bucketAmounts(point) }.fixedSize()
+                            VStack(alignment: .leading, spacing: 4) { bucketAmounts(point) }
+                        }.font(.footnote.monospacedDigit())
+                    }
+                }
+            } else {
+                Text(title + " · 暂无收支").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private func bucketAmounts(_ point: CashFlowSeries.Point) -> some View {
+        Text("净支出 " + MoneyFormat.ledgerAmount(point.netCost ?? 0)).foregroundStyle(LedgerPalette.outflow)
+        Text("收入 " + MoneyFormat.ledgerAmount(point.income ?? 0)).foregroundStyle(LedgerPalette.pine)
+    }
+
+    private func billLabel(_ bill: TransactionRecord, position: Int) -> some View {
+        let category = BillCategory.find(bill.costCategory).name
+        let title = maskNames || bill.merchant.isEmpty ? category : bill.merchant
+        let kind = bill.type == .transfer ? "手续费" : bill.type == .refund ? "退款" : bill.type == .income ? "收入" : "支出"
+        let amount = bill.type == .transfer ? bill.feeCents : bill.amountCents
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.body.weight(.medium)).lineLimit(2)
+                Text("第\(position)笔 · \(bill.occurredDate.formatted(date: .omitted, time: .shortened)) · \(kind)")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(MoneyFormat.ledgerAmount(amount))
+                .font(.body.weight(.semibold).monospacedDigit())
+                .foregroundStyle(bill.type == .income ? LedgerPalette.pine : LedgerPalette.outflow)
+                .lineLimit(1).minimumScaleFactor(0.65).layoutPriority(1)
+        }
+        .frame(minHeight: 44)
+    }
+}
