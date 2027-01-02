@@ -9,9 +9,19 @@ struct PocketNotice: Identifiable, Codable, Equatable {
     let cents: Int
     let incoming: Bool
     let received: Int64
+    // An older outgoing notice only said 转出. Never infer a purchase from it.
+    var payment: Bool? = nil
+
+    enum Kind: String, CaseIterable {
+        case payment = "支付"
+        case outgoing = "转出"
+        case incoming = "转入"
+    }
 
     var date: Date { Date(timeIntervalSince1970: Double(received)) }
-    var direction: String { incoming ? "转入" : "转出" }
+    var kind: Kind { incoming ? .incoming : (payment == true ? .payment : .outgoing) }
+    var direction: String { kind.rawValue }
+    var suggestedType: TransactionType { kind == .payment ? .expense : .transfer }
 
     static func parse(title: String, body: String, now: Date = Date()) -> PocketNotice? {
         guard title.utf8.count < 512, body.utf8.count < 768 else { return nil }
@@ -26,9 +36,10 @@ struct PocketNotice: Identifiable, Codable, Equatable {
         }
         guard let heading = fields(title,#"^小荷包\s*「([^「」]{1,48})」\s*资金变动$"#),
               !heading[0].isEmpty,
-              let parts = fields(body,#"^([^,。<>¥]{1,48}?)\s*(转出|转入)了?\s*¥?\s*((?:[0-9]{1,10}|[0-9]{1,3}(?:,[0-9]{3}){1,3})(?:\.[0-9]{1,2})?)\s*元(?:\s*,?\s*点击查看详情\s*[>›》]?)?[。.]?$"#),
+              let parts = fields(body,#"^([^,。<>¥]{1,48}?)\s*(转出了?|转入了?|支付了)\s*¥?\s*((?:[0-9]{1,10}|[0-9]{1,3}(?:,[0-9]{3}){1,3})(?:\.[0-9]{1,2})?)\s*元(?:\s*,?\s*点击查看详情\s*[>›》]?)?[。.]?$"#),
               !parts[0].isEmpty,
-              !["转出","转入","验证码","动态码","失败","撤销","待确认","退款","支付密码"].contains(where:{ parts[0].contains($0) })
+              !["转出","转入","支付","验证码","动态码","失败","撤销","待确认","退款","取消","待付款","未完成","余额不足","正在","即将"].contains(where:{ parts[0].contains($0) }),
+              !["未","待","请","将","需","拟","未成功"].contains(where:{ parts[0].hasSuffix($0) })
         else { return nil }
         let amount = parts[2].replacingOccurrences(of:",",with:"").split(separator:".")
         guard let whole = Int(amount[0]), whole < 10_000_000_000 else { return nil }
@@ -36,7 +47,8 @@ struct PocketNotice: Identifiable, Codable, Equatable {
         let cents = whole * 100 + fraction
         guard cents > 0 else { return nil }
         return PocketNotice(id:UUID().uuidString,pocket:heading[0],member:parts[0],cents:cents,
-                            incoming:parts[1] == "转入",received:Int64(now.timeIntervalSince1970))
+                            incoming:parts[1].hasPrefix("转入"),received:Int64(now.timeIntervalSince1970),
+                            payment:parts[1] == "支付了" ? true : nil)
     }
 }
 
@@ -105,11 +117,15 @@ struct PocketGroup: Identifiable {
 // an offline device later sends the old draft or its clock is ahead.
 enum PocketWire {
     static let ledger = "familycost.pocket.inbox.v1"
+    // v1 clients would reinterpret a payment as a transfer. Keep the same
+    // event ID and v1 close message so revision 2 still wins on every client.
+    private static let paymentLedger = "familycost.pocket.inbox.v2"
     static let prefix = "fcpending_"
     static let billPrefix = "fcposted_"
 
     static func message(_ id:String, notice:PocketNotice? = nil) -> TransactionRecord {
-        TransactionRecord(id:prefix + id,ledgerId:ledger,accountId:nil,targetAccountId:nil,
+        TransactionRecord(id:prefix + id,ledgerId:notice?.kind == .payment ? paymentLedger : ledger,
+            accountId:nil,targetAccountId:nil,
             type:notice?.incoming == true ? .income : .expense,amountCents:notice?.cents ?? 0,
             categoryId:"",merchant:notice?.pocket ?? "",note:"",occurredAt:notice?.received ?? 0,
             paidByMemberId:"",paidByName:notice?.member ?? "",paymentLabel:"",fingerprint:"",
@@ -117,7 +133,9 @@ enum PocketWire {
     }
 
     static func identifier(_ row:TransactionRecord) -> String? {
-        guard row.ledgerId == ledger, row.id.hasPrefix(prefix), row.isDeleted else { return nil }
+        guard row.ledgerId == ledger ||
+                (row.ledgerId == paymentLedger && row.type == .expense && row.updatedAt == 1),
+              row.id.hasPrefix(prefix), row.isDeleted else { return nil }
         let id = String(row.id.dropFirst(prefix.count))
         return UUID(uuidString:id) == nil ? nil : id
     }
@@ -127,7 +145,8 @@ enum PocketWire {
               row.type == .expense || row.type == .income, (1..<1_000_000_000_000).contains(row.amountCents),
               (1...48).contains(row.merchant.count), (1...48).contains(row.paidByName.count) else { return nil }
         return PocketNotice(id:id,pocket:row.merchant,member:row.paidByName,cents:row.amountCents,
-                            incoming:row.type == .income,received:row.occurredAt)
+                            incoming:row.type == .income,received:row.occurredAt,
+                            payment:row.ledgerId == paymentLedger ? true : nil)
     }
 }
 

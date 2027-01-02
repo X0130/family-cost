@@ -30,7 +30,7 @@ struct PocketFilters:View {
         Section("筛选待核对通知") {
             options("小荷包",notices.map(\.pocket),$filter.pocket)
             options("成员",notices.map(\.member),$filter.member)
-            options("方向",["转入","转出"],$filter.direction)
+            options("类型",PocketNotice.Kind.allCases.map(\.rawValue),$filter.direction)
             if filter != PocketFilter() {
                 Button("清除筛选") { filter = PocketFilter() }
             }
@@ -282,6 +282,10 @@ struct PocketBatchPurpose {
     var otherID = ""
     var category:String
 
+    static func suggested(_ kind:PocketNotice.Kind) -> Self {
+        Self(transfer:kind != .payment,category:kind == .incoming ? "other_income" : "other_expense")
+    }
+
     func write(_ note:PocketNotice,account:Account,others:[Account],
                payer:String,members:[String:String]) throws -> PocketWrite {
         let kind:TransactionType = transfer ? .transfer : (note.incoming ? .income : .expense)
@@ -305,8 +309,9 @@ private struct PocketBatchReview:View {
     let notes:[PocketNotice]
     let accounts:[Account]
     let saved:([TransactionRecord])->Void
-    @State private var outgoing = PocketBatchPurpose(category:"other_expense")
-    @State private var incoming = PocketBatchPurpose(category:"other_income")
+    @State private var outgoing = PocketBatchPurpose.suggested(.outgoing)
+    @State private var payments = PocketBatchPurpose.suggested(.payment)
+    @State private var incoming = PocketBatchPurpose.suggested(.incoming)
     @State private var members = [String:String]()
     @State private var payers = [String:String]()
     @State private var destinations = [String:String]()
@@ -319,10 +324,17 @@ private struct PocketBatchReview:View {
     private var counters:[Account] {
         model.sharedAccounts.map(\.account).filter { !destinations.values.contains($0.id) }
     }
+    private func choice(for note:PocketNotice) -> PocketBatchPurpose {
+        switch note.kind {
+        case .payment: return payments
+        case .outgoing: return outgoing
+        case .incoming: return incoming
+        }
+    }
     private var ready:Bool {
         if submitting || notes.isEmpty { return false }
         for row in notes {
-            let purpose = row.incoming ? incoming : outgoing
+            let purpose = choice(for:row)
             if !accounts.contains(where:{ $0.id == destinations[row.pocket] }) ||
                 members[payers[row.member] ?? ""] == nil { return false }
             if purpose.transfer && !counters.contains(where:{ $0.id == purpose.otherID }) { return false }
@@ -333,8 +345,9 @@ private struct PocketBatchReview:View {
     var body:some View {
         NavigationStack {
             Form {
-                purpose($outgoing,receiving:false)
-                purpose($incoming,receiving:true)
+                purpose($payments,kind:.payment)
+                purpose($outgoing,kind:.outgoing)
+                purpose($incoming,kind:.incoming)
                 Section("家庭小荷包") {
                     ForEach(pockets,id:\.self) { name in
                         Picker(name,selection:Binding(get:{ destinations[name] ?? "" },set:{ destinations[name] = $0 })) {
@@ -371,8 +384,9 @@ private struct PocketBatchReview:View {
         }
     }
 
-    @ViewBuilder private func purpose(_ value:Binding<PocketBatchPurpose>,receiving:Bool) -> some View {
-        let group = notes.filter { $0.incoming == receiving }
+    @ViewBuilder private func purpose(_ value:Binding<PocketBatchPurpose>,kind:PocketNotice.Kind) -> some View {
+        let receiving = kind == .incoming
+        let group = notes.filter { $0.kind == kind }
         if !group.isEmpty {
             Section {
                 Picker("入账方式",selection:value.transfer) {
@@ -391,7 +405,7 @@ private struct PocketBatchReview:View {
                     }
                 }
             } header: {
-                Text((receiving ? "转入 " : "转出 ") + "\(group.count) 笔 · " +
+                Text(kind.rawValue + " \(group.count) 笔 · " +
                      MoneyFormat.yuan(fromCents:group.reduce(0) { $0 + $1.cents }))
             }
         }
@@ -419,7 +433,7 @@ private struct PocketBatchReview:View {
             let edits = try notes.map { note -> PocketWrite in
                 guard let account = targets.first(where:{ $0.id == destinations[note.pocket] }),
                       let payer = payers[note.member] else { throw LedgerError("请核对账户和成员") }
-                let type = note.incoming ? incoming : outgoing
+                let type = choice(for:note)
                 return try type.write(note,account:account,others:counters,payer:payer,members:members)
             }
             let bills = try model.recordPocket(edits,account:first,additional:Array(targets.dropFirst()))

@@ -465,6 +465,9 @@ final class DatabaseManager {
             try db.execute(sql:"ALTER TABLE savings_goals ADD COLUMN tracks_net_assets INTEGER")
             try db.execute(sql:"ALTER TABLE savings_goals ADD COLUMN tracking_updated_at INTEGER")
         }
+        migrator.registerMigration("v15_pocket_payment") { db in
+            try db.execute(sql:"ALTER TABLE pocket_notices ADD COLUMN payment INTEGER")
+        }
         return migrator
     }
 

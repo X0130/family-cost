@@ -509,7 +509,7 @@ struct ShortcutSetup: View {
                     Text(summary).font(.subheadline).foregroundStyle(.secondary).lineSpacing(3)
                     if needsRepair && choice == repair && !blocked {
                         Text(choice == .capture ? "没识别成功？在「记一笔」→ 相机 →「截图识别」中重新选择图片。" :
-                            choice == .pocket ? "请检查通知的「标题」和「正文」是否分别传给了对应参数。" :
+                            choice == .pocket ? pocketRecovery :
                             "请检查发件号码、信息内容和 FamilyCost 动作的绑定。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
@@ -565,9 +565,18 @@ struct ShortcutSetup: View {
         } message: { Text("请确认已安装 Apple「快捷指令」，再按本页步骤手动配置。") }
     }
 
+    private var pocketRecovery:String {
+        switch status {
+        case "小荷包通知未识别","小荷包通知保存失败":
+            return "上次通知未加入待核对。请在「小荷包智能对账」中用账单详情截图核对。"
+        default:
+            return "请检查通知的「标题」和「正文」是否分别传给了对应参数。"
+        }
+    }
+
     private var summary:String {
         switch choice {
-        case .pocket: return "小荷包转入、转出通知先放入「账单」首页，家人确认后才入账。"
+        case .pocket: return "小荷包支付、转出和转入会放入家庭账单的「待核对」，确认后才入账。"
         case .capture: return localOnly ? "识别单笔支付详情，记入个人账本。" : "识别单笔支付详情，消费默认使用家庭「日常消费」。账户不明确时到「账单」核对。"
         case .sms: return "收到指定银行的动账短信后自动记账，验证码会被跳过。"
         }
@@ -582,7 +591,7 @@ struct ShortcutSetup: View {
             case .pocket:
                 step(1,"添加快捷指令","轻点下方「添加支付宝指令」，在系统页面确认添加。")
                 Divider()
-                step(2,"核对通知条件","选择来自支付宝的通知，标题包含「资金变动」。")
+                step(2,"核对通知条件","选支付宝，标题包含「资金变动」。正文不加筛选，以免漏掉支付。")
                 Divider()
                 step(3,"允许自动运行","在「快捷指令」中启用这条自动化。如有运行选项，选择「立即运行」。")
             case .capture:

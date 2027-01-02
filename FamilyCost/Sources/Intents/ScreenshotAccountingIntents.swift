@@ -119,14 +119,26 @@ struct CollectPocketNoticeIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
         let defaults = UserDefaults.standard
+        let heading = noticeTitle.trimmingCharacters(in:.whitespacesAndNewlines)
+        let content = noticeBody.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !heading.isEmpty, !content.isEmpty, heading != content,
+              !["标题","通知标题"].contains(heading), !["正文","通知正文"].contains(content),
+              !(content.hasPrefix("小荷包") && content.hasSuffix("资金变动")) else {
+            reportAutomation("小荷包通知绑定不完整",failed:true)
+            throw LedgerError("请在「我的」→「自动记账」→「支付宝」核对通知标题和正文的绑定。")
+        }
+        // An automation can also forward the merchant's separate collection alert.
+        guard heading.hasPrefix("小荷包"), heading.hasSuffix("资金变动") else {
+            return .result(value:"已忽略非小荷包资金变动通知")
+        }
         defaults.set(Date().timeIntervalSince1970,forKey:"fc_last_pocket_notice")
         guard !defaults.bool(forKey:"fc15_localOnly") else {
             reportAutomation("小荷包通知已暂停",failed:true)
             throw LedgerError("请到「我的」→「记账与外观」打开「家庭自动记账」。")
         }
-        guard let notice = PocketNotice.parse(title:noticeTitle,body:noticeBody) else {
-            reportAutomation("小荷包通知未匹配",failed:true)
-            throw LedgerError("请在「我的」→「自动记账」→「支付宝」核对通知标题和正文的绑定。")
+        guard let notice = PocketNotice.parse(title:heading,body:content) else {
+            reportAutomation("小荷包通知未识别",failed:true)
+            return .result(value:"未识别到明确的资金变动，未入账。可用小荷包账单详情截图核对。")
         }
         do {
             try DatabaseManager.shared.enqueuePocketNotice(notice)
