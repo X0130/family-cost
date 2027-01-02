@@ -1,7 +1,9 @@
 import Foundation
 
 extension BillCategory {
+    static let livingExpense = BillCategory(id:"living_expense",name:"生活支出",symbol:"house.fill",type:.expense)
     static let extraGroups: [BillCategory] = [
+        livingExpense,
         .init(id:"car",name:"汽车养护",symbol:"fuelpump.fill",type:.expense),
         .init(id:"travel",name:"旅行度假",symbol:"airplane",type:.expense),
         .init(id:"education",name:"教育学习",symbol:"book.fill",type:.expense),

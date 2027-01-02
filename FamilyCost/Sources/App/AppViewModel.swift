@@ -94,12 +94,13 @@ final class AppViewModel: ObservableObject {
     @Published var remoteConfig: RemoteSyncConfig = RemoteCloudSyncManager.shared.loadConfig()
     @Published var remoteStatusText: String = "未配置云同步（配置后支持双方 4G/5G 实时同步）"
     @Published var remoteConnected: Bool = false
+    @Published private(set) var familySyncFailed = false
     @Published var pendingUploads = 0
     @Published var undoToastMessage: String?
     @Published private(set) var undoIDs: [String] = []
 
     private var cancellables: Set<AnyCancellable> = []
-    private var pollingTask: Task<Void, Never>?
+    @Published var reviewingPocket = false
     private var toastDismissTask: Task<Void, Never>?
     private var ignoreTask: Task<Void,Never>?
     @Published private(set) var stagedIgnores = [PocketNotice]()
@@ -162,6 +163,9 @@ final class AppViewModel: ObservableObject {
                     let lanConnected = !MultipeerSyncManager.shared.connectedPeerNames.isEmpty
                     let lanText = MultipeerSyncManager.shared.lastEventText
                     let nasConnected = await RemoteCloudSyncManager.shared.isConnected
+                    let failed = await RemoteCloudSyncManager.shared.lastSyncFailed
+                    let unavailable = cfg.needsReviewRetry(nasFailed:failed,lanConnected:lanConnected)
+                    if self?.familySyncFailed != unavailable { self?.familySyncFailed = unavailable }
                     self?.pendingUploads = (try? DatabaseManager.shared.pendingNASCount()) ?? self?.pendingUploads ?? 0
                     let nasText = await RemoteCloudSyncManager.shared.lastStatusText
 
@@ -188,19 +192,6 @@ final class AppViewModel: ObservableObject {
                 }
             }
             .store(in: &cancellables)
-    }
-
-    func startForegroundAutoSync() {
-        guard pollingTask == nil else { return }
-        pollingTask = Task {
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
-                let config = RemoteCloudSyncManager.shared.loadConfig()
-                if config.syncMode.usesNAS && config.isConfigured {
-                    await RemoteCloudSyncManager.shared.syncNow(reason: "定时拉取")
-                }
-            }
-        }
     }
 
     func updateMemberName(_ newName: String) {

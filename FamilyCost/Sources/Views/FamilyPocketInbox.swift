@@ -58,6 +58,32 @@ struct PocketUndoBanner:View {
     }
 }
 
+struct FamilyReviewRetry:View {
+    @EnvironmentObject private var model:AppViewModel
+    @State private var retrying = false
+    let refresh:()->Void
+
+    var body:some View {
+        ContentUnavailableView {
+            Label("暂未同步",systemImage:"icloud.slash")
+        } description: {
+            Text("家人的新通知可能还没收到。请检查网络后重试。")
+        } actions: {
+            Button {
+                guard !retrying else { return }
+                retrying = true
+                Task {
+                    await model.refreshFromCloud()
+                    refresh()
+                    retrying = false
+                }
+            } label: {
+                Text(retrying ? "正在同步…" : "重新同步").frame(minHeight:44)
+            }.disabled(retrying)
+        }
+    }
+}
+
 struct PocketInboxList:View {
     @EnvironmentObject private var model:AppViewModel
     let notices:[PocketNotice]
@@ -66,15 +92,14 @@ struct PocketInboxList:View {
     @Binding var filter:PocketFilter
     @Binding var settingsOpen:Bool
     let refresh:()->Void
+    let onEditorClosed:([String])->Void
     @State private var selected = Set<String>()
     @State private var inspecting:PocketGroup?
     @State private var split = Set<String>()
     @State private var ignoring:PocketNotice?
 
     @State private var batch:PocketSelection?
-    @State private var confirmed:[TransactionRecord] = []
-    @State private var receipt = false
-    @State private var issue:String?
+    @State private var postedIDs = [String]()
     @ScaledMetric private var mark:CGFloat = 22
 
     private var visible:[PocketNotice] {
@@ -89,11 +114,10 @@ struct PocketInboxList:View {
         selected.subtract(rows.map(\.id))
         model.stagePocketIgnore(rows)
     }
-    private var posted:Int { confirmed.filter(\.includedInReceipt).count }
-    private func refreshReceipt() {
-        guard !confirmed.isEmpty else { return }
-        do { confirmed = try DatabaseManager.shared.currentReceipt(confirmed) }
-        catch { issue = "未能更新入账结果，请下拉刷新后重试。" }
+    private func editorClosed() {
+        let ids = postedIDs
+        postedIDs = []
+        onEditorClosed(ids)
     }
 
     var body:some View {
@@ -103,21 +127,12 @@ struct PocketInboxList:View {
         let ids = Set(singles.map(\.id))
         let chosen = singles.filter { selected.contains($0.id) }
         List {
-            if !confirmed.isEmpty {
-                Button {
-                    refreshReceipt()
-                    if !confirmed.isEmpty && issue == nil { receipt = true }
-                } label: {
-                    HStack {
-                        Label("已入账 \(posted) / \(confirmed.count) 笔",systemImage:posted == confirmed.count ? "checkmark.circle" : "list.bullet")
-                        Spacer()
-                        Text("查看记录").font(.subheadline)
-                    }
-                }
-            }
             if rows.isEmpty {
                 if model.showsPocketUndo {
                     EmptyView()
+                } else if notices.isEmpty && model.familySyncFailed {
+                    FamilyReviewRetry(refresh:refresh)
+                    if accounts.isEmpty { Button("设置家庭小荷包") { settingsOpen = true } }
                 } else if notices.isEmpty {
                     ContentUnavailableView {
                         Label("暂无待核对通知",systemImage:"checkmark.circle")
@@ -172,20 +187,16 @@ struct PocketInboxList:View {
 
         .onChange(of:filter) { _,_ in selected.removeAll() }
         .onChange(of:ids) { _,latest in selected.formIntersection(latest) }
-        .sheet(item:$inspecting,onDismiss:refresh) { group in
-            PocketNoticeSheet(notice:group.first,similar:group.others,accounts:accounts,preferred:preferred,ignore:stageIgnore) { _,bills in
-                selected.subtract(group.all.map(\.id))
-                confirmed = bills
+        .sheet(item:$inspecting,onDismiss:editorClosed) { group in
+            PocketNoticeSheet(notice:group.first,similar:group.others,accounts:accounts,preferred:preferred,ignore:stageIgnore) { bills in
+                postedIDs = bills.map(\.id)
             }
         }
-        .sheet(item:$batch,onDismiss:refresh) { snapshot in
+        .sheet(item:$batch,onDismiss:editorClosed) { snapshot in
             PocketBatchReview(notes:snapshot.rows,accounts:accounts) { bills in
-                selected.removeAll()
-                confirmed = bills
+                postedIDs = bills.map(\.id)
             }
         }
-        .onChange(of:model.dataRevision) { _,_ in refreshReceipt() }
-        .sheet(isPresented:$receipt,onDismiss:refreshReceipt) { ImportedBills(rows:confirmed) }
         .confirmationDialog("从家庭待核对中忽略？",isPresented:Binding(
             get:{ ignoring != nil },set:{ if !$0 { ignoring = nil } }),
             titleVisibility:.visible,presenting:ignoring) { note in
@@ -193,9 +204,6 @@ struct PocketInboxList:View {
                 stageIgnore([note])
             }
         } message: { _ in Text("同步后家人也将移除这条通知，原账单不受影响。") }
-        .alert("未能处理通知",isPresented:Binding(get:{ issue != nil },set:{ if !$0 { issue = nil } })) {
-            Button("好") { issue = nil }
-        } message: { Text(issue ?? "") }
     }
 
     @ViewBuilder private func groupRows(_ group:PocketGroup) -> some View {
@@ -283,7 +291,7 @@ struct PocketBatchPurpose {
     var category:String
 
     static func suggested(_ kind:PocketNotice.Kind) -> Self {
-        Self(transfer:kind != .payment,category:kind == .incoming ? "other_income" : "other_expense")
+        Self(transfer:kind != .payment,category:kind == .incoming ? "other_income" : BillCategory.livingExpense.id)
     }
 
     func write(_ note:PocketNotice,account:Account,others:[Account],
@@ -314,6 +322,8 @@ private struct PocketBatchReview:View {
     @State private var incoming = PocketBatchPurpose.suggested(.incoming)
     @State private var members = [String:String]()
     @State private var payers = [String:String]()
+    @State private var remembered = [String:String]()
+    @State private var editingPayers = false
     @State private var destinations = [String:String]()
     @State private var remember = false
     @State private var issue:String?
@@ -321,6 +331,12 @@ private struct PocketBatchReview:View {
 
     private var pockets:[String] { Set(notes.map(\.pocket)).sorted() }
     private var names:[String] { Set(notes.map(\.member)).sorted() }
+    private var visibleNames:[String] { editingPayers ? names : names.filter { remembered[$0] == nil } }
+    private var canRemember:Bool {
+        visibleNames.contains { name in
+            !PaymentOrder.aliases(name).isEmpty && (remembered[name] == nil || payers[name] != remembered[name])
+        }
+    }
     private var counters:[Account] {
         model.sharedAccounts.map(\.account).filter { !destinations.values.contains($0.id) }
     }
@@ -356,18 +372,27 @@ private struct PocketBatchReview:View {
                         }
                     }
                 }
-                Section("对应成员") {
-                    ForEach(names,id:\.self) { name in
-                        Picker(name,selection:Binding(get:{ payers[name] ?? "" },set:{ payers[name] = $0 })) {
-                            Text("请选择").tag("")
-                            ForEach(members.keys.sorted(),id:\.self) { id in Text(members[id] ?? "").tag(id) }
+                if !visibleNames.isEmpty {
+                    Section("对应成员") {
+                        ForEach(visibleNames,id:\.self) { name in
+                            Picker(name,selection:Binding(get:{ payers[name] ?? "" },set:{ payers[name] = $0 })) {
+                                Text("请选择").tag("")
+                                ForEach(members.keys.sorted(),id:\.self) { id in Text(members[id] ?? "").tag(id) }
+                            }
                         }
+                        if canRemember { Toggle("在本机记住这些称呼",isOn:$remember) }
                     }
-                    Toggle("在本机记住这些称呼",isOn:$remember)
                 }
             }
             .navigationTitle("核对 \(notes.count) 笔").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
+                if !remembered.isEmpty && !editingPayers {
+                    ToolbarItem(placement:.topBarTrailing) {
+                        Button("更改成员") { editingPayers = true }
+                    }
+                }
+            }
             .safeAreaInset(edge:.bottom) {
                 VStack(spacing:6) {
                     Text("核对人 · " + model.memberName).font(.footnote).foregroundStyle(.secondary)
@@ -376,7 +401,7 @@ private struct PocketBatchReview:View {
                     }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!ready)
                 }.frame(maxWidth:580).padding().background(.bar)
             }
-            .task { load() }
+            .task { if members.isEmpty { load() } }
             .alert("本次未入账",isPresented:Binding(get:{ issue != nil },set:{ if !$0 { issue = nil } })) {
                 Button("返回列表") { dismiss() }
                 Button("继续核对",role:.cancel) {}
@@ -415,7 +440,11 @@ private struct PocketBatchReview:View {
         do {
             let db = DatabaseManager.shared
             members = try db.receiptMembers()
-            for name in names { payers[name] = db.receiptPayer(name,members:members) }
+            for name in names {
+                let match = db.receiptPayerMatch(name,members:members)
+                payers[name] = match.id
+                if match.remembered { remembered[name] = match.id }
+            }
             for name in pockets {
                 let matches = accounts.filter { $0.name == name }
                 if matches.count == 1 { destinations[name] = matches[0].id }
@@ -438,7 +467,9 @@ private struct PocketBatchReview:View {
             }
             let bills = try model.recordPocket(edits,account:first,additional:Array(targets.dropFirst()))
             if remember {
-                for (name,id) in payers { DatabaseManager.shared.rememberReceiptPayer(id,label:name) }
+                for (name,id) in payers where id != remembered[name] {
+                    DatabaseManager.shared.rememberReceiptPayer(id,label:name)
+                }
             }
             saved(bills)
             dismiss()

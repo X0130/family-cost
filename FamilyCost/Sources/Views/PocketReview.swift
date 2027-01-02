@@ -13,6 +13,7 @@ struct PocketDraft: Identifiable {
     var memberID: String
     var useBatchMember: Bool
     var rememberPayer = false
+    var rememberedMemberID: String?
     var category: String
     var otherID = ""
     var manualCategory = false
@@ -39,9 +40,21 @@ struct PocketDraft: Identifiable {
     init(line:PocketLine,members:[String:String],me:String,multiple:Bool) {
         self.line = line
         useBatchMember = line.member.isEmpty
-        memberID = line.member.isEmpty ? me : (DatabaseManager.shared.receiptPayer(line.member,members:members) ?? "")
+        if line.member.isEmpty { memberID = me }
+        else {
+            let payer = DatabaseManager.shared.receiptPayerMatch(line.member,members:members)
+            memberID = payer.id ?? ""
+            rememberedMemberID = payer.remembered ? payer.id : nil
+        }
         category = Self.category(line.type,merchant:line.merchant)
         needsCheck = multiple || line.uncertain || !members.keys.contains(memberID)
+    }
+    init(notice:PocketNotice, members:[String:String], me:String) {
+        let line = PocketLine(merchant:"小荷包" + notice.direction,cents:notice.cents,type:notice.suggestedType,
+                              date:notice.date,incoming:notice.incoming,member:notice.member,uncertain:true)
+        self.init(line:line,members:members,me:me,multiple:true)
+        // Keep the user's category while switching between expense and transfer.
+        category = PocketBatchPurpose.suggested(notice.kind).category
     }
     func write(to account:Account,others:[Account],members:[String:String]) throws -> PocketWrite {
         guard selected, !match.exact, let name = members[memberID] else { throw LedgerError("请核对付款成员") }
@@ -55,7 +68,7 @@ struct PocketDraft: Identifiable {
         let source = incoming ? other ?? account : account
         let bill = TransactionRecord(id:billID,ledgerId:DatabaseManager.familyLedgerID,accountId:source.id,
             targetAccountId:transfer ? (incoming ? account.id : other?.id) : nil,type:line.type,
-            amountCents:line.cents,categoryId:category,merchant:line.merchant,note:"",occurredAt:stamp,
+            amountCents:line.cents,categoryId:transfer ? "transfer" : category,merchant:line.merchant,note:"",occurredAt:stamp,
             paidByMemberId:memberID,paidByName:name,paymentLabel:source.name,
             fingerprint:fingerprint,isDeleted:false,updatedAt:Int64(Date().timeIntervalSince1970))
         return PocketWrite(bill:bill,approved:match,priorTransfer:line.priorTransfer)
@@ -90,9 +103,32 @@ private enum PocketReader {
     }
 }
 
+// The editor and its parent sheet dismiss separately. Consume the receipt
+// once, after the parent disappears, even if SwiftUI repeats a lifecycle event.
+private struct PocketReviewCompletion {
+    private var ids = [String]()
+
+    mutating func editorClosed(_ posted:[String]) -> Bool {
+        guard !posted.isEmpty, ids.isEmpty else { return false }
+        ids = posted
+        return true
+    }
+
+    mutating func finish(select:(AppTab)->Void, announce:([String])->Void) {
+        guard !ids.isEmpty else { return }
+        let receipt = ids
+        ids = []
+        select(.bills)
+        announce(receipt)
+    }
+}
+
 struct PocketReview: View {
     @EnvironmentObject private var model: AppViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appTabSelection) private var tab
+    private let onPosted: () -> Void
+    @State private var completion = PocketReviewCompletion()
     @AppStorage("fc_hide_amounts") private var hidden = false
     @AppStorage("fc15_mask_names") private var maskNames = false
     @AppStorage("fc15_localOnly") private var localOnly = false
@@ -126,7 +162,10 @@ struct PocketReview: View {
     @ObservedObject private var dailyReminder = PocketReminder.shared
     private var allKnown:Bool { !drafts.isEmpty && drafts.allSatisfy { $0.match.exact } }
     private var canLeave:Bool { drafts.isEmpty || allKnown }
-    init(accountID:String? = nil) { _chosen = State(initialValue:accountID ?? "") }
+    init(accountID:String? = nil, onPosted:@escaping () -> Void = {}) {
+        _chosen = State(initialValue:accountID ?? "")
+        self.onPosted = onPosted
+    }
 
     private var accounts: [Account] { model.sharedAccounts.map(\.account).filter { $0.isAlipayPocket } }
     private var account: Account? {
@@ -181,6 +220,11 @@ struct PocketReview: View {
                 } message: { Text(issue ?? "") }
         }
         .interactiveDismissDisabled(busy || !canLeave)
+        .onAppear { model.reviewingPocket = true }
+        .onDisappear {
+            model.reviewingPocket = false
+            completion.finish(select:{ tab?.wrappedValue = $0 },announce:model.announceEntries)
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -261,7 +305,11 @@ struct PocketReview: View {
     @ViewBuilder private var reviewList:some View {
         if drafts.isEmpty {
             PocketInboxList(notices:notices,accounts:accounts,preferred:chosen,filter:$filter,
-                            settingsOpen:$settingsOpen,refresh:reloadNotices)
+                            settingsOpen:$settingsOpen,refresh:reloadNotices) { ids in
+                guard completion.editorClosed(ids) else { reloadNotices(); return }
+                onPosted()
+                dismiss()
+            }
         } else {
             imports
         }
@@ -653,10 +701,11 @@ struct PocketNoticeSheet:View {
     let preferred:String
     let ignore:([PocketNotice])->Void
     @AppStorage("fc15_mask_names") private var maskNames = false
-    let saved:(String,[TransactionRecord])->Void
+    let saved:([TransactionRecord])->Void
     @EnvironmentObject private var model:AppViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var pocketID = ""
+    @State private var editingPayer = false
     @State private var members:[String:String] = [:]
     @State private var draft:PocketDraft?
     @State private var rows:[TransactionRecord] = []
@@ -665,12 +714,17 @@ struct PocketNoticeSheet:View {
 
     private var account:Account? { accounts.first { $0.id == pocketID } }
     private var others:[Account] { model.sharedAccounts.map(\.account).filter { $0.id != pocketID } }
+    private var payerLabel:String {
+        guard !maskNames else { return "小荷包" }
+        guard let draft, draft.rememberedMemberID != nil else { return notice.member }
+        return members[draft.memberID] ?? notice.member
+    }
 
     var body:some View {
         NavigationStack {
             Form {
                 Section {
-                    LabeledContent(notice.member + " · " + notice.direction,
+                    LabeledContent(payerLabel + " · " + notice.direction,
                                    value:MoneyFormat.yuan(fromCents:notice.cents))
                         .font(.headline)
                     Picker("家庭小荷包",selection:$pocketID) {
@@ -681,7 +735,7 @@ struct PocketNoticeSheet:View {
                     if !similar.isEmpty {
                         Text("按一笔处理 " + String(similar.count + 1) + " 条相似通知。若是多笔交易，请返回列表分开核对。")
                     }
-                    Text("通知来自「\(notice.pocket)」。时间默认使用收到通知的时间。")
+                    if account?.name != notice.pocket { Text("通知来自「\(notice.pocket)」") }
                 }
                 if accounts.isEmpty {
                     Text("请先到右上角的对账设置中新建家庭小荷包。").foregroundStyle(.secondary)
@@ -692,9 +746,14 @@ struct PocketNoticeSheet:View {
             .navigationTitle("核对小荷包通知").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
+                if draft?.rememberedMemberID != nil && !editingPayer {
+                    ToolbarItem(placement:.topBarTrailing) {
+                        Button("更改成员") { editingPayer = true }
+                    }
+                }
             }
             .onChange(of:pocketID) { _, _ in draft?.otherID = "" }
-            .task { await load() }
+            .task { if draft == nil { await load() } }
             .alert("未入账",isPresented:Binding(get:{ issue != nil },set:{ if !$0 { issue = nil } })) {
                 Button("好") { issue = nil }
             } message: { Text(issue ?? "") }
@@ -710,9 +769,6 @@ struct PocketNoticeSheet:View {
                 else { Text("支出").tag(TransactionType.expense) }
                 Text("账户转账").tag(TransactionType.transfer)
             }.pickerStyle(.segmented)
-            .onChange(of:current.line.type) { _, kind in
-                entry.wrappedValue.category = PocketDraft.category(kind,merchant:current.line.merchant)
-            }
             if transfer {
                 Picker(notice.incoming ? "转出账户" : "转入账户",selection:entry.otherID) {
                     Text("请选择").tag("")
@@ -722,15 +778,18 @@ struct PocketNoticeSheet:View {
             } else {
                 CategoryButton(kind:current.line.type,value:current.category) { entry.wrappedValue.category = $0 }
             }
-            Picker("成员",selection:entry.memberID) {
-                Text("请选择").tag("")
-                ForEach(members.keys.sorted(),id:\.self) { id in Text(members[id] ?? "").tag(id) }
+            if current.rememberedMemberID == nil || editingPayer {
+                Picker(editingPayer ? notice.member : "成员",selection:entry.memberID) {
+                    Text("请选择").tag("")
+                    ForEach(members.keys.sorted(),id:\.self) { id in Text(members[id] ?? "").tag(id) }
+                }
+                if current.memberID != current.rememberedMemberID && !PaymentOrder.aliases(notice.member).isEmpty {
+                    Toggle("在本机记住这个称呼",isOn:entry.rememberPayer)
+                }
             }
-            Toggle("在本机记住这个称呼",isOn:entry.rememberPayer)
-            LabeledContent("用途") {
+            LabeledContent("说明") {
                 TextField("用途",text:entry.line.merchant).multilineTextAlignment(.trailing)
             }
-            DatePicker("交易时间",selection:entry.line.date,in:...Date())
         }
         Section {
             Button(similar.isEmpty ? "确认记入家庭账本" : "合并通知，记入一笔") { commit() }
@@ -765,9 +824,7 @@ struct PocketNoticeSheet:View {
             }.value
             members = result.0
             rows = result.1
-            let line = PocketLine(merchant:"小荷包" + notice.direction,cents:notice.cents,type:notice.suggestedType,
-                                  date:notice.date,incoming:notice.incoming,member:notice.member,uncertain:true)
-            draft = PocketDraft(line:line,members:members,me:DatabaseManager.shared.currentMemberId,multiple:true)
+            draft = PocketDraft(notice:notice,members:members,me:DatabaseManager.shared.currentMemberId)
         } catch { issue = error.localizedDescription }
     }
 
@@ -785,8 +842,7 @@ struct PocketNoticeSheet:View {
             edit.similar = similar
             let bills = try model.recordPocket([edit],account:account)
             if entry.rememberPayer { DatabaseManager.shared.rememberReceiptPayer(entry.memberID,label:notice.member) }
-            NotificationCenter.default.post(name:.pocketInboxChanged,object:nil)
-            saved(account.id,bills)
+            saved(bills)
             dismiss()
         } catch {
             if let latest = try? DatabaseManager.shared.pocketHistory() { rows = latest }
@@ -807,6 +863,25 @@ func pocketFixtureCheck(_ valid:Bool, file:String = #fileID, line:Int = #line) {
     guard valid else {
         pocketFixtureStage("failed \(file) \(line)")
         preconditionFailure("Pocket check failed")
+    }
+}
+
+@MainActor
+private func verifyPocketReturn(_ bills:[TransactionRecord]) {
+    let ids = bills.map(\.id)
+    for origin in [AppTab.bills, .accounts] {
+        var current = origin
+        var receipts = [[String]]()
+        var completion = PocketReviewCompletion()
+        pocketFixtureCheck(!completion.editorClosed([]))
+        completion.finish(select:{ current = $0 },announce:{ receipts.append($0) })
+        pocketFixtureCheck(current == origin && receipts.isEmpty)
+        pocketFixtureCheck(completion.editorClosed(ids))
+        pocketFixtureCheck(!completion.editorClosed(ids))
+        for _ in 0..<2 {
+            completion.finish(select:{ current = $0 },announce:{ receipts.append($0) })
+        }
+        pocketFixtureCheck(current == .bills && receipts == [ids])
     }
 }
 
@@ -892,10 +967,37 @@ func verifyPocketNoticeOnSimulator() async throws {
     pocketFixtureCheck(shared == [notice] && isolated == nil)
 
     let members = try db.receiptMembers()
-    let line = PocketLine(merchant:"测试通知",cents:notice.cents,type:notice.suggestedType,date:notice.date)
-    var draft = PocketDraft(line:line,members:members,me:db.currentMemberId,multiple:false)
+    pocketFixtureStage("notification defaults")
+    pocketFixtureCheck(ForegroundSyncPace.paused.seconds(after:0) == nil)
+    pocketFixtureCheck(ForegroundSyncPace.standard.seconds(after:0) == 15)
+    pocketFixtureCheck(ForegroundSyncPace.ledger.seconds(after:0) == 3 && ForegroundSyncPace.inbox.seconds(after:10) == 6)
+    var config = RemoteSyncConfig(syncMode:.hybrid,provider:.customHTTP,endpointURL:"https://example.invalid",apiKey:"",familyCode:"CI")
+    pocketFixtureCheck(config.needsReviewRetry(nasFailed:true,lanConnected:false))
+    pocketFixtureCheck(!config.needsReviewRetry(nasFailed:true,lanConnected:true))
+    pocketFixtureCheck(!config.needsReviewRetry(nasFailed:false,lanConnected:false))
+    config.syncMode = .offline
+    pocketFixtureCheck(!config.needsReviewRetry(nasFailed:true,lanConnected:false))
+    let me = db.currentMemberId
+    let alias = "CI" + String(UUID().uuidString.prefix(8))
+    let inferred = db.receiptPayerMatch(alias,members:[me:alias])
+    pocketFixtureCheck(inferred.id == me && !inferred.remembered)
+    db.rememberReceiptPayer(me,label:alias)
+    let remembered = db.receiptPayerMatch(alias,members:members)
+    pocketFixtureCheck(remembered.id == me && remembered.remembered)
+    pocketFixtureCheck(!db.receiptPayerMatch(alias,members:[:]).remembered)
+    let conflict = db.receiptPayerMatch(alias,members:[me:"甲","other":alias])
+    pocketFixtureCheck(conflict.id == nil && !conflict.remembered)
+    db.rememberReceiptPayer(me,label:notice.member)
+    var draft = PocketDraft(notice:notice,members:members,me:me)
+    pocketFixtureCheck(draft.rememberedMemberID == me && draft.memberID == me)
+    pocketFixtureCheck(draft.title == "生活支出" && draft.line.date == notice.date)
+    let batch = try PocketBatchPurpose.suggested(.payment).write(notice,account:account,others:[],payer:me,members:members)
+    pocketFixtureCheck(batch.bill.categoryId == draft.category && batch.bill.occurredAt == notice.received)
     draft.selected = true
-    var edit = try draft.write(to:account,others:[],members:members)
+    // A stale editor cannot move a notification into the wrong billing month.
+    var stale = draft
+    stale.line.date = notice.date.addingTimeInterval(-32 * 86400)
+    var edit = try stale.write(to:account,others:[],members:members)
     edit.noticeID = notice.id
     let invalid = PocketWrite(bill:edit.bill,approved:PocketMatch(exact:true),noticeID:notice.id)
     do {
@@ -906,6 +1008,8 @@ func verifyPocketNoticeOnSimulator() async throws {
     pocketFixtureCheck(retained == 1)
     let bills = try db.insertPocket([edit],account:account)
     pocketFixtureCheck(bills.count == 1 && bills[0].amountCents == 1)
+    verifyPocketReturn(bills)
+    pocketFixtureCheck(bills[0].occurredAt == notice.received && bills[0].categoryId == BillCategory.livingExpense.id)
     do {
         _ = try db.insertPocket([edit],account:account)
         preconditionFailure("Same notice committed twice")
@@ -917,6 +1021,7 @@ func verifyPocketNoticeOnSimulator() async throws {
     _ = try remote.applyFamilySyncPacket(snapshot)
     let mirrored = try remote.transaction(id:bills[0].id)
     let outstanding = try remote.pendingPocketCount()
+    pocketFixtureCheck(mirrored?.occurredAt == notice.received && mirrored?.categoryId == draft.category)
     pocketFixtureCheck(outstanding == 0 && mirrored?.pocketCheckerID == db.currentMemberId &&
         mirrored?.pocketCheckedAt != nil && mirrored?.pocketCheckedBy == db.currentMemberName)
     do {
@@ -978,6 +1083,7 @@ private func verifyPocketBatch(_ db:DatabaseManager,account:Account,time:Int64) 
     let rows = try db.insertPocket([out,incoming],account:account)
     let remaining = try db.pendingPocketCount()
     pocketFixtureCheck(remaining == 0 && rows.count == 2 && rows[0].type == .expense && rows[1].type == .income)
+    verifyPocketReturn(rows)
     pocketFixtureCheck(rows[0].paidByMemberId == "payer-one" && rows[1].paidByMemberId == "payer-two")
     pocketFixtureCheck(rows.allSatisfy { $0.pocketCheckerID == db.currentMemberId && $0.pocketCheckedAt != nil })
     _ = try db.softDeleteTransaction(id:rows[0].id)
@@ -1046,6 +1152,7 @@ private func verifyHouseholdReview(account:Account,time:Int64) async throws {
     write.similar = groups[0].others
     let posted = try left.insertPocket([write],account:account)
     pocketFixtureCheck(posted.count == 1 && posted[0].pocketCheckerID != nil)
+    pocketFixtureCheck(posted[0].occurredAt == first.received && posted[0].categoryId == "transport")
     _ = try right.applyFamilySyncPacket(left.makeSanitizedFamilySyncPacket())
     _ = try right.applyFamilySyncPacket(stale)
     let pending = try right.pendingPocketCount()

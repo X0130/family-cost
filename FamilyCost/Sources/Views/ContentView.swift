@@ -74,7 +74,7 @@ struct ImportedBills: View {
     }
 }
 
-private extension EnvironmentValues {
+extension EnvironmentValues {
     @Entry var appTabSelection: Binding<AppTab>? = nil
 }
 
@@ -128,6 +128,8 @@ struct ContentView: View {
     @Namespace private var tabNS
     @State private var walletVisit = 0
     @State private var selectedTab: AppTab = .bills
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("fc15_localOnly") private var localOnly = false
     @Environment(\.colorScheme) private var scheme
     @ObservedObject private var router = EntryRouter.shared
     @ObservedObject private var lock = AppLockManager.shared
@@ -139,6 +141,25 @@ struct ContentView: View {
 
     @AppStorage("fc_theme_v13") private var theme = 0
     private var accentColor: Color { HomeLayout.tint(theme, dark: scheme == .dark) }
+
+    private var syncPace: ForegroundSyncPace {
+        guard scenePhase == .active else { return .paused }
+        guard !lock.isLocked, !localOnly, viewModel.scope != .personal else { return .standard }
+        if viewModel.reviewingPocket { return .inbox }
+        return selectedTab == .bills && viewModel.sharedAccounts.contains { $0.account.isAlipayPocket }
+            ? .ledger : .standard
+    }
+
+    private func poll(_ pace:ForegroundSyncPace) async {
+        var checks = 0
+        while let seconds = pace.seconds(after:checks) {
+            do { try await Task.sleep(for:.seconds(seconds)) } catch { return }
+            guard !Task.isCancelled else { return }
+            // Switching tabs cancels the timer, not an upload already in flight.
+            await Task { await RemoteCloudSyncManager.shared.syncNow(reason:"定时拉取",foregroundPoll:true) }.value
+            checks += 1
+        }
+    }
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -179,7 +200,7 @@ struct ContentView: View {
                 LedgerPalette.paper.ignoresSafeArea(edges:.bottom)
             }
         }
-        .environment(\.appTabSelection, $selectedTab)
+        .task(id:syncPace) { await poll(syncPace) }
 #if targetEnvironment(simulator) && FAMILY_TESTFLIGHT
         .task {
             // Only the disposable simulator preview harness passes this argument.
@@ -238,6 +259,7 @@ struct ContentView: View {
                 .presentationDragIndicator(.visible).presentationCornerRadius(26)
             }
         }
+        .environment(\.appTabSelection, $selectedTab)
         .environment(\.ledgerAccent,accentColor)
         .tint(accentColor)
         .sensoryFeedback(.warning, trigger: viewModel.undoIDs) { _, next in !next.isEmpty }
@@ -392,7 +414,7 @@ struct SavedEntryBanner: View {
             model.reload()
             model.announceEntries(receipt.rows.map(\.id))
         }) {
-            PendingReviewSheet(pocketCount:0,refresh:{},receiptIDs:Set(receipt.rows.filter(\.requiresAccount).map(\.id)))
+            PendingReviewSheet(pocketCount:.constant(0),refresh:{},receiptIDs:Set(receipt.rows.filter(\.requiresAccount).map(\.id)))
         }
         .sheet(isPresented:$reviewing,onDismiss:{
             if model.editingNotice == receipt.id { model.editingNotice = nil }

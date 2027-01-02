@@ -114,7 +114,6 @@ struct FamilyCostApp: App {
                     await RemoteCloudSyncManager.shared.syncNow(reason: "启动同步")
                     viewModel.reload()
                     viewModel.runScheduledBills()
-                    viewModel.startForegroundAutoSync()
                 }
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .background {

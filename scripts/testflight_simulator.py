@@ -137,14 +137,17 @@ def verify_notices(phone, db):
     # Check the final database only after all independent stores were verified.
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
         pending = con.execute("SELECT cents,incoming,payment FROM pocket_notices").fetchall()
-        posted = con.execute("SELECT type,amount_cents FROM transactions WHERE account_id='ci-notice'").fetchall()
+        posted = con.execute("SELECT type,amount_cents,category_id FROM transactions WHERE account_id='ci-notice'").fetchall()
         checked = con.execute("SELECT count(*) FROM transactions WHERE account_id='ci-notice' AND pocket_checker_id IS NOT NULL AND pocket_checked_by IS NOT NULL AND pocket_checked_at > 0 AND id LIKE 'fcposted_%'").fetchone()[0]
     time.sleep(1)
     os.kill(pid, 0)
-    require(pending == [(1, 0, 1)] and posted == [("expense", 1)] and checked == 1, "Pocket notice action or confirmation failed")
+    require(pending == [(1, 0, 1)] and posted == [("expense", 1, "living_expense")] and checked == 1,
+            "Pocket notice action, confirmation or default category failed")
     sim("terminate", phone, BUNDLE)
     print("POCKET_NOTICE_PASSED: intent, isolated inbox, rollback, one confirmation, ignore and replay")
     print("POCKET_PAYMENT_PASSED: payment, transfer, unrelated collection, grouping and sync")
+    print("POCKET_DEFAULTS_PASSED: receipt time, category, member aliases and foreground intervals")
+    print("POCKET_RETURN_PASSED: tab routing and single receipt for single/batch, cancel and repeated dismissal")
     print("POCKET_FAMILY_PASSED: two stores, wire replay, ignore, member filters, atomic batch and attribution")
     print("POCKET_REVIEW_PASSED: independent pushes held once, keep both, undo/restore and peer edit")
     print("CROSS_DEVICE_REPLAY_36_AND_REPAIR_PASSED: three channels, group undo and linked refunds")

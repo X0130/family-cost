@@ -110,6 +110,24 @@ struct RemoteSyncConfig {
         }
         return urlOK && codeOK
     }
+
+    func needsReviewRetry(nasFailed:Bool, lanConnected:Bool) -> Bool {
+        syncMode.usesNAS && isConfigured && nasFailed && !(syncMode.usesLocalWifi && lanConnected)
+    }
+}
+
+enum ForegroundSyncPace: Equatable {
+    case paused, standard, ledger, inbox
+
+    // The existing relay exchanges a whole family snapshot. Limit the burst to
+    // the first few checks when a member opens the ledger or review list.
+    func seconds(after checks:Int) -> Int? {
+        switch self {
+        case .paused: return nil
+        case .standard: return 15
+        case .ledger, .inbox: return checks < 10 ? 3 : 6
+        }
+    }
 }
 
 /// Cellular-friendly (4G/5G/Wi-Fi) HTTPS sync manager for two-phone family accounting.
@@ -126,10 +144,11 @@ actor RemoteCloudSyncManager {
     private let defaults: UserDefaults
     private let session: URLSession
     private var isSyncing = false
-    private var syncRequested = false
+    private var pendingSync = [CheckedContinuation<Void,Never>]()
     private var retryTask: Task<Void,Never>?
     private var failures = 0
     private var retryAfter = Date.distantPast
+    private var lastLANBroadcast = Date.distantPast
 
     private func retryDelay(_ error: Error) -> Int? {
         let e = error as NSError
@@ -144,6 +163,7 @@ actor RemoteCloudSyncManager {
 
     private(set) var lastStatusText: String = "未配置云同步地址（配置后支持双方 4G/5G 实时同步）"
     private(set) var isConnected: Bool = false
+    private(set) var lastSyncFailed = false
 
     private init() {
         self.defaults = DatabaseManager.settings
@@ -237,8 +257,12 @@ actor RemoteCloudSyncManager {
     private static func countRoom(_ code: String) -> String {
         SHA256.hash(data: Data(code.uppercased().utf8)).map { String(format:"%02x",$0) }.joined()
     }
-    func syncNow(reason: String = "自动同步") async {
+    func syncNow(reason: String = "自动同步", foregroundPoll:Bool = false) async {
         let config = loadConfig()
+        if foregroundPoll {
+            guard !isSyncing, Date() >= retryAfter,
+                  config.syncMode.usesNAS, config.isConfigured else { return }
+        }
         applyTransportLifecycle(for: config.syncMode)
 
         if config.syncMode == .offline {
@@ -248,7 +272,8 @@ actor RemoteCloudSyncManager {
             return
         }
         var lanSynced = false
-        if config.syncMode.usesLocalWifi {
+        if config.syncMode.usesLocalWifi && (!foregroundPoll || Date().timeIntervalSince(lastLANBroadcast) >= 15) {
+            lastLANBroadcast = Date()
             lanSynced = MultipeerSyncManager.shared.broadcastFamilySnapshot()
         }
 
@@ -270,16 +295,24 @@ actor RemoteCloudSyncManager {
             }
             return
         }
-        if reason == "定时拉取" && Date() < retryAfter { return }
-        guard !isSyncing else { syncRequested = true; return }
+        guard !isSyncing else {
+            // The shortcut can be suspended as soon as perform() returns.
+            // Wait for a fresh snapshot, coalescing writes made during this request.
+            await withCheckedContinuation { pendingSync.append($0) }
+            return
+        }
         retryTask?.cancel()
         retryTask = nil
         isSyncing = true
         defer {
             isSyncing = false
-            if syncRequested {
-                syncRequested = false
-                Task { await self.syncNow(reason: "补发同步期间的变更") }
+            if !pendingSync.isEmpty {
+                let waiting = pendingSync
+                pendingSync.removeAll()
+                Task {
+                    await self.syncNow(reason: "补发同步期间的变更")
+                    for request in waiting { request.resume() }
+                }
             }
         }
 
@@ -301,9 +334,9 @@ actor RemoteCloudSyncManager {
                           live.endpointURL == config.endpointURL,live.familyCode == config.familyCode else { return }
                     await syncNow(reason:"断线重试")
                 }
-                await publishStatus(connected:false,text:"网络暂不可用，\(delay) 秒后重试 · 本地记录已保留")
+                await publishStatus(connected:false,text:"网络暂不可用，\(delay) 秒后重试 · 本地记录已保留",failed:true)
             } else {
-                await publishStatus(connected:false,text:"同步失败：\(error.localizedDescription)")
+                await publishStatus(connected:false,text:"同步失败：\(error.localizedDescription)",failed:true)
             }
         }
     }
@@ -411,8 +444,9 @@ actor RemoteCloudSyncManager {
         }
     }
 
-    private func publishStatus(connected: Bool, text: String) async {
+    private func publishStatus(connected: Bool, text: String, failed:Bool = false) async {
         isConnected = connected
+        lastSyncFailed = failed
         lastStatusText = text
         await MainActor.run {
             NotificationCenter.default.post(name: .familyCostSyncStatusDidChange, object: nil)

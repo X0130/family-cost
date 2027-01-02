@@ -184,7 +184,7 @@ struct LedgerHomeView: View {
             .sheet(item: $editing) { EditTransactionSheet(tx: $0) }
             .sheet(isPresented:$showPocket,onDismiss:refreshPocketCount) { PocketReview() }
             .sheet(isPresented:$showPendingReview,onDismiss:refreshPocketCount) {
-                PendingReviewSheet(pocketCount:visiblePocketCount,refresh:refreshPocketCount)
+                PendingReviewSheet(pocketCount:$pocketCount,refresh:refreshPocketCount)
                     .presentationDetents([.large])
             }
             .sensoryFeedback(.selection, trigger: viewModel.scope)
@@ -682,33 +682,40 @@ struct ReviewQueue {
 struct PendingReviewSheet: View {
     @EnvironmentObject private var viewModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
-    let pocketCount:Int
+    @Binding var pocketCount:Int
+    @AppStorage("fc15_localOnly") private var localOnly = false
     let refresh:() -> Void
     var receiptIDs:Set<String>? = nil
     @State private var showPocket = false
+    @State private var postedPocket = false
     @State private var moveCandidate:TransactionRecord?
     @State private var editing:TransactionRecord?
     @State private var reviews = 0
 
     var body:some View {
         let rows = viewModel.pendingReviewTransactions.filter { receiptIDs?.contains($0.id) ?? true }
+        let visibleCount = localOnly || viewModel.scope == .personal ? 0 : pocketCount
         let queue = ReviewQueue(rows,originals:viewModel.reviewOriginals)
         let all = queue.remaining
         let singles = all.filter { $0.duplicateOf == nil }
         return NavigationStack {
             List {
-                if pocketCount > 0 {
+                if visibleCount > 0 {
                     Button { showPocket = true } label: {
                         HStack {
                             Label("小荷包通知",systemImage:"tray")
                             Spacer()
-                            Text("\(pocketCount) 笔").foregroundStyle(.secondary)
+                            Text("\(visibleCount) 笔").foregroundStyle(.secondary)
                             Image(systemName:"chevron.right").font(.caption).foregroundStyle(.secondary)
                         }.frame(minHeight:44).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
-                if queue.count == 0 && pocketCount == 0 {
-                    ContentUnavailableView(receiptIDs == nil ? "已全部核对" : "本次截图已核对",systemImage:"checkmark.seal")
+                if queue.count == 0 && visibleCount == 0 {
+                    if receiptIDs == nil && !localOnly && viewModel.scope != .personal && viewModel.familySyncFailed {
+                        FamilyReviewRetry(refresh:refresh)
+                    } else {
+                        ContentUnavailableView(receiptIDs == nil ? "已全部核对" : "本次截图已核对",systemImage:"checkmark.seal")
+                    }
                 }
                 if !queue.clusters.isEmpty {
                     Section("同笔交易的多条记录") {
@@ -723,7 +730,12 @@ struct PendingReviewSheet: View {
                 section("待确认转账",singles.filter { $0.type == .transfer && $0.unresolvedTransfer })
                 section("其他账单",singles.filter { !$0.unresolvedTransfer })
             }
-            .sheet(isPresented:$showPocket,onDismiss:refresh) { PocketReview() }
+            .sheet(isPresented:$showPocket,onDismiss:{
+                refresh()
+                if postedPocket { dismiss() }
+            }) {
+                PocketReview { postedPocket = true }
+            }
             .refreshable { await viewModel.refreshFromCloud(); refresh() }
             .sensoryFeedback(.success, trigger: reviews)
             .sheet(item: $editing) { EditTransactionSheet(tx: $0) }

@@ -608,17 +608,21 @@ final class DatabaseManager {
         return members
     }
 
-    // Bind only on explicit selection in the family screenshot review. Neither
+    // Bind only on explicit selection in a family review. Neither
     // the screenshot name nor the order number is sent to the classification API.
     private func payerPreference(_ label:String) -> String {
         "fc_payer_" + PocketStatement.digest(currentMemberId + "|" + PaymentOrder.aliases(label).sorted().joined(separator:"|"))
     }
-    func receiptPayer(_ label:String, members:[String:String]) -> String? {
+    func receiptPayerMatch(_ label:String, members:[String:String]) -> (id:String?, remembered:Bool) {
         let named = PaymentOrder.member(label,among:members)
         if let saved = Self.settings.string(forKey:payerPreference(label)), members[saved] != nil {
-            return named == nil || named == saved ? saved : nil
+            guard named == nil || named == saved else { return (nil,false) }
+            return (saved,true)
         }
-        return named
+        return (named,false)
+    }
+    func receiptPayer(_ label:String, members:[String:String]) -> String? {
+        receiptPayerMatch(label,members:members).id
     }
     func rememberReceiptPayer(_ id:String,label:String) {
         guard !PaymentOrder.aliases(label).isEmpty else { return }
@@ -1103,6 +1107,9 @@ final class DatabaseManager {
                     if edit.similar.isEmpty && groupedIDs.contains(id) {
                         throw LedgerError("收到新的相似通知，请刷新后单独核对。")
                     }
+                    // The original receipt time is shared by every checker, even across months.
+                    guard pending.received <= time / 1000 else { throw LedgerError("通知时间晚于本机时间，请检查系统时间或稍后重试。") }
+                    tx.occurredAt = pending.received
                     let signal = PocketSignal(pending)
                     let similar = signal.candidates(in:rows + saved)
                     guard similar.isSubset(of:edit.approved.possible) else {
